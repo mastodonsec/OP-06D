@@ -33,10 +33,14 @@ leak into the client-facing log either.
 
 Approval hook
 -------------
-An action whose invocation risk is at or above ``approval_threshold`` pauses for
-operator approval *after* the gate allows it. Declined, timed-out, errored or
-unrecordable approvals all mean the action does not run. Default threshold:
-``Risk.INTRUSIVE``; see docs/orchestrator.md.
+An action pauses for operator approval *after* the gate allows it when its
+invocation risk is at or above ``approval_threshold`` OR its tool's optional
+``approval_reason(parameters)`` hook returns a reason (nmap: more ports per host
+than the engagement's ``approve_ports_over``). Every reason is shown in the
+prompt and recorded on the gate and approval entries and in the action's gate
+reason. Declined, timed-out, errored or unrecordable approvals all mean the
+action does not run. Default threshold: ``Risk.INTRUSIVE``; see
+docs/orchestrator.md.
 
 Tool wrappers must: use argv, never a shell; declare only ``allowed_parameters``
 that cannot carry a second target (the gate checks ``target`` only); validate
@@ -56,6 +60,7 @@ approved this address" and "the tool touched that address".
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import ipaddress
 import json
 import re
@@ -105,6 +110,8 @@ class Tool(Protocol):
     ``validate_parameters(parameters) -> str | None`` (a problem, or None)
     ``risk_for(parameters) -> Risk``
     ``destructive_for(parameters) -> bool``
+    ``approval_reason(parameters) -> str | None``: a reason this invocation
+    needs operator approval whatever its risk (e.g. "65535 ports > 1000"), or None
     ``parameter_schema() -> dict[str, dict]``: for each parameter the planner
     may be offered, a JSON-schema fragment for its value, in agreement with
     ``validate_parameters``. It is guidance for the planner (the prompt and
@@ -172,6 +179,13 @@ class ApprovalRequest:
     parameters: dict[str, Any]  # redacted
     risk: Risk  # this invocation's risk
     reason: str
+    # Why it needs approval: "risk INTRUSIVE" and/or the tool's reason ("65535 ports > 1000").
+    approval_reasons: tuple[str, ...] = ()
+
+
+def approval_text(reasons: Iterable[str]) -> str:
+    """``needs approval: risk INTRUSIVE; 65535 ports > 1000``"""
+    return "needs approval: " + "; ".join(reasons)
 
 
 class Outcome(str, Enum):
@@ -391,13 +405,32 @@ class GatedToolbox:
                 executed=False,
             )
 
-    def __sink(self, action: ToolAction, iteration: int, event: str | None = None):
+    def __sink(self, action: ToolAction, iteration: int, event: str | None = None,
+               approval: tuple[str, ...] = ()):
         kwargs = {} if event is None else {"event": event}
-        return self.__log.sink(
-            tool=action.tool,
-            parameters={"iteration": iteration, "params": self.redact(action)},
-            **kwargs,
-        )
+        parameters: dict[str, Any] = {"iteration": iteration, "params": self.redact(action)}
+        if approval:
+            parameters["approval"] = list(approval)
+        return self.__log.sink(tool=action.tool, parameters=parameters, **kwargs)
+
+    def __approval_reasons(self, tool: Tool, params: dict[str, Any], risk: Risk) -> tuple[str, ...]:
+        """Why this invocation needs the operator: its risk at or above the
+        threshold, and/or the reason the tool's ``approval_reason`` hook gives.
+        Empty when it needs no approval. A hook that raises or returns
+        something unusable asks for approval."""
+        reasons: list[str] = []
+        if risk >= self.__threshold:
+            reasons.append(f"risk {Risk(risk).name}")
+        hook = getattr(tool, "approval_reason", None)
+        if hook is not None:
+            try:
+                why = hook(dict(params))
+            except Exception:
+                why = "approval check failed"
+            if why is not None:
+                text = " ".join(why.split()) if isinstance(why, str) else ""
+                reasons.append(clip(text, 200) if text and text.isprintable() else "approval check failed")
+        return tuple(reasons)
 
     def __invocation_risk(self, tool: Tool, params: dict[str, Any]) -> Risk:
         hook = getattr(tool, "risk_for", None)
@@ -434,7 +467,9 @@ class GatedToolbox:
                 "deny: action is destructive and the engagement does not permit destructive actions",
             )
 
-        decision = self.__gate.check(action.target, audit=sink)  # <- the gate
+        needs = self.__approval_reasons(tool, action.parameters, risk)
+        gate_sink = self.__sink(action, iteration, approval=needs) if needs else sink
+        decision = self.__gate.check(action.target, audit=gate_sink)  # <- the gate
         if not decision.allowed:
             outcome = Outcome.RATE_LIMITED if decision.stage == DENIED_RATE else Outcome.DENIED
             return ExecutionResult(action, outcome, decision, executed=False, risk=risk)
@@ -442,13 +477,18 @@ class GatedToolbox:
 
         phase = "approval"
         try:
-            if risk >= self.__threshold and not self.__approved(action, risk, iteration):
-                return ExecutionResult(
-                    action, Outcome.DECLINED,
-                    GateDecision(decision.target, False, "deny: operator approval not granted",
-                                 STAGE_APPROVAL, decision.resolved_ips),
-                    executed=False, risk=risk,
-                )
+            if needs:
+                why = approval_text(needs)
+                if not self.__approved(action, risk, needs, iteration):
+                    return ExecutionResult(
+                        action, Outcome.DECLINED,
+                        GateDecision(decision.target, False,
+                                     f"deny: operator approval not granted ({why})",
+                                     STAGE_APPROVAL, decision.resolved_ips),
+                        executed=False, risk=risk,
+                    )
+                decision = dataclasses.replace(
+                    decision, reason=f"{decision.reason}; operator approved ({why})")
 
             # Resolve-once: scan exactly the IP the gate approved, never the
             # hostname. ``resolved_ips`` is populated only when ``action.target``
@@ -569,17 +609,18 @@ class GatedToolbox:
                 return f"invalid parameters for {action.tool}: {why}"
         return None
 
-    def __approved(self, action: ToolAction, risk: Risk, iteration: int) -> bool:
+    def __approved(self, action: ToolAction, risk: Risk, needs: tuple[str, ...],
+                   iteration: int) -> bool:
         safe = self.redact(action)
         request = ApprovalRequest(
-            iteration, action.tool, action.target, safe, Risk(risk), action.reason,
+            iteration, action.tool, action.target, safe, Risk(risk), action.reason, needs,
         )
         prompting = contextlib.nullcontext()
         if self.__activity is not None:
             try:
                 self.__activity.approval_requested(
                     iteration=iteration, tool=action.tool, target=action.target, parameters=safe,
-                    risk=Risk(risk).name, reason=action.reason,
+                    risk=Risk(risk).name, reason=action.reason, needs=needs,
                 )
                 prompting = self.__activity.prompting()
             except Exception:
@@ -590,11 +631,12 @@ class GatedToolbox:
                 granted = self.__approver.approve(request) is True
         except Exception:
             granted = False
-        reason = f"operator {'approved' if granted else 'declined'} {Risk(risk).name} action"
+        reason = (f"operator {'approved' if granted else 'declined'} {Risk(risk).name} action "
+                  f"({approval_text(needs)})")
         try:  # an approval that cannot be recorded does not count
             self.__log.record(
                 EVENT_APPROVAL, target=action.target, tool=action.tool,
-                parameters={"iteration": iteration, "params": safe},
+                parameters={"iteration": iteration, "params": safe, "approval": list(needs)},
                 allowed=granted, reason=reason,
             )
         except AuditError:

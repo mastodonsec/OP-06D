@@ -23,6 +23,9 @@ Security properties, each covered by tests:
   ACTIVE_RECON; vuln/intrusive/brute/auth/external/fuzzer/malware/broadcast
   scripts or the aggressive (-A) profile are INTRUSIVE; dos/exploit are
   EXPLOIT (and destructive). INTRUSIVE+ trips the operator-approval threshold.
+* Approval by volume. ``approval_reason`` asks for operator approval when a
+  call scans more ports per host (``port_count``) than the engagement's
+  ``intensity.approve_ports_over``, whatever its risk.
 * Structured output. nmap's XML (``-oX -``) is parsed with the standard
   library after rejecting DTD entities and oversized documents; the raw XML is
   returned separately as evidence.
@@ -95,7 +98,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from typing import Any, Callable, Mapping
 
-from op06d.engagement import Engagement
+from op06d.engagement import DEFAULT_APPROVE_PORTS_OVER, Engagement
 from op06d.tools import (
     ProcessResult,
     Risk,
@@ -403,10 +406,15 @@ class NmapTool:
         runner: Callable[..., ProcessResult] = run_subprocess,
         which: Callable[[str], str | None] = shutil.which,
         privilege: Callable[[], tuple[str | None, bool | None]] = probe_nmap_privilege,
+        approve_ports_over: int = DEFAULT_APPROVE_PORTS_OVER,
     ) -> None:
         if isinstance(max_rps, bool) or not isinstance(max_rps, int) or max_rps < 1:
             raise ValueError(f"max_rps must be a positive integer, got {max_rps!r}")
+        if (isinstance(approve_ports_over, bool) or not isinstance(approve_ports_over, int)
+                or approve_ports_over < 1):
+            raise ValueError(f"approve_ports_over must be a positive integer, got {approve_ports_over!r}")
         self.max_rps = max_rps
+        self.approve_ports_over = approve_ports_over
         self._nmap_path = nmap_path
         # Both are floors; each call sizes its own timeouts above them.
         self._host_timeout = int(host_timeout_s)
@@ -418,7 +426,9 @@ class NmapTool:
 
     @classmethod
     def from_engagement(cls, engagement: Engagement, **kwargs: Any) -> "NmapTool":
-        """Derive nmap's own rate limit from the engagement's ``max_rps``."""
+        """Derive nmap's own rate limit from the engagement's ``max_rps`` and the
+        approval-by-volume limit from ``approve_ports_over``."""
+        kwargs.setdefault("approve_ports_over", engagement.intensity.approve_ports_over)
         return cls(engagement.intensity.max_rps, **kwargs)
 
     # -- availability guard ---------------------------------------------------
@@ -487,6 +497,14 @@ class NmapTool:
 
     def destructive_for(self, parameters: Mapping[str, Any]) -> bool:
         return bool(self._categories(parameters) & EXPLOIT_CATEGORIES)
+
+    def approval_reason(self, parameters: Mapping[str, Any]) -> str | None:
+        """Approval by volume: a call scanning more than ``approve_ports_over``
+        ports per host needs the operator, whatever its risk."""
+        count = self.port_count(parameters)
+        if count > self.approve_ports_over:
+            return f"{count} ports > {self.approve_ports_over}"
+        return None
 
     # -- timeout sizing ---------------------------------------------------------
     @staticmethod

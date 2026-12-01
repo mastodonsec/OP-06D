@@ -407,6 +407,17 @@ class Orchestrator:
                 m["content"] = "[elided older observation to bound context size]"
                 total += len(m["content"])
 
+    def _declined_text(self, n: int, action: ToolAction) -> str:
+        """What the model is told after the operator declines an action."""
+        params = self._toolbox.redact(action)
+        shown = json.dumps(params, sort_keys=True, default=repr)[:300] if params else "its default parameters"
+        return (
+            f"Step {n} was NOT run: the operator declined {action.tool} on {action.target} with "
+            f"{shown}. Do not propose it again, and do not propose a broader, louder or "
+            f"higher-risk variant of it against {action.target} (more ports, the aggressive "
+            "profile, intrusive scripts). Propose something different or finish."
+        )
+
     def _note(self, event: str, iteration: int, reason: str, **kw: Any) -> None:
         self._log.record(
             event, tool="orchestrator",
@@ -640,11 +651,13 @@ class Orchestrator:
                 if stage == DENIED_AUDIT:
                     return self._end(Termination.AUDIT_FAILURE, steps, n)
                 refused.add(fp)
-                who = "the operator" if result.outcome is Outcome.DECLINED else "the gate"
-                messages.append({"role": "user", "content": (
-                    f"Step {n} was refused by {who} and was NOT run: "
-                    f"{result.decision.reason[:300]}. Do not propose it again. Choose a "
-                    "different in-scope action or finish.")})
+                if result.outcome is Outcome.DECLINED:
+                    messages.append({"role": "user", "content": self._declined_text(n, action)})
+                else:
+                    messages.append({"role": "user", "content": (
+                        f"Step {n} was refused by the gate and was NOT run: "
+                        f"{result.decision.reason[:300]}. Do not propose it again. Choose a "
+                        "different in-scope action or finish.")})
             self._trim(messages)
 
         return self._end(Termination.MAX_ITERATIONS, steps, self._max_iterations)

@@ -17,7 +17,7 @@ build context -> LLM proposes action -> GatedToolbox.execute -> append SANITIZED
                                            |
                                            |- validate (tool known, params allowed, target well-formed)
                                            |- Gate.check   (window -> scope -> rate)      <- the only door
-                                           |- approval     (only if tool risk >= threshold)
+                                           |- approval     (if risk >= threshold, or the tool gives a reason)
                                            |- tool.run
                                            |- sanitize_tool_output  (raw kept for evidence)
                                            `- record_execution (audit)
@@ -90,7 +90,8 @@ LLM call.
 | Gate outcome | Loop behavior |
 |---|---|
 | Rate block | sleep `retry_after` (capped at 60 s), retry the **same** action without another LLM call, up to `max_rate_retries` (default 5); then tell the planner it was rate limited and continue |
-| Scope / tool / approval refusal | feed the reason back, remember the action, **never retry it**; re-proposing the identical action is short-circuited before it reaches the gate |
+| Scope / tool refusal | feed the reason back, remember the action, **never retry it**; re-proposing the identical action is short-circuited before it reaches the gate |
+| Operator decline | the same, and the planner is told not to propose a broader, louder or higher-risk variant against the same target either ([llm-planner.md](llm-planner.md#approvals-and-declines)); the run goes on |
 | Window denial | terminate (`window_expired` / `window_not_open`) |
 | Engagement limits unusable | terminate (`gate_unusable`) |
 | Audit failure | terminate (`audit_failure`) |
@@ -153,13 +154,26 @@ Every tool declares a `Risk`:
 | `INTRUSIVE` (2) | may degrade a service or send attack-shaped traffic | fuzzing, intrusive templates |
 | `EXPLOIT` (3) | attempts access or state change | none: no OP-06D tool is in this class |
 
-**Threshold:** an action needs operator approval when `tool.risk >=
-approval_threshold`. The default is `Risk.INTRUSIVE`, and it is configurable per
-toolbox. **With the shipped tools, nothing crosses it by default.** nmap and nuclei
-(default templates) are `ACTIVE_RECON`; a test pins that they never ask. A
-nuclei configuration that enables intrusive templates must be registered as
-`INTRUSIVE`. An `EXPLOIT` tool would need approval and an engagement with
-`destructive: true`.
+**When approval is asked:** an action needs operator approval when either
+
+- its invocation risk (`risk_for(parameters)`, at least the tool's declared risk)
+  is at or above `approval_threshold`. The default is `Risk.INTRUSIVE`, and it is
+  configurable per toolbox. nmap's `aggressive` profile and intrusive NSE
+  categories, and intrusive nuclei tags, are `INTRUSIVE`; an `EXPLOIT` action also
+  needs an engagement with `destructive: true`; or
+- the tool's optional `approval_reason(parameters)` hook returns a reason, whatever
+  the risk. nmap returns one when the call scans more ports per host than
+  `intensity.approve_ports_over` (`65535 ports > 1000`; see
+  [nmap-tool.md](nmap-tool.md#approval-by-volume)). A hook that raises or returns
+  something that is not a printable string asks for approval
+  (`approval check failed`).
+
+The toolbox collects the reasons (`risk INTRUSIVE`, the tool's reason, or both) and
+passes them in `ApprovalRequest.approval_reasons`. They appear in the prompt, in the
+`gate_decision` and `approval` audit entries (`parameters.approval`, and the
+approval's reason `operator declined <risk> action (needs approval: ...)`), in the
+activity stream, and in the action's gate reason in the evidence store and the
+report.
 
 Rules, all tested:
 - Approval is asked **after** the gate allows the action, so the operator is
@@ -169,7 +183,7 @@ Rules, all tested:
   approver configured (`DenyAllApprover` is the default), or an approval that
   cannot be recorded: the action does not run.
 - Every approval and decline is written to the audit log (`approval` event with
-  `allowed`).
+  `allowed` and the reasons).
 - The operator's refusal is remembered like a gate refusal; the planner is told
   not to propose it again.
 
@@ -183,7 +197,7 @@ One entry type per step, all on the engagement's audit log, all carrying
 | `log_opened` | `AuditLog.for_engagement` (authorization, scope, intensity in force) |
 | `iteration` | the loop: the planner's proposal (tool, target, params, truncated reply), invalid replies, repeats, LLM failures, "done" |
 | `gate_decision` | the gate: allow / deny with stage reason (window, scope, rate, ...) |
-| `approval` | the toolbox: approved / declined |
+| `approval` | the toolbox: approved / declined, and why approval was needed |
 | `injection_flag` | the sanitizer |
 | `action_executed` | the toolbox: status, output length and the **sha256 of the raw output** |
 | `loop_terminated` | the loop: the termination reason |

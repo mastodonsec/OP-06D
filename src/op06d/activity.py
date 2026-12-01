@@ -39,7 +39,7 @@ import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, TextIO
+from typing import Any, Callable, Iterator, Sequence, TextIO
 
 from op06d.audit import AuditEntry
 from op06d.redaction import scrub_text
@@ -119,6 +119,13 @@ def _params(params: object) -> str:
             v = ",".join(str(x) for x in v)
         parts.append(f"{k}={v}")
     return clean(" ".join(parts), 100)
+
+
+def _needs(reasons: object) -> str:
+    """Why an action needs approval, as ``(needs approval: 65535 ports > 1000)``."""
+    if not isinstance(reasons, (list, tuple)) or not reasons:
+        return ""
+    return f"(needs approval: {clean('; '.join(str(r) for r in reasons), 160)})"
 
 
 def format_line(ts: datetime, kind: str, text: str) -> str:
@@ -241,14 +248,15 @@ class ActivityStream:
         self._console("plan", text[len("plan: "):] if text.startswith("plan: ") else text)
 
     def approval_requested(self, *, iteration: int, tool: str, target: str, parameters: dict,
-                           risk: str, reason: str) -> None:
+                           risk: str, reason: str, needs: Sequence[str] = ()) -> None:
         why = clean(scrub_text(reason or ""), 120)
+        asked = _needs(needs)
         self._console(
             "approve",
             f"{self._label(iteration)} {clean(tool, 40)} {clean(target, 100)} {_params(parameters)} "
-            f"risk={risk}{': ' + why if why else ''} - waiting for the operator",
+            f"risk={risk}{' ' + asked if asked else ''}{': ' + why if why else ''} - waiting for the operator",
             outcome="requested", colour="yellow", iteration=iteration, tool=clean(tool, 40),
-            target=clean(target, 100), risk=risk,
+            target=clean(target, 100), risk=risk, approval=[clean(n, 200) for n in needs],
         )
 
     def action_started(self, *, iteration: int, tool: str, target: str, parameters: dict,
@@ -390,8 +398,9 @@ class ActivityStream:
                 self._audit(e, "planner", f"{label} {reason}", outcome="planner_error", colour="red", **common)
         elif ev == "gate_decision":
             if e.allowed:
-                self._audit(e, "gate", f"{label} allowed {tool} {target}", outcome="allowed", colour="green",
-                            **common)
+                asked = _needs(p.get("approval"))
+                self._audit(e, "gate", f"{label} allowed {tool} {target}" + (f" {asked}" if asked else ""),
+                            outcome="allowed", colour="green", **common)
             else:
                 why = reason[6:] if reason.startswith("deny: ") else reason
                 rate = why.startswith("rate cap")
@@ -399,7 +408,9 @@ class ActivityStream:
                             outcome="rate_limited" if rate else "denied", colour="yellow" if rate else "red",
                             **common)
         elif ev == "approval":
-            self._audit(e, "approve", f"{label} {'approved' if e.allowed else 'declined'} {tool} {target}",
+            asked = _needs(p.get("approval"))
+            self._audit(e, "approve", f"{label} {'approved' if e.allowed else 'declined'} {tool} {target}"
+                        + (f" {asked}" if asked else ""),
                         outcome="approved" if e.allowed else "declined",
                         colour="green" if e.allowed else "red", **common)
         elif ev == "injection_flag":
