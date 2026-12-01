@@ -146,14 +146,26 @@ def test_argv_is_a_list_and_target_follows_its_flag():
 def test_subprocess_is_started_without_a_shell(monkeypatch):
     seen = {}
 
-    def fake_run(argv, **kwargs):
-        seen["argv"], seen["kwargs"] = argv, kwargs
-        return subprocess.CompletedProcess(argv, 0, b"", b"")
+    class FakePopen:
+        returncode = 0
 
-    monkeypatch.setattr(nuclei_mod.subprocess, "run", fake_run)
+        def __init__(self, argv, **kwargs):
+            seen["argv"], seen["kwargs"] = argv, kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self, timeout=None):
+            seen["timeout"] = timeout
+            return b"", b""
+
+    monkeypatch.setattr(nuclei_mod.subprocess, "Popen", FakePopen)
     run_subprocess(["nuclei", "-u", HOST], 5)
     assert isinstance(seen["argv"], list) and seen["kwargs"]["shell"] is False
-    assert seen["kwargs"]["timeout"] == 5 and seen["kwargs"]["stdin"] == subprocess.DEVNULL
+    assert seen["timeout"] == 5 and seen["kwargs"]["stdin"] == subprocess.DEVNULL
 
 
 HOSTILE_TARGETS = [

@@ -240,6 +240,7 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
     assert [(c[0], c[2]) for c in nuclei.calls] == [("203.0.113.5", "app.example.test")]
     assert summary.executed == 2 and summary.severity_counts == {"info": 2}
     assert lines == [
+        f"run_id: {summary.run_id}",
         "scope: app.example.test and 203.0.113.5 resolve to the same address; nmap scans it once, "
         "nuclei scans app.example.test (203.0.113.5 default vhost not scanned; "
         "set name_and_ip: both to include it)",
@@ -274,7 +275,7 @@ def test_name_and_ip_both_adds_nuclei_on_the_ip_and_no_skip_note(tmp_path):
     assert [(c[0], c[2]) for c in nuclei.calls] == [("203.0.113.5", "app.example.test"), ("203.0.113.5", None)]
     assert summary.executed == 3 and summary.severity_counts == {"info": 2}
     assert lines[-1] == "plan: 1 nmap + 2 nuclei"
-    assert lines[0].endswith("nmap scans it once, nuclei scans both (2 nuclei runs for this address)")
+    assert lines[1].endswith("nmap scans it once, nuclei scans both (2 nuclei runs for this address)")
 
     with EvidenceStore.open(summary.evidence_db_path) as store:
         report = build_report(store.reconstruct_run(summary.run_id))
@@ -287,7 +288,7 @@ def test_a_scope_without_shared_addresses_prints_only_the_plan(tmp_path):
     lines: list[str] = []
     summary = run_engagement(eng_path, tmp_path / "out", tools=[FakeNmapTool(), FakeNucleiTool()],
                              resolver=_fake_resolver, non_interactive=True, notice=lines.append)
-    assert lines == ["plan: 1 nmap + 1 nuclei"]
+    assert lines == [f"run_id: {summary.run_id}", "plan: 1 nmap + 1 nuclei"]
     assert not [e for e in read_log(summary.audit_log_path) if e.event == "address_group"]
 
 

@@ -11,17 +11,20 @@ Checks, each in a throwaway container with no network:
   * no key-shaped string (API key, private key) under the paths the image adds
     for OP-06D;
   * the capability-carrying nmap holds exactly cap_net_admin and cap_net_raw,
-    and the plain nmap holds none.
+    and the plain nmap holds none;
+  * the entrypoint is tini running op06d (`op06d version` runs through it).
 Exit 0 when every check passes, 1 otherwise.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 
 EXPECTED_PINS = ("nmap 7.93", "nuclei 3.11.1", "nuclei-templates v10.5.1")
+TINI_ENTRYPOINT = ["/usr/bin/tini", "--", "op06d"]
 SECRET_NAME = r"(?i)(api_?key|token|secret|passw|credential)"
 SCANNED = ("/opt/op06d", "/usr/share/op06d", "/usr/share/doc/op06d", "/work", "/usr/lib/op06d")
 
@@ -96,6 +99,19 @@ def main(argv: list[str] | None = None) -> int:
         print("PASS  non-root, no secret-like env, no key-shaped content, nmap capabilities as expected")
     else:
         print(f"FAIL  {c.stdout.strip()} {c.stderr.strip()}")
+        failed = True
+
+    i = subprocess.run(["docker", "image", "inspect", "--format", "{{json .Config.Entrypoint}}", args.image],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    try:
+        entrypoint = json.loads(i.stdout)
+    except ValueError:
+        entrypoint = i.stdout.strip()
+    # `op06d version` above already ran through this entrypoint.
+    if entrypoint == TINI_ENTRYPOINT and v.returncode == 0:
+        print("PASS  entrypoint is tini -> op06d")
+    else:
+        print(f"FAIL  entrypoint {entrypoint} (expected {TINI_ENTRYPOINT})")
         failed = True
     return 1 if failed else 0
 

@@ -58,6 +58,13 @@ EVENT_ADDRESS_GROUP = "address_group"
 # Events whose ``allowed`` flag is meaningful (an allow/deny or approve/decline).
 _ALLOWED_EVENTS = frozenset({EVENT_GATE_DECISION, EVENT_APPROVAL})
 EVENT_ACTION_EXECUTED = "action_executed"
+# The run's evidence-store id, written once the run exists and before any action.
+EVENT_RUN_STARTED = "run_started"
+# The action that was running (or waiting for approval) when the operator
+# stopped the run: it did not finish and its partial output was discarded.
+EVENT_ACTION_INTERRUPTED = "action_interrupted"
+# The operator stopped the run (SIGINT or SIGTERM); the run is closed as interrupted.
+EVENT_RUN_INTERRUPTED = "run_interrupted"
 
 
 class AuditError(Exception):

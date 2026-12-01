@@ -81,10 +81,12 @@ def test_no_secret_is_baked_into_the_image_definition():
     assert "--secret" not in DOCKERFILE and "ANTHROPIC" not in DOCKERFILE
 
 
-def test_the_image_runs_non_root_with_op06d_as_entrypoint():
+def test_the_image_runs_non_root_with_op06d_under_tini():
     product = DOCKERFILE.split("AS product", 1)[1].split("AS lab", 1)[0]
     assert "USER 10001:10001" in product
-    assert 'ENTRYPOINT ["op06d"]' in product
+    # tini is PID 1 and forwards signals to op06d; it comes pinned from the distro.
+    assert 'ENTRYPOINT ["/usr/bin/tini", "--", "op06d"]' in product
+    assert "tini=${TINI_PACKAGE}" in product and re.search(r"^ARG TINI_PACKAGE=\S+$", product, re.M)
     assert "setcap cap_net_raw,cap_net_admin+eip /usr/lib/op06d/nmap-raw" in product
     assert "OP06D_NMAP_RAW=/usr/lib/op06d/nmap-raw" in product and "NMAP_PRIVILEGED" not in product.split("ENV", 1)[1]
 

@@ -33,10 +33,17 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 from op06d.approval import ConsoleApprover
-from op06d.audit import EVENT_PLANNER_CONFIG, AuditError, AuditLog
+from op06d.audit import EVENT_PLANNER_CONFIG, EVENT_RUN_INTERRUPTED, EVENT_RUN_STARTED, AuditError, AuditLog
 from op06d.engagement import Engagement, EngagementError, load_engagement
-from op06d.evidence import EvidenceStore
+from op06d.evidence import (
+    STATUS_COMPLETED,
+    STATUS_INTERRUPTED,
+    STATUS_REFUSED,
+    EvidenceError,
+    EvidenceStore,
+)
 from op06d.gate import Gate
+from op06d.interrupt import RunInterrupted, Stop, StopController
 from op06d.llm import (
     ANTHROPIC_PRICES_PER_MTOK,
     LOCAL_RUNTIMES,
@@ -61,6 +68,7 @@ from op06d.tools import (
     Tool,
     ToolAction,
     default_tools,
+    redact_parameters,
 )
 
 __all__ = [
@@ -168,6 +176,8 @@ class RunSummary:
     pdf_warning: str | None = None
     planner: str = "fixed"
     termination: str | None = None
+    status: str = STATUS_COMPLETED
+    interrupted: Stop | None = None  # the operator stop that ended the run, if any
 
 
 def _select_approver(
@@ -208,6 +218,7 @@ def run_engagement(
     orchestrator_options: dict | None = None,
     require_output_volume: bool = False,
     notice: Callable[[str], None] | None = None,
+    stop_controller: StopController | None = None,
 ) -> RunSummary:
     """One engagement file to a client report.
 
@@ -224,8 +235,15 @@ def run_engagement(
     ``planner`` (fixed mode, tests only) replaces the fixed plan; left
     ``None``, the run plans with ``op06d.targets.plan_targets`` against the
     gate's pins and reports each merged address group before any action.
-    ``notice`` receives those start-up lines and the ``plan:`` line
-    (default: printed to stdout).
+    ``notice`` receives the ``run_id:`` line (both planners, before any
+    action), those start-up lines and the ``plan:`` line (default: printed to
+    stdout).
+
+    Once the run exists, SIGINT and SIGTERM stop it cleanly
+    (``op06d.interrupt``): the tool in flight is terminated, the run is closed
+    as ``interrupted`` with the audit log hash, and the partial report is
+    written; the summary's ``interrupted`` carries the signal. ``stop_controller``
+    (tests) replaces the default controller.
 
     The output directory must be writable (and, with ``require_output_volume``,
     on a mounted volume), or nothing runs (``OutputDirectoryError``).
@@ -290,6 +308,13 @@ def run_engagement(
     if templates_pin:
         versions.setdefault("templates_pin", templates_pin)
     run_id = store.start_run(eng, audit_log_path=str(log.path), tool_versions=versions, clock=clock)
+    try:
+        log.record(EVENT_RUN_STARTED, parameters={"run_id": run_id, "planner": planner_mode},
+                   reason=f"run {run_id} started ({planner_mode} planner)")
+    except AuditError:
+        pass  # the log is now unusable, so the gate refuses every action below
+    say = notice or (lambda line: print(line, flush=True))
+    say(f"run_id: {run_id}")
 
     executed = denied = declined = tool_errors = 0
 
@@ -310,94 +335,140 @@ def run_engagement(
             normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope)
             store.record_findings(run_id, action_id, normalized)
 
-    termination: str | None = None
-    if settings is None:
-        say = notice or (lambda line: print(line, flush=True))
-        if planner is None:
-            target_plan = plan_targets(eng, gate.preview)
-            store.record_address_plan(run_id, target_plan.as_dict())
-            for group in target_plan.groups:
-                say(group.notice())
-                try:
-                    log.record_address_group(group.as_dict(), mode=target_plan.mode, notice=group.notice())
-                except AuditError:
-                    pass  # the log is now unusable, so the gate refuses every action below
-        else:
-            target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), ())
-        say(target_plan.plan_line())
-        for i, action in enumerate(target_plan.actions, start=1):
-            record(box.execute(action, iteration=i), i)
-    else:
-        assert llm is not None
-        run_limits = limits or RunLimits(
-            max_actions=DEFAULT_LLM_LIMITS["max_actions"],
-            max_wall_clock_seconds=DEFAULT_LLM_LIMITS["max_wall_clock_seconds"],
-            max_tokens=DEFAULT_LLM_LIMITS["max_tokens"],
-            max_output_tokens=settings.max_output_tokens,
-        )
-        planner_info = {
-            "planner": "llm", "provider": settings.provider, "model": settings.model,
-            "endpoint_class": settings.endpoint_class, "context_tokens": settings.context_tokens,
-            "limits": {"max_iterations": max_iterations, **run_limits.as_dict()},
-        }
-        if settings.provider == "local":
-            planner_info["runtime"] = settings.runtime
-        log.record(EVENT_PLANNER_CONFIG, tool="orchestrator", parameters=planner_info,
-                   reason=f"llm planner: {settings.provider} ({settings.endpoint_class})")
-        try:
-            orch = Orchestrator(
-                eng, llm, box, log, max_iterations=max_iterations, limits=run_limits,
-                context_budget_chars=settings.context_tokens * CHARS_PER_TOKEN,
-                on_step=lambda step: record(step.result, step.iteration),
-                **(orchestrator_options or {}),
-            )
-        except ValueError as exc:
-            store.finish_run(run_id, status="refused")
-            raise PlannerPolicyError(str(exc)) from None
-        outcome = orch.run()
-        termination = outcome.termination.value
-        store.record_planner(run_id, {
+    def planner_row(outcome) -> dict:
+        return {
             **planner_info, "iterations": outcome.iterations, "actions": outcome.actions,
-            "termination": termination, "input_tokens": outcome.input_tokens,
+            "termination": outcome.termination.value, "input_tokens": outcome.input_tokens,
             "output_tokens": outcome.output_tokens,
             **({"failure_cause": outcome.failure} if outcome.failure else {}),
             **({"output_mode": llm.output_mode} if hasattr(llm, "output_mode") else {}),
-        })
+        }
 
-    audit_sha256 = hashlib.sha256(Path(log.path).read_bytes()).hexdigest()
-    store.finish_run(run_id, status="completed", audit_log_sha256=audit_sha256)
-
-    report = build_report(store.reconstruct_run(run_id))
-    # The store keeps one row per finding_id, so two actions that find the same
-    # thing count once: the summary shows the counts the report renders.
-    severity_counts = {c.severity: c.count for c in report.executive_summary.severity_counts if c.count}
-    html_path = out_dir / f"{report.header.engagement}-{run_id}.html"
-    html_path.write_text(render_html(report), encoding="utf-8")
-
-    pdf_path: Path | None = None
-    pdf_warning: str | None = None
-    if "pdf" in formats:
-        candidate = out_dir / f"{report.header.engagement}-{run_id}.pdf"
+    termination: str | None = None
+    planner_info: dict = {}
+    planned: tuple[ToolAction, ...] = ()
+    done = 0  # fixed planner: actions that finished
+    interrupted: RunInterrupted | None = None
+    status = STATUS_COMPLETED
+    stop = stop_controller or StopController()
+    # From here SIGINT and SIGTERM stop the run cleanly (op06d.interrupt); a second
+    # one during the shutdown below exits at once.
+    with stop.active():
         try:
-            render_pdf(report, candidate)
-            pdf_path = candidate
-        except NoPdfBackendAvailable as exc:
-            # A missing PDF backend must never fail the whole run - the
-            # HTML report above is already written.
-            pdf_warning = str(exc)
+            if settings is None:
+                if planner is None:
+                    target_plan = plan_targets(eng, gate.preview)
+                    store.record_address_plan(run_id, target_plan.as_dict())
+                    for group in target_plan.groups:
+                        say(group.notice())
+                        try:
+                            log.record_address_group(group.as_dict(), mode=target_plan.mode,
+                                                     notice=group.notice())
+                        except AuditError:
+                            pass  # the log is now unusable, so the gate refuses every action below
+                else:
+                    target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), ())
+                say(target_plan.plan_line())
+                planned = target_plan.actions
+                for i, action in enumerate(planned, start=1):
+                    stop.check()
+                    record(box.execute(action, iteration=i), i)
+                    done = i
+            else:
+                assert llm is not None
+                run_limits = limits or RunLimits(
+                    max_actions=DEFAULT_LLM_LIMITS["max_actions"],
+                    max_wall_clock_seconds=DEFAULT_LLM_LIMITS["max_wall_clock_seconds"],
+                    max_tokens=DEFAULT_LLM_LIMITS["max_tokens"],
+                    max_output_tokens=settings.max_output_tokens,
+                )
+                planner_info = {
+                    "planner": "llm", "provider": settings.provider, "model": settings.model,
+                    "endpoint_class": settings.endpoint_class, "context_tokens": settings.context_tokens,
+                    "limits": {"max_iterations": max_iterations, **run_limits.as_dict()},
+                }
+                if settings.provider == "local":
+                    planner_info["runtime"] = settings.runtime
+                log.record(EVENT_PLANNER_CONFIG, tool="orchestrator", parameters=planner_info,
+                           reason=f"llm planner: {settings.provider} ({settings.endpoint_class})")
+                try:
+                    orch = Orchestrator(
+                        eng, llm, box, log, max_iterations=max_iterations, limits=run_limits,
+                        context_budget_chars=settings.context_tokens * CHARS_PER_TOKEN,
+                        on_step=lambda step: record(step.result, step.iteration),
+                        **(orchestrator_options or {}),
+                    )
+                except ValueError as exc:
+                    store.finish_run(run_id, status=STATUS_REFUSED)
+                    raise PlannerPolicyError(str(exc)) from None
+                outcome = orch.run()
+                termination = outcome.termination.value
+                store.record_planner(run_id, planner_row(outcome))
+            stop.check()  # a stop that came after the last action still closes the run as stopped
+        except RunInterrupted as exc:
+            interrupted = exc
+            status = STATUS_INTERRUPTED
+            if exc.planner_result is not None:
+                termination = exc.planner_result.termination.value
+                store.record_planner(run_id, planner_row(exc.planner_result))
+            not_run = planned[done + (1 if exc.in_flight else 0):]
+            interruption = {
+                **exc.stop.as_dict(), "planner": planner_mode, "in_flight": exc.in_flight,
+                "not_run": [{"tool": a.tool, "target": a.target,
+                             "parameters": redact_parameters(a.parameters)} for a in not_run],
+            }
+            try:
+                log.record(
+                    EVENT_RUN_INTERRUPTED, tool="orchestrator",
+                    parameters={"run_id": run_id, **interruption},
+                    reason=f"run stopped by the operator ({exc.stop.name}); closed as interrupted",
+                )
+            except AuditError:
+                pass  # the run is still closed below; the log hash records what was written
+            store.record_interruption(run_id, interruption)
+
+        audit_sha256 = hashlib.sha256(Path(log.path).read_bytes()).hexdigest()
+        store.finish_run(run_id, status=status, audit_log_sha256=audit_sha256)
+
+        report = build_report(store.reconstruct_run(run_id))
+        # The store keeps one row per finding_id, so two actions that find the same
+        # thing count once: the summary shows the counts the report renders.
+        severity_counts = {c.severity: c.count for c in report.executive_summary.severity_counts if c.count}
+        # HTML first: on a stop it is written well inside docker stop's grace period.
+        html_path = out_dir / f"{report.header.engagement}-{run_id}.html"
+        html_path.write_text(render_html(report), encoding="utf-8")
+
+        pdf_path: Path | None = None
+        pdf_warning: str | None = None
+        if "pdf" in formats:
+            candidate = out_dir / f"{report.header.engagement}-{run_id}.pdf"
+            try:
+                render_pdf(report, candidate)
+                pdf_path = candidate
+            except NoPdfBackendAvailable as exc:
+                # A missing PDF backend must never fail the whole run - the
+                # HTML report above is already written.
+                pdf_warning = str(exc)
 
     return RunSummary(
         run_id=run_id, report_html_path=html_path, report_pdf_path=pdf_path,
         evidence_db_path=db_path, audit_log_path=Path(log.path),
         executed=executed, denied=denied, declined=declined, tool_errors=tool_errors,
         severity_counts=severity_counts, pdf_warning=pdf_warning,
-        planner=planner_mode, termination=termination,
+        planner=planner_mode, termination=termination, status=status,
+        interrupted=interrupted.stop if interrupted else None,
     )
 
 
 def _print_summary(summary: RunSummary, *, out=None) -> None:
     out = sys.stdout if out is None else out  # resolved at call time, not import time
     print(f"run_id: {summary.run_id}", file=out)
+    if summary.interrupted:
+        stop = summary.interrupted.as_dict()
+        print(f"status: {summary.status} (stopped by {stop['signal']} at {stop['at']}; "
+              "partial report)", file=out)
+    else:
+        print(f"status: {summary.status}", file=out)
     if summary.termination:
         print(f"planner: {summary.planner} (termination: {summary.termination})", file=out)
     print(
@@ -443,7 +514,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
     _print_summary(summary)
-    return 0
+    return summary.interrupted.exit_code if summary.interrupted else 0
 
 
 _LLM_ONLY_ARGS = (
@@ -510,6 +581,28 @@ def _cmd_report(args: argparse.Namespace) -> int:
     from op06d.report_render import main as render_main
 
     return render_main(["--db", args.db, "--run", args.run, "--out", args.out, "--format", args.format])
+
+
+def _cmd_runs(args: argparse.Namespace) -> int:
+    """One line per run in an evidence store, oldest first. Reads a private
+    copy of the store, as ``op06d report --db`` does."""
+    try:
+        with EvidenceStore.read_snapshot(args.db) as store:
+            runs, counts = store.list_runs(), store.run_counts()
+    except EvidenceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not runs:
+        print(f"no runs in {args.db}")
+        return 0
+    for r in runs:
+        c = counts.get(r.run_id)
+        c = c.model_dump() if c else {}
+        print(f"{r.run_id}  {r.engagement}  started={r.started_at}  finished={r.ended_at or '-'}  "
+              f"status={r.status}  executed={c.get('executed', 0)} denied={c.get('denied', 0)} "
+              f"declined={c.get('declined', 0)} tool_errors={c.get('tool_errors', 0)} "
+              f"findings={c.get('findings', 0)}")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -583,6 +676,10 @@ def build_parser() -> argparse.ArgumentParser:
     report_p.add_argument("--out", required=True, help="output directory")
     report_p.add_argument("--format", choices=["html", "pdf", "both"], default="html")
     report_p.set_defaults(func=_cmd_report)
+
+    runs_p = sub.add_parser("runs", help="list the runs in an evidence store, with their status and counts")
+    runs_p.add_argument("--db", required=True, help="path to the evidence store (.db)")
+    runs_p.set_defaults(func=_cmd_runs)
 
     return parser
 

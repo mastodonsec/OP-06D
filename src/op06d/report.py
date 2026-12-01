@@ -322,6 +322,46 @@ def _skipped_vhost_issues(groups: list[AddressGroupView]) -> list[IssueView]:
     return issues
 
 
+def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
+    """For a run that did not finish: a sentence for the executive summary and
+    the Limitations entries. Empty for a completed (or refused) run."""
+    status = run.run.status
+    if status == "interrupted":
+        stop = run.interruption or {}
+        signal = str(stop.get("signal") or "a signal")
+        at = str(stop.get("at") or run.run.ended_at or "an unrecorded time")
+        lead = (f"This run did not finish: the operator stopped it ({signal}) at {at}. The results "
+                "below cover only the actions that finished before the stop.")
+        issues = [IssueView(kind="run_interrupted", detail=(
+            f"The run was stopped by the operator with {signal} at {at} and did not finish."))]
+        flight = stop.get("in_flight")
+        if isinstance(flight, dict):
+            step = f" (step {flight['iteration']})" if flight.get("iteration") is not None else ""
+            what = f"{flight.get('tool')} on {flight.get('target')}{step}"
+            issues.append(IssueView(kind="action_interrupted", detail=(
+                f"{what} was waiting for operator approval at the stop and did not run."
+                if flight.get("phase") == "approval" else
+                f"{what} was running at the stop; it was stopped and its partial output was "
+                "discarded, so it is not in this report.")))
+        if stop.get("planner") == "llm":
+            issues.append(IssueView(kind="planner_stopped", detail=(
+                "The LLM planner was stopped; no further actions were proposed.")))
+        for planned in stop.get("not_run") or []:
+            if isinstance(planned, dict):
+                issues.append(IssueView(kind="planned_action_not_run", detail=(
+                    f"{planned.get('tool')} on {planned.get('target')} was planned and did not run.")))
+        return lead, issues
+    if status == "running":
+        detail = ("The evidence store records this run as running, with no end time: it did not "
+                  "finish. It was stopped before it could close the run (or was still running when "
+                  "this report was produced). Only the actions stored before that are shown; an "
+                  "action in progress and any actions planned after it are not listed, and the "
+                  "audit log hash was not recorded.")
+        return ("This run did not finish. The results below cover only the actions that were "
+                "stored before it stopped."), [IssueView(kind="run_not_finished", detail=detail)]
+    return "", []
+
+
 def build_report(run: ReconstructedRun) -> Report:
     """Pure transform: ``ReconstructedRun`` -> ``Report``. No Markdown, no
     rendering decisions, no wall-clock reads."""
@@ -340,8 +380,10 @@ def build_report(run: ReconstructedRun) -> Report:
     severity_counts: dict[str, int] = {}
     for f in run.findings:
         severity_counts[f.severity] = severity_counts.get(f.severity, 0) + 1
+    unfinished, unfinished_issues = _not_finished(run)
+    headline = _executive_headline(len(run.findings), severity_counts, len(executed_targets))
     executive_summary = ExecutiveSummary(
-        headline=_executive_headline(len(run.findings), severity_counts, len(executed_targets)),
+        headline=f"{unfinished} {headline}" if unfinished else headline,
         assets_tested=len(executed_targets),
         total_findings=len(run.findings),
         severity_counts=[
@@ -422,7 +464,7 @@ def build_report(run: ReconstructedRun) -> Report:
     )
 
     limitations = LimitationsSection(
-        issues=[
+        issues=unfinished_issues + [
             IssueView(kind=i.kind, detail=i.detail, raw=i.raw)
             for i in sorted(run.issues, key=lambda i: (i.kind, i.detail, i.issue_pk))
         ] + _skipped_vhost_issues(address_groups),

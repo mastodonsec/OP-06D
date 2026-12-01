@@ -445,13 +445,15 @@ Models, context size and the run limits (`--max-actions`, `--max-wall-clock`,
 
 ### What the console shows
 
-A fixed-planner run prints the `scope:` and `plan:` lines, then nothing until it ends.
-An LLM-planner run prints nothing before its actions; the console shows only approval
-prompts until it ends. Either run ends with a summary like this one (lab quick start,
-Docker Desktop):
+Every run first prints its `run_id:` line, before any action; note it, it names the run
+in the evidence store and in the report's file name. A fixed-planner run then prints
+the `scope:` and `plan:` lines, then nothing until it ends. An LLM-planner run prints
+nothing more before its actions; the console shows only approval prompts until it
+ends. Either run ends with a summary like this one (lab quick start, Docker Desktop):
 
 ```
 run_id: fe58117c-2efa-4db7-9985-e5648c97bf2e
+status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
 findings by severity: info=8
 report (html): /out/rc-lab-2026-11-fe58117c-2efa-4db7-9985-e5648c97bf2e.html
@@ -459,8 +461,9 @@ evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
 ```
 
-An LLM run adds `planner: llm (termination: <reason>)` after the `run_id:` line; the
-reasons are in [llm-planner.md](llm-planner.md#flags). `denied` counts refused
+An LLM run adds `planner: llm (termination: <reason>)` after the `status:` line; the
+reasons are in [llm-planner.md](llm-planner.md#flags). A stopped run shows
+`status: interrupted` ([Stopping a run](#stopping-a-run)). `denied` counts refused
 actions (window, scope, rate, destructive or invalid), `declined` actions you did not
 approve, `tool_errors` actions that ran and failed. The paths are inside the container: `/out` is your `out` directory.
 
@@ -566,96 +569,103 @@ report is written.
 
 ### Stopping a run
 
-OP-06D has no stop command and no handler for a stop signal. Both ways of stopping end
-the run at once:
+Stop a run in either of two ways:
 
-- **Ctrl+C** in the terminal running `docker run` (with or without `-it`) sends SIGINT
-  to op06d. Python raises `KeyboardInterrupt`, the running nmap or nuclei process is
-  killed, and the run exits with status 130 after printing a traceback ending in
-  `KeyboardInterrupt`.
+- **Ctrl+C** in the terminal running `docker run` (with or without `-it`): SIGINT.
 - **`docker stop <container>`** from another terminal (`docker ps` lists the
-  container) sends SIGTERM, which op06d, as the container's main process, does not
-  act on. Docker then kills the container with SIGKILL when `docker stop`'s timeout
-  runs out (Docker's default, or `--timeout <seconds>`), and the run exits with
-  status 137. Ctrl+C is the quicker of the two.
+  container): SIGTERM.
 
-After either, nothing more is sent to the targets once the container has gone:
-check that `docker ps` does not list it. What is left in `out`:
+op06d handles both the same way, with either planner:
 
-- **No summary and no report.** The `run_id` is printed only at the end, so it was not
-  printed.
-- **The audit log**, intact up to the stop: each entry was synced as it was written.
-  The action that was running has its `gate_decision` entry and no `action_executed`
-  entry.
-- **The evidence store** holds the run with status `running` and no audit log hash,
-  and every action that finished before the stop, with its findings. Both planners
-  store each action as it finishes, including actions the gate denied, approvals
-  that were declined and tool errors.
+1. The nmap or nuclei process that is running is terminated (and killed if it has not
+   exited 3 seconds later), and no further action or model call starts. That action is
+   not stored in the evidence store, and its partial output is discarded.
+2. The audit log gets an `action_interrupted` entry for that action (tool, target and
+   step) and a `run_interrupted` entry with the signal, the time and, for the fixed
+   planner, the actions of its plan that did not run. The LLM planner also writes
+   `loop_terminated` with reason `interrupted`.
+3. The run is closed in the evidence store with status `interrupted` and the audit
+   log hash, like a completed run. Every action that finished before the stop is
+   kept, with its findings, including actions the gate denied, approvals that were
+   declined and tool errors.
+4. The report is written to the usual paths (HTML first, then the PDF if you asked
+   for one), and the summary is printed with a line such as
+   `status: interrupted (stopped by SIGINT at 2026-11-26T00:07:12.481+00:00; partial report)`.
 
-To render a report of a stopped run, take its `run_id` from the
-evidence store (the image's Python reads it). With one `out` directory per run, the
-store holds that run alone; this sets `RUN` to the most recently started run:
+op06d then exits with status 130 after SIGINT, 143 after SIGTERM. This takes a few
+seconds, well inside the 10 seconds `docker stop` waits by default before it kills the
+container. A PDF report can take longer; give `docker stop` more time with `-t`:
 
 bash (Linux):
 
 ```bash
-RUN=$(docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 \
-  -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
-  -c "import sqlite3; print(sqlite3.connect('/out/evidence.db').execute('SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1').fetchone()[0])")
+docker stop -t 60 <container>
 ```
 
 PowerShell 7:
 
 ```powershell
-$RUN = docker run --rm --entrypoint python3 `
-  -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
-  -c "import sqlite3; print(sqlite3.connect('/out/evidence.db').execute('SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1').fetchone()[0])"
+docker stop -t 60 <container>
 ```
 
 bash / zsh (macOS):
 
 ```bash
-RUN=$(docker run --rm --entrypoint python3 \
-  -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
-  -c "import sqlite3; print(sqlite3.connect('/out/evidence.db').execute('SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1').fetchone()[0])")
+docker stop -t 60 <container>
 ```
 
-If the store holds more than one run, list them all with their status and start time
-to choose between them, and set `RUN` to the one you choose:
+A second Ctrl+C or `docker stop` while op06d is shutting down makes it exit at once
+(130 or 143), and so does `docker stop`'s timeout running out (status 137). The
+evidence store and the audit log are left as they were at that moment: the run may
+still be `running`, with no report.
+
+Check that `docker ps` does not list the container: from then on nothing more is
+sent to the targets.
+
+The partial report says in its Executive Summary that the run did not finish, and its
+Limitations give the signal and the time, the action that was stopped and, for the
+fixed planner, each action of its plan that did not run; for the LLM planner they say the
+planner was stopped and proposed no further actions. Review it as you would a
+completed report.
+
+To list the runs in an evidence store, with their status and counts:
 
 bash (Linux):
 
 ```bash
-docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 \
+docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/out:/out" \
   ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
-  -c "import sqlite3; [print(*r) for r in sqlite3.connect('/out/evidence.db').execute('SELECT run_id, status, started_at FROM runs')]"
+  runs --db /out/evidence.db
 ```
 
 PowerShell 7:
 
 ```powershell
-docker run --rm --entrypoint python3 `
+docker run --rm `
   -v "${PWD}/out:/out" `
   ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
-  -c "import sqlite3; [print(*r) for r in sqlite3.connect('/out/evidence.db').execute('SELECT run_id, status, started_at FROM runs')]"
+  runs --db /out/evidence.db
 ```
 
 bash / zsh (macOS):
 
 ```bash
-docker run --rm --entrypoint python3 \
+docker run --rm \
   -v "$PWD/out:/out" \
   ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
-  -c "import sqlite3; [print(*r) for r in sqlite3.connect('/out/evidence.db').execute('SELECT run_id, status, started_at FROM runs')]"
+  runs --db /out/evidence.db
 ```
 
-It prints one line per run, for example
-`baac167e-8d86-48b8-9efe-7a86379cfe90 running 2026-11-26T00:05:24.147111+00:00`.
-Then render the run in `RUN`:
+It prints one line per run, oldest first: run_id, engagement, start and end time,
+status (`completed`, `interrupted`, or `running` for a run that never closed) and the
+counts of executed, denied, declined and failed actions and of findings. It reads a
+copy of the store, so it is safe to run while the store is not in use. A store with no
+runs prints `no runs in /out/evidence.db`.
+
+To render a run again, or one left `running`, set `RUN` to its `run_id` (from the
+first line the run printed, from `op06d runs`, or from the audit log's `run_started`
+entry) and run `report`:
 
 bash (Linux):
 
@@ -684,17 +694,17 @@ docker run --rm \
   report --db /out/evidence.db --run "$RUN" --out /out
 ```
 
-It prints `wrote /out/<engagement>-<run_id>.html`. That report covers the actions that
-finished, carries no audit log hash, and does not say the run was stopped: say so
-yourself when you review it. It is the same for both planners. The action that was
-running at the stop is not in it; the audit log has its `gate_decision` entry, and,
-for the LLM planner, what the model proposed at each step.
+It prints `wrote /out/<engagement>-<run_id>.html`. For a run left `running`, the
+report says the run did not finish; it covers the actions stored before the stop and
+carries no audit log hash, and the action that was running is not in it.
 
 Tell the client's stop contact, as your stop procedure says: the time the run stopped
-(UTC, the `ts` of the last audit entry), what was running then (the tool and target of
-the last `gate_decision` with no `action_executed` after it), and that no further
-traffic is being sent. If you start again within the window, use a new working
-directory and keep the stopped run's `out` as part of the record.
+(UTC, the `ts` of the `run_interrupted` entry, or of the last audit entry for a run
+left `running`), what was running then (the tool and target of the
+`action_interrupted` entry, or of the last `gate_decision` with no `action_executed`
+after it), and that no further traffic is being sent. If you start again within the
+window, use a new working directory and keep the stopped run's `out` as part of the
+record.
 
 ## 6. After the run
 

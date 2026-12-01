@@ -63,7 +63,9 @@ from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from typing import Any, Iterable, Mapping, Protocol
 
+from op06d import interrupt
 from op06d.audit import (
+    EVENT_ACTION_INTERRUPTED,
     EVENT_APPROVAL,
     EVENT_INJECTION_FLAG,
     AuditError,
@@ -260,17 +262,35 @@ def run_subprocess(
     ``env=None`` (the default) means inherit the current process environment
     unchanged - this is exactly nmap's call path, untouched. A caller
     that needs a controlled environment (nuclei, against its ambient
-    ``~/.config/nuclei``) passes an explicit mapping instead."""
-    proc = subprocess.run(
+    ``~/.config/nuclei``) passes an explicit mapping instead.
+
+    The process is registered with the active stop controller
+    (``op06d.interrupt``): an operator stop terminates it, and this raises
+    ``RunInterrupted`` instead of returning its partial output. On a timeout
+    the process is killed and ``subprocess.TimeoutExpired`` is raised."""
+    interrupt.checkpoint()
+    with subprocess.Popen(
         argv,
-        capture_output=True,
-        timeout=timeout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         shell=False,
         stdin=subprocess.DEVNULL,
-        check=False,
         env=env,
-    )
-    return ProcessResult(proc.returncode, proc.stdout or b"", proc.stderr or b"")
+    ) as proc:
+        with interrupt.tracking(proc):
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                stdout, stderr = proc.communicate()
+                interrupt.checkpoint()
+                raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr) from None
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+    interrupt.checkpoint()  # stopped by the operator: the partial output is discarded
+    return ProcessResult(proc.returncode, stdout or b"", stderr or b"")
 
 
 def _coverage_detail(findings: object) -> str:
@@ -414,32 +434,40 @@ class GatedToolbox:
             return ExecutionResult(action, outcome, decision, executed=False, risk=risk)
         assert decision.stage == ALLOWED
 
-        if risk >= self.__threshold and not self.__approved(action, risk, iteration):
-            return ExecutionResult(
-                action, Outcome.DECLINED,
-                GateDecision(decision.target, False, "deny: operator approval not granted",
-                             STAGE_APPROVAL, decision.resolved_ips),
-                executed=False, risk=risk,
-            )
+        phase = "approval"
+        try:
+            if risk >= self.__threshold and not self.__approved(action, risk, iteration):
+                return ExecutionResult(
+                    action, Outcome.DECLINED,
+                    GateDecision(decision.target, False, "deny: operator approval not granted",
+                                 STAGE_APPROVAL, decision.resolved_ips),
+                    executed=False, risk=risk,
+                )
 
-        # Resolve-once: scan exactly the IP the gate approved, never the
-        # hostname. ``resolved_ips`` is populated only when ``action.target``
-        # was a hostname (scope.py never sets it for an IP/CIDR target), so
-        # this also leaves IP/CIDR actions byte-for-byte unchanged.
-        scan_target = decision.resolved_ips[0] if decision.resolved_ips else action.target
-        hostname = action.target if decision.resolved_ips else None
+            # Resolve-once: scan exactly the IP the gate approved, never the
+            # hostname. ``resolved_ips`` is populated only when ``action.target``
+            # was a hostname (scope.py never sets it for an IP/CIDR target), so
+            # this also leaves IP/CIDR actions byte-for-byte unchanged.
+            scan_target = decision.resolved_ips[0] if decision.resolved_ips else action.target
+            hostname = action.target if decision.resolved_ips else None
+
+            phase = "tool"
+            try:
+                produced = tool.run(scan_target, dict(action.parameters), hostname=hostname)
+            except Exception as exc:
+                produced = ToolOutput(
+                    {"status": "error", "error": {"code": "tool_exception",
+                                                  "message": f"{type(exc).__name__}: {exc}"}},
+                    raw=f"tool error: {type(exc).__name__}: {exc}", status="error",
+                )
+            interrupt.checkpoint()  # stopped while it ran: its output is discarded
+        except interrupt.RunInterrupted as stop:
+            self.__record_interrupted(action, iteration, phase, stop)
+            raise
 
         outcome, status = Outcome.EXECUTED, "ok"
         raw: object
         findings: object
-        try:
-            produced = tool.run(scan_target, dict(action.parameters), hostname=hostname)
-        except Exception as exc:
-            produced = ToolOutput(
-                {"status": "error", "error": {"code": "tool_exception",
-                                              "message": f"{type(exc).__name__}: {exc}"}},
-                raw=f"tool error: {type(exc).__name__}: {exc}", status="error",
-            )
         if isinstance(produced, ToolOutput):
             raw, findings, status = produced.raw, produced.findings, produced.status
             if status != "ok":
@@ -467,6 +495,24 @@ class GatedToolbox:
             recorded = False
         return ExecutionResult(action, outcome, decision, True, raw, sanitized, status,
                                recorded, findings, risk)
+
+    def __record_interrupted(self, action: ToolAction, iteration: int, phase: str,
+                             stop: interrupt.RunInterrupted) -> None:
+        """The action in flight when the operator stopped the run: not executed,
+        nothing stored for it, its partial output discarded."""
+        stop.in_flight = {"tool": action.tool, "target": action.target, "iteration": iteration,
+                          "phase": phase}
+        what = "waiting for operator approval" if phase == "approval" else "running"
+        try:
+            self.__log.record(
+                EVENT_ACTION_INTERRUPTED, target=action.target, tool=action.tool,
+                parameters={"iteration": iteration, "params": self.redact(action), "phase": phase,
+                            **stop.stop.as_dict()},
+                reason=f"stopped by {stop.stop.name} while {what}; partial output discarded"
+                       if phase == "tool" else f"stopped by {stop.stop.name} while {what}; not run",
+            )
+        except AuditError:
+            pass  # stopping anyway; the run_interrupted entry follows if the log still works
 
     def __refuse(self, action: ToolAction, sink, reason: str) -> ExecutionResult:
         stage = STAGE_TOOL
@@ -514,7 +560,8 @@ class GatedToolbox:
             iteration, action.tool, action.target, safe, Risk(risk), action.reason,
         )
         try:
-            granted = self.__approver.approve(request) is True
+            with interrupt.interruptible():  # an operator stop ends the wait at once
+                granted = self.__approver.approve(request) is True
         except Exception:
             granted = False
         reason = f"operator {'approved' if granted else 'declined'} {Risk(risk).name} action"

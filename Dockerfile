@@ -77,6 +77,7 @@ FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d
 ARG BASE_IMAGE
 ARG NMAP_VERSION=7.93
 ARG NMAP_PACKAGE=7.93+dfsg1-1
+ARG TINI_PACKAGE=0.19.0-1+b3
 ARG NUCLEI_VERSION=3.11.1
 ARG TEMPLATES_VERSION=v10.5.1
 ARG OP06D_VERSION=0.0.3
@@ -94,11 +95,12 @@ LABEL org.opencontainers.image.title="op06d" \
       org.op06d.nuclei="${NUCLEI_VERSION}" \
       org.op06d.nuclei-templates="${TEMPLATES_VERSION}"
 
-# nmap (the plain binary) and python3. weasyprint (PDF reports) needs pango
-# and a font. libcap2-bin is only for setcap/getcap below and is removed again.
+# nmap (the plain binary), python3 and tini (the init, see ENTRYPOINT). weasyprint
+# (PDF reports) needs pango and a font. libcap2-bin is only for setcap/getcap
+# below and is removed again.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      nmap=${NMAP_PACKAGE} python3 ca-certificates \
+      nmap=${NMAP_PACKAGE} tini=${TINI_PACKAGE} python3 ca-certificates \
       libpango-1.0-0 libpangoft2-1.0-0 fonts-dejavu-core \
       libcap2-bin \
  && rm -rf /var/lib/apt/lists/*
@@ -154,7 +156,10 @@ ENV PATH="/opt/op06d/bin:${PATH}" \
 
 USER 10001:10001
 WORKDIR /work
-ENTRYPOINT ["op06d"]
+# tini is PID 1: it passes SIGINT and SIGTERM (docker stop) on to op06d, which
+# stops the run cleanly, and reaps the tool processes. Arguments after the
+# image name still go to op06d.
+ENTRYPOINT ["/usr/bin/tini", "--", "op06d"]
 CMD ["--help"]
 
 # --- lab: the lab scanner (product image + isolation-check tools + pytest) ---
