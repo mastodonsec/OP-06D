@@ -1,4 +1,4 @@
-![alt text](OP-06D-v2.png)
+![OP-06D: AI-driven adversary emulation](docs/images/OP-06D-v3.png)
 # OP-06D
 
 An AI-driven security validation tool. A fixed recon plan or an LLM planner chooses
