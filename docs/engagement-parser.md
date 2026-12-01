@@ -52,7 +52,7 @@ Engagement  (frozen pydantic model)
   |- engagement: str
   |- authorization: Authorization   client, signed_scope_ref, authorized_by, window (UTC)
   |- scope: Scope                   in_scope, out_of_scope (normalized)
-  |- intensity: Intensity           max_rps, destructive, name_and_ip
+  |- intensity: Intensity           max_rps, destructive, name_and_ip, approve_ports_over
   |- objective: str
   |- interactsh_server: str | None  optional self-hosted out-of-band server
   `- planner: PlannerPolicy | None  optional; allowed_providers for the LLM planner
@@ -95,6 +95,7 @@ eng.scope.out_of_scope             # ['*.stripe.com', 'billing.acme.com']
 eng.authorization.window           # (datetime UTC start, datetime UTC end)
 eng.intensity.max_rps              # 20
 eng.intensity.name_and_ip          # 'once'
+eng.intensity.approve_ports_over   # 1000
 ```
 
 Parse from a string (useful in tests): `parse_engagement(yaml_text)`.
@@ -135,6 +136,7 @@ intensity:
   max_rps: 20                              # 1..10000
   destructive: false                       # default false
   name_and_ip: once                        # once (default) or both
+  approve_ports_over: 1000                 # default 1000; integer >= 1
 objective: "External attack surface recon"
 # Optional fields (not in examples/engagement.yaml):
 interactsh_server: oast.lab.example-redteam.net   # self-hosted only; omit to keep out-of-band checks off
@@ -169,6 +171,7 @@ Do not put secrets in this file. Use references (e.g. a vault path).
 | `max_rps` | Integer, 1 to 10000 |
 | `destructive` | Boolean, defaults to `false` |
 | `name_and_ip` | `once` (default) or `both`; any other value is rejected. For a host listed by name and by IP, the fixed planner runs nmap once on the address either way. `once`: nuclei scans the hostname only, and the report's Limitations names the IP whose default virtual host it did not scan. `both`: nuclei also scans the IP. See [How the fixed planner uses it](#how-the-fixed-planner-uses-name_and_ip) |
+| `approve_ports_over` | Integer, at least 1, defaults to `1000`. An nmap call that scans more ports per host than this (the profile's port count, or the ports its `ports` list expands to) asks for operator approval, whatever its risk: `full` (65,535 ports) and `ports: 1-65535` do with the default, `service` and `default` (1,000 ports) do not. A high value such as `65535` turns the rule off. See [nmap-tool.md](nmap-tool.md#approval-by-volume) |
 | `interactsh_server` | Optional. A plain hostname: public interactsh servers (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com` and their subdomains), IP addresses, wildcards, URLs and paths are rejected. Lowercased, trailing dot removed |
 | `planner.allowed_providers` | Optional block; if present, a non-empty list of `local` and/or `anthropic` (duplicates removed) |
 

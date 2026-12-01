@@ -277,6 +277,42 @@ audit log, no evidence.
   the cut is marked (`[... N characters elided to fit the context budget ...]`).
   Older observations are elided when the history does not fit.
 
+## Approvals and declines
+
+The model's actions need operator approval as any other action does: at or
+above the approval threshold (INTRUSIVE), or when a tool asks for it (an nmap
+call scanning more ports per host than `intensity.approve_ports_over`, see
+[nmap-tool.md](nmap-tool.md#approval-by-volume)). Without a terminal for the
+prompt, every such action is declined.
+
+A declined action is not run, and the run goes on: the model is told, in place
+of a result,
+
+```
+Step 1 was NOT run: the operator declined nmap on 172.31.77.10 with {"profile": "aggressive"}. Do not propose it again, and do not propose a broader, louder or higher-risk variant of it against 172.31.77.10 (more ports, the aggressive profile, intrusive scripts). Propose something different or finish.
+```
+
+The parameters are the redacted ones (`its default parameters` when there are
+none). An exact repeat of a declined or denied action is not re-submitted; the
+model is told it was already refused. A different action that still needs
+approval, such as a `full` scan after a declined `aggressive` one, stops at the
+prompt again, with its own reason. Here the objective asked for an aggressive scan and then a full port scan, and the operator declined both (the prompts are left out):
+
+```
+06:04:02Z  propose  step 1 nmap 172.31.77.10 profile=aggressive - Initial aggressive nmap scan to gather information about the target
+06:04:02Z  gate     step 1 allowed nmap 172.31.77.10 (needs approval: risk INTRUSIVE)
+06:04:02Z  approve  step 1 nmap 172.31.77.10 profile=aggressive risk=INTRUSIVE (needs approval: risk INTRUSIVE): Initial aggressive nmap scan to gather information about the target - waiting for the operator
+06:04:04Z  approve  step 1 declined nmap 172.31.77.10 (needs approval: risk INTRUSIVE)
+06:04:05Z  propose  step 2 nmap 172.31.77.10 profile=full - Run a full port scan to gather information about the target
+06:04:05Z  gate     step 2 allowed nmap 172.31.77.10 (needs approval: 65535 ports > 1000)
+06:04:05Z  approve  step 2 nmap 172.31.77.10 profile=full risk=ACTIVE_RECON (needs approval: 65535 ports > 1000): Run a full port scan to gather information about the target - waiting for the operator
+06:04:07Z  approve  step 2 declined nmap 172.31.77.10 (needs approval: 65535 ports > 1000)
+06:04:08Z  propose  step 3 nmap 172.31.77.10 profile=default - Run a default nmap scan to gather basic information about the target
+```
+
+To end the run instead of declining step by step, press Ctrl+C
+([Stopping a run](operator-runbook.md#stopping-a-run)).
+
 ## Secrets
 
 - `ANTHROPIC_API_KEY` is read from the environment only. It is never accepted

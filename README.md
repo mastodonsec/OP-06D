@@ -373,7 +373,8 @@ To let a model propose the actions instead (through the same gate), add
 `--planner llm --llm-provider local` (or `anthropic`); see
 [docs/llm-planner.md](docs/llm-planner.md). In the container, add `-it` to
 `docker run` so the run can prompt for approvals (without a terminal every action that
-needs approval is declined), pass the Anthropic API key with `--env-file`, and reach a
+needs approval is declined; intrusive actions and nmap scans of more than
+`intensity.approve_ports_over` ports per host need it), pass the Anthropic API key with `--env-file`, and reach a
 local model as described in [docs/container.md](docs/container.md). The operator
 runbook's [Run and monitor](docs/operator-runbook.md#5-run-and-monitor) step has the
 full commands.
@@ -398,12 +399,13 @@ intensity:
   max_rps: 20
   destructive: false      # destructive actions require this to be true
   name_and_ip: once       # optional; once (default) or both, see below
+  approve_ports_over: 1000  # optional; nmap scans of more ports per host ask for approval
 objective: "External attack surface recon"
 planner:                  # optional; without it only the local LLM provider may plan
   allowed_providers: [local]   # local and/or anthropic (hosted: findings leave the host)
 ```
 
-The `planner:` block and `name_and_ip` are not in `examples/engagement.yaml`;
+The `planner:` block, `name_and_ip` and `approve_ports_over` are not in `examples/engagement.yaml`;
 `--planner fixed` ignores the `planner:` block. All fields are documented in
 [docs/engagement-parser.md](docs/engagement-parser.md).
 

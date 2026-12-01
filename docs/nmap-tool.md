@@ -41,7 +41,8 @@ planner: {"type":"action","tool":"nmap","target":"203.0.113.5","parameters":{"pr
    |- allowed parameters only (profile, ports, scripts); NmapTool.validate_parameters
    |- risk_for(params)  -> invocation risk;   destructive_for(params)
    |- Gate.check        -> window / scope / rate
-   |- approval          -> only if invocation risk >= threshold (default INTRUSIVE)
+   |- approval          -> if invocation risk >= threshold (default INTRUSIVE)
+   |                       or more ports per host than approve_ports_over (default 1000)
    |- NmapTool.run      -> argv list, no shell, -oX -, --max-rate <max_rps>
    |- parse XML         -> structured findings   (raw XML kept as evidence)
    |- sanitize findings -> wrapped for the planner
@@ -108,12 +109,37 @@ never passed.
 
 | Selection | Risk | Effect |
 |---|---|---|
-| plain / service / full / ping / quick, or categories `safe`, `default`, `discovery`, `version` | ACTIVE_RECON | runs after the gate |
+| plain / service / full / ping / quick, or categories `safe`, `default`, `discovery`, `version` | ACTIVE_RECON | runs after the gate (unless it scans more ports than `approve_ports_over`, below) |
 | categories `vuln`, `intrusive`, `brute`, `auth`, `external`, `fuzzer`, `malware`, `broadcast`, or profile `aggressive` | **INTRUSIVE** | trips the operator-approval threshold |
 | categories `dos`, `exploit` | **EXPLOIT** and destructive | needs approval **and** an engagement with `destructive: true` |
 
 The highest of the profile and category risks wins. If `risk_for` fails, the
 toolbox treats the action as EXPLOIT (the most dangerous).
+
+### Approval by volume
+A scan's risk tier does not grow with its port count, but its traffic and run
+time do. So `approval_reason(parameters)` asks for operator approval when a call
+scans more ports per host than the engagement's `intensity.approve_ports_over`
+(default 1000), whatever its risk. The count is `port_count(parameters)`: the
+ports the `ports` list expands to (ranges expanded, overlaps counted once), or
+else the profile's count.
+
+| Profile | Ports per host | Risk | Asks for approval with the default (1000) |
+|---|---|---|---|
+| `ping` | 0 | ACTIVE_RECON | no |
+| `quick` | 100 | ACTIVE_RECON | no |
+| `default` | 1,000 | ACTIVE_RECON | no |
+| `service` | 1,000 | ACTIVE_RECON | no |
+| `default` or `service` with `ports` | the listed ports | ACTIVE_RECON | when the list covers more than 1,000 ports (`1-65535` does) |
+| `full` | 65,535 | ACTIVE_RECON | yes: `65535 ports > 1000` |
+| `aggressive` | 1,000 | INTRUSIVE | yes, for its risk: `risk INTRUSIVE` |
+
+An action can need approval for both reasons (`risk INTRUSIVE; 65535 ports >
+1000`, e.g. `service` with `ports: 1-65535` and `scripts: [vuln]`). The prompt,
+the audit `gate_decision` and `approval` entries, the activity stream and the
+report's Assessment Activity show every reason. The fixed planner's `service`
+scans never reach the limit with the default; a high value such as `65535`
+turns the rule off.
 
 ### Secrets never reach the audit log
 The audit log is handed to clients as evidence. The toolbox redacts parameters

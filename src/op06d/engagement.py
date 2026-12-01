@@ -130,6 +130,7 @@ class Scope(_Frozen):
 
 
 NAME_AND_IP_MODES = ("once", "both")
+DEFAULT_APPROVE_PORTS_OVER = 1000
 
 
 class Intensity(_Frozen):
@@ -138,6 +139,16 @@ class Intensity(_Frozen):
     # A host listed in scope by name and by address: "once" (default) runs nuclei
     # on the name only; "both" also runs it on the address (its default virtual host).
     name_and_ip: str = "once"
+    # An nmap call scanning more ports per host than this needs operator
+    # approval, whatever its risk.
+    approve_ports_over: int = DEFAULT_APPROVE_PORTS_OVER
+
+    @field_validator("approve_ports_over", mode="before")
+    @classmethod
+    def _check_approve_ports_over(cls, v: object) -> object:
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            raise ValueError(f"approve_ports_over must be an integer >= 1, got {v!r}")
+        return v
 
     @field_validator("name_and_ip", mode="before")
     @classmethod

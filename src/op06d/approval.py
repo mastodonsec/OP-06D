@@ -64,6 +64,7 @@ class ConsoleApprover(ApprovalHook):
             f"target    : {clean(request.target, 253)}\n"
             f"parameters: {clean(request.parameters, 400)}\n"
             f"risk      : {request.risk.name}\n"
+            f"asked for : {clean('; '.join(request.approval_reasons), 400) or '-'}\n"
             f"reason    : {clean(scrub_text(str(request.reason or '')), 400)}\n"
             f"Approve? [y/N] (times out after {self._timeout:.0f}s and denies): "
         )

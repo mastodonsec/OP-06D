@@ -322,11 +322,13 @@ docker run --rm \
   run --engagement engagement.yaml --out /out
 ```
 
-**LLM planner.** The model may propose actions at or above the approval threshold
-(for example nmap's `aggressive` profile or intrusive nuclei tags), and those wait for
-your approval. The prompt appears only when the run's stdin and stdout are both
-terminals, so these commands use `-it`. Without `-it`, or with `--non-interactive`,
-every such action is declined without a prompt.
+**LLM planner.** The model may propose actions that wait for your approval: those at
+or above the approval threshold (for example nmap's `aggressive` profile or intrusive
+nuclei tags), and nmap scans of more ports per host than `intensity.approve_ports_over`
+(1000 by default, so `full` and `ports: 1-65535` ask). The prompt appears only when the
+run's stdin and stdout are both terminals, so these commands use `-it`. Without `-it`,
+or with `--non-interactive`, every such action is declined without a prompt. The fixed
+planner's scans need no approval with the default.
 
 For the hosted provider, pass the API key with `--env-file`: a file readable only by
 you, holding the line `ANTHROPIC_API_KEY=<your key>`, here `anthropic.env` in the
@@ -479,8 +481,8 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `plan` | fixed planner: the action totals |
 | `propose` | LLM planner: the proposed action (tool, target, parameters) and the model's reason |
 | `invalid`, `repeat` | LLM planner: a reply that was not a valid action; a refused action proposed again |
-| `gate` | the gate's decision: `allowed`, `DENIED` with the reason, or `rate limited` |
-| `approve` | an approval request (what, its risk and the reason), then your answer |
+| `gate` | the gate's decision: `allowed` (with `(needs approval: ...)` when the action waits for you), `DENIED` with the reason, or `rate limited` |
+| `approve` | an approval request (what, its risk, why it needs approval and the planner's reason), then your answer |
 | `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none) and risk |
 | `running` | every 60 seconds while a tool runs: how long it has been running |
 | `done` | an action finished: `ok`, how long it took and its findings by severity |
@@ -532,9 +534,20 @@ A problem found before any action (an invalid engagement file, a refused planner
 provider, an unusable output directory) prints one `error: ...` line and exits with
 status 2.
 
-An approval prompt looks like this, with the action's values; only `y` or `yes`
-approves, and anything else, or no answer within `--approval-timeout` (120 s by
-default), declines:
+#### Approvals
+
+An action waits for your approval when either is true:
+
+- its risk is at or above the approval threshold (INTRUSIVE): nmap's `aggressive`
+  profile or intrusive NSE categories, intrusive nuclei tags. The reason shown is
+  `risk INTRUSIVE` (or `risk EXPLOIT`);
+- its tool asks for it: an nmap call that scans more ports per host than
+  `intensity.approve_ports_over` (default 1000), whatever its risk, for example
+  `65535 ports > 1000` for the `full` profile or `ports: 1-65535`.
+
+An action can need approval for both reasons; all of them are shown. The prompt
+looks like this, with the action's values; only `y` or `yes` approves, and anything
+else, or no answer within `--approval-timeout` (120 s by default), declines:
 
 ```
 --- OP-06D: operator approval required ---
@@ -543,9 +556,39 @@ tool      : <tool>
 target    : <target>
 parameters: <parameters>
 risk      : <risk>
+asked for : <why it needs approval, e.g. 65535 ports > 1000>
 reason    : <the planner's reason>
 Approve? [y/N] (times out after <seconds>s and denies):
 ```
+
+A declined action is not run, and the run goes on with the next action: the fixed
+planner moves to the next one of its plan, and the LLM planner is told not to propose
+the action again or a broader, louder or higher-risk variant of it against the same
+target ([llm-planner.md](llm-planner.md#approvals-and-declines)). Declining does not
+end the run. To end it, press Ctrl+C ([Stopping a run](#stopping-a-run)): the run
+closes as `interrupted` with a report of what finished.
+
+A declined full port scan, with its prompt:
+
+```
+06:04:05Z  gate     step 2 allowed nmap 172.31.77.10 (needs approval: 65535 ports > 1000)
+06:04:05Z  approve  step 2 nmap 172.31.77.10 profile=full risk=ACTIVE_RECON (needs approval: 65535 ports > 1000): Run a full port scan to gather information about the target - waiting for the operator
+
+--- OP-06D: operator approval required ---
+iteration : 2
+tool      : nmap
+target    : 172.31.77.10
+parameters: {'profile': 'full'}
+risk      : ACTIVE_RECON
+asked for : 65535 ports > 1000
+reason    : Run a full port scan to gather information about the target
+Approve? [y/N] (times out after 120s and denies): n
+06:04:07Z  approve  step 2 declined nmap 172.31.77.10 (needs approval: 65535 ports > 1000)
+```
+
+The report's Assessment Activity lists it as `declined` with the gate reason
+`deny: operator approval not granted (needs approval: 65535 ports > 1000)`; an
+approved one shows `...; operator approved (needs approval: ...)`.
 
 ### Follow the audit log
 
@@ -611,8 +654,9 @@ starting `deny:`, for example:
 - rate: `deny: rate cap of <max_rps> rps exceeded (retry after <seconds>s)`
 - destructive: `deny: action is destructive and the engagement does not permit destructive actions`
 
-A declined approval is an `approval` entry with `"allowed":false` and the reason
-`operator declined <risk> action`. A tool error is an `action_executed` entry whose
+A declined approval is an `approval` entry with `"allowed":false`, the reason
+`operator declined <risk> action (needs approval: <reasons>)` and the reasons as a list
+in `parameters.approval`; the `gate_decision` entry before it carries the same list. A tool error is an `action_executed` entry whose
 `reason` starts with the error code instead of `ok`, for example `timeout`,
 `host_timeout`, `host_unreachable`, `nuclei_failed` or `profile_too_slow`; the same
 code and its message appear in the report's Limitations. Out-of-window refusals during
