@@ -1,0 +1,384 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The live activity stream (op06d.activity): fed from the audit write path,
+both planners, console-only lines, heartbeat, approval prompts, escaping,
+secrets, colour, --quiet, JSONL and an interrupted run. Fake tools and a
+scripted model; no subprocess, no network."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import signal
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+
+import op06d.cli as cli
+from op06d.activity import ActivityStream, clean
+from op06d.audit import read_log
+from op06d.cli import main, run_engagement
+from op06d.llm import LLMSettings
+from op06d.redaction import clear_registered_secrets
+from op06d.toolchain import TOOLCHAIN_ENV
+from op06d.tools import Risk, ToolAction, ToolOutput
+
+IP = "203.0.113.5"
+OUT = "198.51.100.7"
+PARAM_SECRET = "hunter2-SUPERSECRET-9f3a"  # redacted by parameter name (as in the tool tests)
+KEY = "sk-ant-" + "api03-" + "S" * 48  # scrubbed from free text by pattern
+LINE = re.compile(r"^\d\d:\d\d:\d\dZ  \S+ +\S")
+HOSTILE = "\x1b[31mred\x1b[0m \x1b]0;pwned\x07 \x9b2J \u202egnp.exe \x00\x07 tab\there"
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.delenv(TOOLCHAIN_ENV, raising=False)
+    clear_registered_secrets()
+    yield
+    clear_registered_secrets()
+
+
+def _engagement(tmp_path: Path) -> Path:
+    now = datetime.now(timezone.utc)
+    data = {
+        "engagement": "stream-test",
+        "authorization": {
+            "client": "Test Client", "signed_scope_ref": "SOW-1", "authorized_by": "ops@example.com",
+            "window": [(now - timedelta(hours=1)).isoformat(), (now + timedelta(hours=2)).isoformat()],
+        },
+        "scope": {"in_scope": [IP], "out_of_scope": [OUT]},
+        "intensity": {"max_rps": 50, "destructive": False},
+        "objective": "recon",
+    }
+    path = tmp_path / "engagement.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+class FakeTool:
+    risk = Risk.ACTIVE_RECON
+    destructive = False
+    allowed_parameters = frozenset({"ports", "profile", "token", "severity", "tags", "template_ids",
+                                    "port", "scheme"})
+
+    def __init__(self, name="nmap", *, sleep=0.0, banner="FakeHTTP", fail_ports=None, signal_on_call=None):
+        self.name, self.description = name, f"fake {name}"
+        self.sleep, self.banner, self.fail_ports = sleep, banner, fail_ports
+        self.signal_on_call = signal_on_call
+        self.calls = []
+
+    def risk_for(self, parameters):
+        return Risk.INTRUSIVE if parameters.get("profile") == "aggressive" else Risk.ACTIVE_RECON
+
+    def run(self, target, parameters, *, hostname=None):
+        self.calls.append((target, dict(parameters)))
+        if len(self.calls) == self.signal_on_call:
+            signal.raise_signal(signal.SIGINT)
+        if self.sleep:
+            time.sleep(self.sleep)
+        if self.fail_ports is not None and parameters.get("ports") == self.fail_ports:
+            return ToolOutput({"status": "error", "error": {"code": "timeout", "message": HOSTILE}},
+                              raw=HOSTILE, status="timeout")
+        findings = {
+            "scanner": "nmap", "version": "7.93",
+            "hosts": [{
+                "status": "up", "addresses": [{"address": target, "type": "ipv4"}], "hostnames": [],
+                "ports": [{"port": 80, "protocol": "tcp", "state": "open", "reason": "syn-ack",
+                           "service": {"name": "http", "product": self.banner, "version": "1.0",
+                                       "extrainfo": "", "tunnel": "", "cpe": []}}],
+            }],
+            "summary": {"hosts_up": 1, "hosts_down": 0, "hosts_total": 1, "elapsed_seconds": 0.1},
+        }
+        return ToolOutput(findings, raw=f"<raw {self.banner}/>", status="ok")
+
+
+class ScriptLLM:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.last_usage = None
+
+    def complete(self, system, messages):
+        return self.replies.pop(0)
+
+
+def _act(target=IP, reason="recon", **params):
+    return json.dumps({"type": "action", "tool": "nmap", "target": target, "parameters": params,
+                       "reason": reason})
+
+
+DONE = json.dumps({"type": "done", "summary": "finished"})
+
+
+def _fixed(tmp_path, actions, *, tool=None, stream=None, **kw):
+    stream = stream or ActivityStream(io.StringIO())
+    summary = run_engagement(_engagement(tmp_path), tmp_path / "out", tools=[tool or FakeTool()],
+                             non_interactive=True, resolver=lambda h: [IP],
+                             planner=lambda eng: actions, activity=stream, **kw)
+    stream.close()
+    return summary, stream
+
+
+def _llm(tmp_path, replies, *, tool=None, stream=None, **kw):
+    stream = stream or ActivityStream(io.StringIO())
+    summary = run_engagement(_engagement(tmp_path), tmp_path / "out", tools=[tool or FakeTool()],
+                             non_interactive=True, resolver=lambda h: [IP], planner_mode="llm",
+                             llm_settings=LLMSettings("local"), llm=ScriptLLM(replies), activity=stream, **kw)
+    stream.close()
+    return summary, stream
+
+
+def _check_against_audit(summary, stream):
+    """Every audit entry from run_started on appears exactly once, in order, with the
+    entry's time and outcome; no audit-sourced line lacks an entry."""
+    entries = read_log(summary.audit_log_path)
+    start = next(e.seq for e in entries if e.event == "run_started")
+    expected = [e for e in entries if e.seq >= start]
+    audit_events = [ev for ev in stream.events if ev.source == "audit"]
+    assert [ev.audit_seq for ev in audit_events] == [e.seq for e in expected]
+    by_seq = {e.seq: e for e in entries}
+    for ev in audit_events:
+        e = by_seq[ev.audit_seq]
+        assert ev.audit_event == e.event
+        assert ev.ts.strftime("%H:%M:%S") == e.ts[11:19]
+        if e.event in ("gate_decision", "approval"):
+            assert (ev.outcome in ("allowed", "approved")) == bool(e.allowed)
+        if e.event == "action_executed":
+            assert ev.fields["status"] == e.reason.split(":", 1)[0]
+    return entries
+
+
+def _text(stream):
+    return stream.out.getvalue()
+
+
+# --- both planners, in order, matching the audit log ------------------------------------------
+
+def test_fixed_planner_stream_has_every_event_in_order(tmp_path):
+    actions = [ToolAction("nmap", IP, {"ports": "22"}), ToolAction("nmap", OUT, {"ports": "80"}),
+               ToolAction("nmap", IP, {"ports": "fail"})]
+    summary, stream = _fixed(tmp_path, actions, tool=FakeTool(fail_ports="fail"))
+    _check_against_audit(summary, stream)
+    kinds = [(ev.kind, ev.outcome) for ev in stream.events]
+    assert kinds == [
+        ("run", None), ("plan", None),
+        ("gate", "allowed"), ("start", "started"), ("done", "executed"),
+        ("gate", "denied"),
+        # the hostile error text trips the sanitizer: its injection_flag entry is a line too
+        ("gate", "allowed"), ("start", "started"), ("flag", "flagged"), ("error", "tool_error"),
+        ("report", None),
+    ]
+    assert "\x1b" not in _text(stream)
+    lines = _text(stream).splitlines()
+    assert all(LINE.match(ln) for ln in lines), lines
+    assert f"run      {summary.run_id} engagement=stream-test planner=fixed" in lines[0]
+    assert "max_rps=50" in lines[0] and "window-end=" in lines[0]
+    assert lines[1].endswith("plan     3 nmap + 0 nuclei")
+    assert "[1/3] nmap 203.0.113.5 ports=22 risk=ACTIVE_RECON" in lines[3]
+    assert re.search(r"done     \[1/3\] nmap ok \d+s findings: info=1$", lines[4])
+    assert f"[2/3] DENIED nmap {OUT}:" in lines[5]
+    assert re.search(r"error    \[3/3\] nmap timeout \d+s$", lines[9])
+    assert lines[10].endswith(str(summary.report_html_path))
+
+
+def test_llm_planner_stream_has_every_event_in_order(tmp_path):
+    replies = ["not json", _act(ports="22", reason="map ssh"), _act(OUT), _act(OUT), DONE]
+    summary, stream = _llm(tmp_path, replies)
+    _check_against_audit(summary, stream)
+    kinds = [(ev.kind, ev.outcome) for ev in stream.events]
+    assert kinds == [
+        ("run", None), ("planner", None),
+        ("invalid", "invalid_reply"),
+        ("propose", "proposed"), ("gate", "allowed"), ("start", "started"), ("done", "executed"),
+        ("propose", "proposed"), ("gate", "denied"),
+        ("propose", "proposed"), ("repeat", "repeat_refused"),
+        ("planner", "objective_met"),
+        ("end", "objective_met"),
+        ("report", None),
+    ]
+    text = _text(stream)
+    assert "model=local/" in text.splitlines()[0] and "max_iterations=" in text.splitlines()[0]
+    assert "propose  step 2 nmap 203.0.113.5 ports=22 - map ssh" in text
+    assert "start    step 2 nmap 203.0.113.5 ports=22 risk=ACTIVE_RECON" in text
+    assert "planner stopped: objective_met (iterations=5 actions=1" in text
+
+
+# --- heartbeat and approval prompts ----------------------------------------------------------
+
+def test_heartbeat_fires_while_a_tool_runs(tmp_path):
+    stream = ActivityStream(io.StringIO(), heartbeat_s=0.1)
+    _fixed(tmp_path, [ToolAction("nmap", IP, {})], tool=FakeTool(sleep=0.55), stream=stream)
+    kinds = [ev.kind for ev in stream.events]
+    beats = [ev for ev in stream.events if ev.kind == "running"]
+    assert len(beats) >= 3
+    assert kinds.index("start") < kinds.index("running") < kinds.index("done")
+    assert all(ev.text.startswith("[1/1] nmap still running (") for ev in beats)
+    assert kinds.count("running") == len(beats) and kinds[-2:] == ["done", "report"]
+
+
+def test_no_line_and_no_heartbeat_while_an_approval_prompt_waits(tmp_path):
+    out = io.StringIO()
+    stream = ActivityStream(out, heartbeat_s=0.05)
+    seen = {}
+
+    class Approver:
+        def approve(self, request):
+            seen["before"] = out.getvalue()
+            time.sleep(0.4)  # the operator thinks
+            seen["after"] = out.getvalue()
+            return True
+
+    _fixed(tmp_path, [ToolAction("nmap", IP, {"profile": "aggressive", "token": PARAM_SECRET})],
+           stream=stream, approver=Approver())
+    assert seen["before"] == seen["after"]  # nothing written while the prompt waited
+    assert seen["before"].splitlines()[-1].split()[1] == "approve"
+    kinds = [(ev.kind, ev.outcome) for ev in stream.events]
+    i = kinds.index(("approve", "requested"))
+    assert kinds[i + 1] == ("approve", "approved") and ("running", "running") not in kinds[:i + 2]
+    assert "waiting for the operator" in seen["before"]
+
+
+def test_lines_wait_for_the_prompt_and_heartbeats_are_skipped_meanwhile():
+    out = io.StringIO()
+    stream = ActivityStream(out, heartbeat_s=0.05)
+    stream.action_started(iteration=1, tool="nmap", target=IP, parameters={}, scan_ip=None, risk="ACTIVE_RECON")
+    with stream.prompting():
+        before = out.getvalue()
+        stream.plan("plan: held")
+        time.sleep(0.3)
+        assert out.getvalue() == before  # neither the line nor a heartbeat was written
+    assert out.getvalue().splitlines()[-1].endswith("plan     held")  # flushed when the prompt ends
+    stream.close()
+
+
+# --- escaping, truncation, secrets -----------------------------------------------------------
+
+def test_clean_strips_escapes_and_controls_and_truncates():
+    assert clean(HOSTILE) == "red gnp.exe tab here"
+    assert clean("x" * 500, 20) == "x" * 17 + "..."
+    assert clean(None) == ""
+
+
+def test_model_text_and_secrets_never_reach_the_stream(tmp_path):
+    long_reason = HOSTILE + " " + KEY + " " + "y" * 400
+    replies = [_act(reason=long_reason, ports="22", token=PARAM_SECRET), DONE]
+    summary, stream = _llm(tmp_path, replies)
+    text = _text(stream)
+    for bad in ("\x1b", "\x9b", "\u202e", "\x00", "\x07", KEY, PARAM_SECRET):
+        assert bad not in text, repr(bad)
+    [propose] = [ln for ln in text.splitlines() if " propose " in ln]
+    assert len(propose) < 300 and propose.endswith("...")
+    assert "token=[REDACTED]" in propose
+
+
+def test_approval_prompt_text_is_cleaned(tmp_path):
+    from op06d.approval import ConsoleApprover
+    from op06d.tools import ApprovalRequest
+
+    printed = []
+    approver = ConsoleApprover(timeout=0.1, input_fn=lambda: "n", print_fn=printed.append)
+    approver.approve(ApprovalRequest(1, "nmap", IP, {"ports": HOSTILE}, Risk.INTRUSIVE, HOSTILE + KEY))
+    assert not any(c in printed[0] for c in ("\x1b", "\x9b", "\u202e", "\x00"))
+    assert KEY not in printed[0]
+
+
+# --- colour -------------------------------------------------------------------------------------
+
+class TTY(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_colour_only_on_a_terminal_without_no_color():
+    assert ActivityStream(io.StringIO(), environ={}).colour is False
+    assert ActivityStream(TTY(), environ={}).colour is True
+    assert ActivityStream(TTY(), environ={"NO_COLOR": "1"}).colour is False
+    assert ActivityStream(TTY(), environ={}, mode="jsonl").colour is False
+
+
+def test_colour_codes_only_wrap_the_kind(tmp_path):
+    stream = ActivityStream(TTY(), environ={})
+    _fixed(tmp_path, [ToolAction("nmap", IP, {})], stream=stream)
+    gate = next(ln for ln in _text(stream).splitlines() if "gate" in ln)
+    assert "\x1b[32mgate    \x1b[0m" in gate and gate.count("\x1b[") == 2
+    piped = ActivityStream(io.StringIO(), environ={})
+    (tmp_path / "p").mkdir()
+    _fixed(tmp_path / "p", [ToolAction("nmap", IP, {})], stream=piped)
+    assert "\x1b" not in _text(piped)
+
+
+# --- the CLI: default stream, --quiet, --activity jsonl ---------------------------------------
+
+def _cli(tmp_path, monkeypatch, capsys, *extra):
+    tools = [FakeTool("nmap"), FakeTool("nuclei")]
+    monkeypatch.setattr(cli, "default_tools", lambda eng, **kw: tools)
+    rc = main(["run", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
+               "--non-interactive", *extra])
+    return rc, capsys.readouterr().out.splitlines()
+
+
+SUMMARY_START = re.compile(r"^run_id: [0-9a-f-]{36}$")
+
+
+def test_quiet_prints_only_the_startup_lines_and_the_summary(tmp_path, monkeypatch, capsys):
+    rc, lines = _cli(tmp_path, monkeypatch, capsys, "--quiet")
+    assert rc == 0
+    assert SUMMARY_START.match(lines[0]) and lines[1] == "plan: 1 nmap + 1 nuclei"
+    assert lines[2] == lines[0] and lines[3] == "status: completed"
+    assert lines[4] == "actions: executed=2 denied=0 declined=0 tool_errors=0"
+    assert lines[-1].startswith("audit log:") and not any(LINE.match(ln) for ln in lines)
+
+
+def test_default_run_streams_then_prints_the_same_summary(tmp_path, monkeypatch, capsys):
+    rc, lines = _cli(tmp_path, monkeypatch, capsys)
+    assert rc == 0
+    first_summary = next(i for i, ln in enumerate(lines) if SUMMARY_START.match(ln))
+    stream, summary = lines[:first_summary], lines[first_summary:]
+    assert stream and all(LINE.match(ln) for ln in stream)
+    assert stream[0].split()[1] == "run" and stream[-1].split()[1] == "report"
+    assert summary[1] == "status: completed" and summary[-1].startswith("audit log:")
+
+
+def test_jsonl_prints_one_json_object_per_event(tmp_path, monkeypatch, capsys):
+    rc, lines = _cli(tmp_path, monkeypatch, capsys, "--activity", "jsonl")
+    assert rc == 0
+    first_summary = next(i for i, ln in enumerate(lines) if SUMMARY_START.match(ln))
+    events = [json.loads(ln) for ln in lines[:first_summary]]
+    assert [e["kind"] for e in events] == ["run", "plan", "gate", "start", "done", "gate", "start",
+                                           "done", "report"]
+    for e in events:
+        assert {"ts", "kind", "source", "audit_seq", "audit_event", "outcome", "text"} <= set(e)
+        assert (e["source"] == "audit") == (e["audit_seq"] is not None)
+    seqs = [e["audit_seq"] for e in events if e["audit_seq"] is not None]
+    assert seqs == sorted(seqs)
+    assert events[4]["severity_counts"] == {"info": 1}
+
+
+# --- an interrupted run ------------------------------------------------------------------------
+
+def test_interrupted_run_stream_shows_the_stop_and_the_close(tmp_path, capfd):
+    tool = FakeTool(signal_on_call=2)
+    actions = [ToolAction("nmap", IP, {"ports": p}) for p in ("22", "80", "443")]
+    summary, stream = _fixed(tmp_path, actions, tool=tool)
+    assert summary.status == "interrupted"
+    _check_against_audit(summary, stream)
+    kinds = [(ev.kind, ev.outcome) for ev in stream.events]
+    assert kinds[-5:] == [("gate", "allowed"), ("start", "started"), ("stop", "interrupted"),
+                          ("stop", "interrupted"), ("report", None)]
+    text = _text(stream)
+    assert "stop     [2/3] nmap 203.0.113.5: stopped by SIGINT while running; partial output discarded" in text
+    assert "run stopped by SIGINT; closing it as interrupted; stopped: nmap 203.0.113.5; not run: 1" in text
+    err = capfd.readouterr().err
+    assert re.search(r"\d\d:\d\d:\d\dZ  stop     SIGINT received: stopping the run", err)
+
+
+def test_a_failing_output_never_fails_the_run(tmp_path):
+    class Broken(io.StringIO):
+        def write(self, s):
+            raise OSError("console gone")
+
+    summary, _ = _fixed(tmp_path, [ToolAction("nmap", IP, {})], stream=ActivityStream(Broken()))
+    assert summary.status == "completed" and summary.executed == 1

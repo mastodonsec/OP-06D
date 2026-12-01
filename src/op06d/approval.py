@@ -25,6 +25,8 @@ import queue
 import threading
 from typing import Callable
 
+from op06d.activity import clean
+from op06d.redaction import scrub_text
 from op06d.tools import ApprovalHook, ApprovalRequest
 
 _YES = {"y", "yes"}
@@ -52,15 +54,17 @@ class ConsoleApprover(ApprovalHook):
 
     def _render(self, request: ApprovalRequest) -> str:
         # request.parameters is already redacted by GatedToolbox before this
-        # is ever called - never a raw secret reaches this prompt.
+        # is ever called - never a raw secret reaches this prompt. The target
+        # and the reason can come from a model: no escape sequence or control
+        # character reaches the terminal (op06d.activity.clean).
         return (
             "\n--- OP-06D: operator approval required ---\n"
             f"iteration : {request.iteration}\n"
-            f"tool      : {request.tool}\n"
-            f"target    : {request.target}\n"
-            f"parameters: {request.parameters}\n"
+            f"tool      : {clean(request.tool, 40)}\n"
+            f"target    : {clean(request.target, 253)}\n"
+            f"parameters: {clean(request.parameters, 400)}\n"
             f"risk      : {request.risk.name}\n"
-            f"reason    : {request.reason}\n"
+            f"reason    : {clean(scrub_text(str(request.reason or '')), 400)}\n"
             f"Approve? [y/N] (times out after {self._timeout:.0f}s and denies): "
         )
 

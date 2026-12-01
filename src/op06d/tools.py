@@ -55,6 +55,7 @@ approved this address" and "the tool touched that address".
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import re
@@ -340,7 +341,12 @@ class GatedToolbox:
         *,
         approver: ApprovalHook | None = None,
         approval_threshold: Risk = Risk.INTRUSIVE,
+        activity: Any = None,
     ) -> None:
+        """``activity`` (``op06d.activity.ActivityStream``) is told when an
+        approval is requested (and holds its lines while the prompt waits) and
+        when a tool starts; it gets only redacted parameters."""
+        self.__activity = activity
         self.__tools: dict[str, Tool] = {}
         for t in tools:
             if t.name in self.__tools:
@@ -452,6 +458,15 @@ class GatedToolbox:
             hostname = action.target if decision.resolved_ips else None
 
             phase = "tool"
+            if self.__activity is not None:
+                try:
+                    self.__activity.action_started(
+                        iteration=iteration, tool=action.tool, target=action.target,
+                        parameters=self.redact(action), scan_ip=scan_target if hostname else None,
+                        risk=risk.name,
+                    )
+                except Exception:
+                    pass  # the console never stops an action
             try:
                 produced = tool.run(scan_target, dict(action.parameters), hostname=hostname)
             except Exception as exc:
@@ -559,8 +574,19 @@ class GatedToolbox:
         request = ApprovalRequest(
             iteration, action.tool, action.target, safe, Risk(risk), action.reason,
         )
+        prompting = contextlib.nullcontext()
+        if self.__activity is not None:
+            try:
+                self.__activity.approval_requested(
+                    iteration=iteration, tool=action.tool, target=action.target, parameters=safe,
+                    risk=Risk(risk).name, reason=action.reason,
+                )
+                prompting = self.__activity.prompting()
+            except Exception:
+                prompting = contextlib.nullcontext()
         try:
-            with interrupt.interruptible():  # an operator stop ends the wait at once
+            # An operator stop ends the wait at once; the stream holds its lines meanwhile.
+            with prompting, interrupt.interruptible():
                 granted = self.__approver.approve(request) is True
         except Exception:
             granted = False

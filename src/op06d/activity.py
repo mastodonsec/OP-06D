@@ -1,0 +1,431 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The live activity stream: one time-stamped console line per run event.
+
+**Where it comes from.** ``ActivityStream.on_audit`` is an observer on the
+audit write path (``AuditLog.add_observer``): it is called with each entry
+after the entry is durably written, so every line that describes a run event
+is built from an audit entry, carries that entry's ``ts`` and ``seq``, and the
+stream cannot show anything the audit log does not have. Lines with no audit
+event behind them are console-only and say so (``source: "console"`` in JSONL):
+
+* the run start's extra context (engagement, planner, window end, limits),
+  enriching the ``run_started`` entry;
+* the plan line;
+* an approval request (before the prompt; the answer is the ``approval`` entry);
+* an action start (step label, tool, selection, target and pinned IP, risk);
+* a heartbeat every ``heartbeat_s`` while a tool process runs;
+* the finding counts on an action's end line (the line itself is the
+  ``action_executed`` entry);
+* the report paths.
+
+**Safety.** Lines use only the audit entries' fields (already redacted and
+scrubbed) and the toolbox's redacted parameters. Every string goes through
+``clean``: terminal escape sequences and control, format and separator
+characters are removed, whitespace collapsed, and the result truncated.
+
+**Output.** ``text`` mode: ``HH:MM:SSZ  kind     text``, colour only when
+the output is a terminal and ``NO_COLOR`` is unset, never cursor movement.
+``jsonl`` mode: the same events as one JSON object per line. A stream failure
+never fails the run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import unicodedata
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterator, TextIO
+
+from op06d.audit import AuditEntry
+from op06d.redaction import scrub_text
+
+__all__ = ["MODES", "ActivityEvent", "ActivityStream", "clean", "format_line"]
+
+MODES = ("text", "jsonl")
+HEARTBEAT_S = 60.0
+FIELD_CHARS = 160
+KIND_WIDTH = 8
+
+# CSI, OSC, DCS/SOS/PM/APC strings, two-byte ESC sequences, and 8-bit CSI.
+_ESCAPES = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
+    r"|\x1b[PX^_][^\x1b]*(?:\x1b\\)?"
+    r"|\x1b[@-Z\\-_]"
+    r"|\x9b[0-?]*[ -/]*[@-~]"
+)
+_SPACE = re.compile(r"\s+")
+
+
+def clean(value: object, limit: int = FIELD_CHARS) -> str:
+    """Printable, single-line, bounded text from anything a target or a model wrote."""
+    text = _ESCAPES.sub("", "" if value is None else str(value))
+    out = []
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if ch in "\t\n\r" or cat in ("Zl", "Zp"):
+            out.append(" ")
+        elif cat[0] == "C":  # Cc controls (incl. ESC and C1), Cf format (bidi, zero width), Co, Cs, Cn
+            continue
+        else:
+            out.append(ch)
+    text = _SPACE.sub(" ", "".join(out)).strip()
+    return text if len(text) <= limit else text[: max(limit - 3, 1)] + "..."
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_ts(ts: str) -> datetime:
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return _utcnow()
+
+
+def _duration(seconds: float) -> str:
+    seconds = max(int(round(seconds)), 0)
+    if seconds < 60:
+        return f"{seconds}s"
+    m, s = divmod(seconds, 60)
+    if m < 60:
+        return f"{m}m{s:02d}s" if s else f"{m}m"
+    h, m = divmod(m, 60)
+    return f"{h}h{m:02d}m"
+
+
+def _target(audit_target: str | None) -> str:
+    """The audit stores ``repr(target)``; show the plain string."""
+    if not audit_target:
+        return ""
+    t = audit_target
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in "'\"":
+        t = t[1:-1]
+    return clean(t, 100)
+
+
+def _params(params: object) -> str:
+    if not isinstance(params, dict) or not params:
+        return ""
+    parts = []
+    for k, v in params.items():
+        if isinstance(v, (list, tuple)):
+            v = ",".join(str(x) for x in v)
+        parts.append(f"{k}={v}")
+    return clean(" ".join(parts), 100)
+
+
+def format_line(ts: datetime, kind: str, text: str) -> str:
+    return f"{ts.astimezone(timezone.utc):%H:%M:%S}Z  {kind:<{KIND_WIDTH}} {text}"
+
+
+_COLOURS = {"red": "31", "green": "32", "yellow": "33", "cyan": "36", "dim": "2"}
+
+
+@dataclass
+class ActivityEvent:
+    ts: datetime
+    kind: str
+    text: str
+    source: str  # "audit" or "console"
+    audit_seq: int | None = None
+    audit_event: str | None = None
+    outcome: str | None = None
+    fields: dict[str, Any] = field(default_factory=dict)
+    colour: str | None = None
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "ts": self.ts.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "kind": self.kind, "source": self.source, "audit_seq": self.audit_seq,
+            "audit_event": self.audit_event, "outcome": self.outcome, "text": self.text, **self.fields,
+        }
+
+
+class ActivityStream:
+    def __init__(
+        self, out: TextIO, *, mode: str = "text", colour: bool | None = None,
+        heartbeat_s: float = HEARTBEAT_S, clock: Callable[[], datetime] = _utcnow,
+        environ: dict[str, str] | None = None,
+    ) -> None:
+        if mode not in MODES:
+            raise ValueError(f"activity mode must be one of {MODES}")
+        self.out = out
+        self.mode = mode
+        env = os.environ if environ is None else environ
+        if colour is None:
+            try:
+                colour = bool(out.isatty()) and not env.get("NO_COLOR")
+            except Exception:
+                colour = False
+        self.colour = colour and mode == "text"
+        self.heartbeat_s = heartbeat_s
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._paused = 0
+        self._held: list[ActivityEvent] = []
+        self._total: int | None = None
+        self.run_info: dict[str, Any] = {}
+        self._starts: dict[int, tuple[datetime, str, str]] = {}  # iteration -> (start, tool, label)
+        self._executed: dict[int, AuditEntry] = {}
+        self._beat_stop: threading.Event | None = None
+        self.events: list[ActivityEvent] = []  # everything emitted, for tests
+
+    # -- output -----------------------------------------------------------------------
+    def _emit(self, event: ActivityEvent) -> None:
+        try:
+            with self._lock:
+                if self._paused:
+                    self._held.append(event)
+                    return
+                self._write(event)
+        except Exception:
+            pass  # the console must never fail the run
+
+    def _write(self, event: ActivityEvent) -> None:
+        self.events.append(event)
+        if self.mode == "jsonl":
+            line = json.dumps(event.as_json(), default=str, ensure_ascii=True)
+        else:
+            kind = event.kind
+            if self.colour and event.colour:
+                kind = f"\x1b[{_COLOURS[event.colour]}m{kind:<{KIND_WIDTH}}\x1b[0m"
+            line = format_line(event.ts, kind, event.text)
+        try:
+            self.out.write(line + "\n")
+        except UnicodeEncodeError:
+            self.out.write(line.encode("ascii", "replace").decode("ascii") + "\n")
+        self.out.flush()
+
+    def _console(self, kind: str, text: str, *, outcome: str | None = None, colour: str | None = None,
+                 **fields: Any) -> None:
+        self._emit(ActivityEvent(self._clock(), kind, text, "console", outcome=outcome, colour=colour,
+                                 fields=fields))
+
+    @contextmanager
+    def prompting(self) -> Iterator[None]:
+        """Hold every line while an approval prompt waits for input."""
+        with self._lock:
+            self._paused += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._paused -= 1
+                if not self._paused:
+                    held, self._held = self._held, []
+                    for event in held:
+                        try:
+                            self._write(event)
+                        except Exception:
+                            pass
+
+    # -- labels ---------------------------------------------------------------------------
+    def set_total(self, total: int) -> None:
+        self._total = total
+
+    def _label(self, iteration: object) -> str:
+        if not isinstance(iteration, int):
+            return ""
+        return f"[{iteration}/{self._total}]" if self._total else f"step {iteration}"
+
+    # -- console-only events -------------------------------------------------------------
+    def plan(self, text: str) -> None:
+        text = clean(text)
+        self._console("plan", text[len("plan: "):] if text.startswith("plan: ") else text)
+
+    def approval_requested(self, *, iteration: int, tool: str, target: str, parameters: dict,
+                           risk: str, reason: str) -> None:
+        why = clean(scrub_text(reason or ""), 120)
+        self._console(
+            "approve",
+            f"{self._label(iteration)} {clean(tool, 40)} {clean(target, 100)} {_params(parameters)} "
+            f"risk={risk}{': ' + why if why else ''} - waiting for the operator",
+            outcome="requested", colour="yellow", iteration=iteration, tool=clean(tool, 40),
+            target=clean(target, 100), risk=risk,
+        )
+
+    def action_started(self, *, iteration: int, tool: str, target: str, parameters: dict,
+                       scan_ip: str | None, risk: str) -> None:
+        label = self._label(iteration)
+        tool, target = clean(tool, 40), clean(target, 100)
+        pinned = f" ({clean(scan_ip, 45)})" if scan_ip and scan_ip != target else ""
+        now = self._clock()
+        self._starts[iteration] = (now, tool, label)
+        selection = _params(parameters) or "defaults"
+        self._emit(ActivityEvent(
+            now, "start", f"{label} {tool} {target}{pinned} {selection} risk={risk}",
+            "console", outcome="started", colour="cyan",
+            fields={"iteration": iteration, "tool": tool, "target": target, "scan_ip": scan_ip, "risk": risk},
+        ))
+        self._start_heartbeat(now, tool, label)
+
+    def action_recorded(self, *, iteration: int, outcome: str, status: str | None,
+                        severity_counts: dict[str, int] | None) -> None:
+        """An executed action's end line: the ``action_executed`` entry plus the
+        normalizer's finding counts (console-only)."""
+        entry = self._executed.pop(iteration, None)
+        started = self._starts.pop(iteration, None)
+        self._stop_heartbeat()
+        ts = _parse_ts(entry.ts) if entry else self._clock()
+        tool = clean(entry.tool, 40) if entry and entry.tool else (started[1] if started else "")
+        label = self._label(iteration)
+        took = f" {_duration((ts - started[0]).total_seconds())}" if started else ""
+        code = clean(status or "", 40)
+        if outcome == "executed":
+            counts = ", ".join(f"{k}={v}" for k, v in (severity_counts or {}).items() if v)
+            text = f"{label} {tool} {code}{took} findings: {counts or 'none'}"
+            kind, colour = "done", "green"
+        else:
+            text = f"{label} {tool} {code}{took}"
+            kind, colour = "error", "red"
+        self._emit(ActivityEvent(
+            ts, kind, text, "audit" if entry else "console", audit_seq=entry.seq if entry else None,
+            audit_event=entry.event if entry else None, outcome=outcome, colour=colour,
+            fields={"iteration": iteration, "tool": tool, "status": code,
+                    "severity_counts": dict(severity_counts or {})},
+        ))
+
+    def report_written(self, html: object, pdf: object = None) -> None:
+        self._console("report", f"html {clean(html, 200)}", path=str(html), format="html")
+        if pdf:
+            self._console("report", f"pdf {clean(pdf, 200)}", path=str(pdf), format="pdf")
+
+    # -- heartbeat -------------------------------------------------------------------------
+    def _start_heartbeat(self, started: datetime, tool: str, label: str) -> None:
+        self._stop_heartbeat()
+        stop = threading.Event()
+        self._beat_stop = stop
+
+        def beat() -> None:
+            while not stop.wait(self.heartbeat_s):
+                with self._lock:
+                    if self._paused or stop.is_set():
+                        continue
+                now = self._clock()
+                self._emit(ActivityEvent(
+                    now, "running", f"{label} {tool} still running ({_duration((now - started).total_seconds())})",
+                    "console", outcome="running", colour="dim",
+                ))
+
+        threading.Thread(target=beat, name="op06d-heartbeat", daemon=True).start()
+
+    def _stop_heartbeat(self) -> None:
+        if self._beat_stop is not None:
+            self._beat_stop.set()
+            self._beat_stop = None
+
+    def close(self) -> None:
+        self._stop_heartbeat()
+        for iteration in list(self._executed):
+            self.action_recorded(iteration=iteration, outcome="executed",
+                                 status=None, severity_counts=None)
+
+    # -- the audit observer ------------------------------------------------------------------
+    def on_audit(self, e: AuditEntry) -> None:
+        try:
+            self._on_audit(e)
+        except Exception:
+            pass
+
+    def _audit(self, e: AuditEntry, kind: str, text: str, *, outcome: str | None = None,
+               colour: str | None = None, **fields: Any) -> None:
+        self._emit(ActivityEvent(_parse_ts(e.ts), kind, text, "audit", audit_seq=e.seq,
+                                 audit_event=e.event, outcome=outcome, colour=colour, fields=fields))
+
+    def _on_audit(self, e: AuditEntry) -> None:
+        p = e.parameters or {}
+        it = p.get("iteration")
+        label = self._label(it)
+        tool = clean(e.tool or "", 40)
+        target = _target(e.target)
+        reason = clean(e.reason or "", FIELD_CHARS)
+        ev = e.event
+        common = {"iteration": it, "tool": tool or None, "target": target or None}
+
+        if ev == "run_started":
+            info = self.run_info
+            parts = [clean(p.get("run_id"), 40), f"engagement={clean(info.get('engagement', ''), 64)}",
+                     f"planner={clean(p.get('planner'), 10)}"]
+            if info.get("model"):
+                parts.append(f"model={clean(info.get('provider'), 20)}/{clean(info.get('model'), 60)}")
+            if info.get("window_end"):
+                parts.append(f"window-end={clean(info['window_end'], 40)}")
+            if info.get("limits"):
+                parts.append(_params(info["limits"]))
+            self._audit(e, "run", " ".join(parts), run_id=p.get("run_id"), planner=p.get("planner"))
+        elif ev == "address_group":
+            notice = clean(e.reason or "", 240)
+            self._audit(e, "scope", notice[len("scope: "):] if notice.startswith("scope: ") else notice,
+                        address=target)
+        elif ev == "dns_pinned":
+            ips = ", ".join(clean(ip, 45) for ip in p.get("resolved_ips") or [])
+            self._audit(e, "dns", f"{target} pinned to {ips}", **common)
+        elif ev == "planner_config":
+            parts = [f"{clean(p.get('provider'), 20)}/{clean(p.get('model'), 60)}"]
+            for key, name in (("endpoint_class", "endpoint"), ("runtime", "runtime"),
+                              ("context_tokens", "context")):
+                if p.get(key) is not None:
+                    parts.append(f"{name}={clean(p[key], 40)}")
+            self._audit(e, "planner", " ".join(parts), provider=p.get("provider"), model=p.get("model"))
+        elif ev == "iteration":
+            if reason.startswith("planned"):
+                why = reason.split(":", 1)[1].strip() if ":" in reason else ""
+                self._audit(e, "propose", f"{label} {tool} {target} {_params(p.get('params'))}"
+                            + (f" - {why}" if why else ""), outcome="proposed", colour="cyan", **common)
+            elif reason.startswith("invalid planner reply"):
+                self._audit(e, "invalid", f"{label} {reason}", outcome="invalid_reply", colour="yellow", **common)
+            elif reason.startswith("repeat of a refused"):
+                self._audit(e, "repeat", f"{label} {reason}", outcome="repeat_refused", colour="yellow", **common)
+            elif reason == "planner reports objective met":
+                self._audit(e, "planner", f"{label} objective met", outcome="objective_met", colour="green",
+                            **common)
+            else:
+                self._audit(e, "planner", f"{label} {reason}", outcome="planner_error", colour="red", **common)
+        elif ev == "gate_decision":
+            if e.allowed:
+                self._audit(e, "gate", f"{label} allowed {tool} {target}", outcome="allowed", colour="green",
+                            **common)
+            else:
+                why = reason[6:] if reason.startswith("deny: ") else reason
+                rate = why.startswith("rate cap")
+                self._audit(e, "gate", f"{label} {'rate limited' if rate else 'DENIED'} {tool} {target}: {why}",
+                            outcome="rate_limited" if rate else "denied", colour="yellow" if rate else "red",
+                            **common)
+        elif ev == "approval":
+            self._audit(e, "approve", f"{label} {'approved' if e.allowed else 'declined'} {tool} {target}",
+                        outcome="approved" if e.allowed else "declined",
+                        colour="green" if e.allowed else "red", **common)
+        elif ev == "injection_flag":
+            self._audit(e, "flag", f"{label} {tool} {target}: {reason}", outcome="flagged", colour="yellow",
+                        **common)
+        elif ev == "action_executed":
+            self._stop_heartbeat()
+            if isinstance(it, int):
+                self._executed[it] = e  # rendered with its finding counts by action_recorded
+        elif ev == "action_interrupted":
+            self._stop_heartbeat()
+            self._starts.pop(it, None)
+            self._audit(e, "stop", f"{label} {tool} {target}: {reason}", outcome="interrupted", colour="red",
+                        **common)
+        elif ev == "loop_terminated":
+            stats = " ".join(f"{k}={p[k]}" for k in ("actions", "input_tokens", "output_tokens") if k in p)
+            self._audit(e, "end", f"planner stopped: {reason} (iterations={it}{' ' + stats if stats else ''})",
+                        outcome=reason, colour="red" if reason == "interrupted" else None)
+        elif ev == "run_interrupted":
+            flight = p.get("in_flight")
+            not_run = p.get("not_run") or []
+            text = f"run stopped by {clean(p.get('signal'), 10)}; closing it as interrupted"
+            if isinstance(flight, dict):
+                text += f"; stopped: {clean(flight.get('tool'), 40)} {clean(flight.get('target'), 100)}"
+            if not_run:
+                text += f"; not run: {len(not_run)} action(s)"
+            self._audit(e, "stop", text, outcome="interrupted", colour="red", signal=p.get("signal"))
+        else:
+            self._audit(e, "audit", f"{clean(ev, 40)} {reason}".strip())

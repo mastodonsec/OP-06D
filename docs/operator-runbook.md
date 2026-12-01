@@ -445,11 +445,63 @@ Models, context size and the run limits (`--max-actions`, `--max-wall-clock`,
 
 ### What the console shows
 
-Every run first prints its `run_id:` line, before any action; note it, it names the run
-in the evidence store and in the report's file name. A fixed-planner run then prints
-the `scope:` and `plan:` lines, then nothing until it ends. An LLM-planner run prints
-nothing more before its actions; the console shows only approval prompts until it
-ends. Either run ends with a summary like this one (lab quick start, Docker Desktop):
+A run prints its activity stream: one line per event as it happens, each starting with
+the UTC time and the kind of event. This is how you monitor a run. A fixed-planner run
+in the lab looks like this:
+
+```
+04:08:39Z  run      84c678b2-869a-4a5c-a982-345b0ac36c67 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-01T08:08:39+00:00 max_rps=50
+04:08:39Z  dns      juice-shop.lab pinned to 172.31.77.10
+04:08:39Z  dns      dvwa.lab pinned to 172.31.77.11
+04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+04:08:39Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+04:08:39Z  plan     2 nmap + 2 nuclei
+04:08:39Z  gate     [1/4] allowed nmap juice-shop.lab
+04:08:39Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+04:09:11Z  done     [1/4] nmap ok 31s findings: info=2
+04:09:11Z  gate     [2/4] allowed nuclei juice-shop.lab
+04:09:11Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+04:09:15Z  done     [2/4] nuclei ok 4s findings: none
+...
+04:10:30Z  report   html /out/rc-lab-2026-11-84c678b2-869a-4a5c-a982-345b0ac36c67.html
+```
+
+The first line carries the `run_id`, before any action: note it, it names the run in the
+evidence store and in the report's file name. The fixed planner labels its steps
+`[n/total]`; the LLM planner labels them `step n`. The kinds:
+
+| Kind | Shows |
+|---|---|
+| `run` | run_id, engagement, planner (and provider/model), window end and limits |
+| `planner` | LLM planner: provider, model, endpoint and context; the model reporting the objective met; a model failure |
+| `dns` | a hostname resolved and pinned for the run |
+| `scope` | fixed planner: entries that share an address, and how they are scanned |
+| `plan` | fixed planner: the action totals |
+| `propose` | LLM planner: the proposed action (tool, target, parameters) and the model's reason |
+| `invalid`, `repeat` | LLM planner: a reply that was not a valid action; a refused action proposed again |
+| `gate` | the gate's decision: `allowed`, `DENIED` with the reason, or `rate limited` |
+| `approve` | an approval request (what, its risk and the reason), then your answer |
+| `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none) and risk |
+| `running` | every 60 seconds while a tool runs: how long it has been running |
+| `done` | an action finished: `ok`, how long it took and its findings by severity |
+| `error` | an action ran and failed: its error code (for example `timeout`) and how long it took |
+| `flag` | tool output looked like an instruction to the planner (it is treated as data) |
+| `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
+| `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
+| `report` | the report written (HTML, and PDF if asked for) |
+
+Every line except `plan`, `start`, `running`, the approval request and `report` is an
+audit log entry as it is written, with that entry's time; the finding counts on a
+`done` line come from the normalized results. Text from targets and from the model
+is shown without control characters or terminal escape sequences, long values are
+cut short with `...`, and secrets are redacted as in the audit log. Colour is used
+only when the output is a terminal and `NO_COLOR` is not set; lines are never
+rewritten, so `docker logs` and a pipe show the same text.
+
+When an action needs your approval, the stream prints the request, then the prompt
+below; nothing else is printed while the prompt waits.
+
+The run ends with a summary like this one (lab quick start, Docker Desktop):
 
 ```
 run_id: fe58117c-2efa-4db7-9985-e5648c97bf2e
@@ -466,6 +518,15 @@ reasons are in [llm-planner.md](llm-planner.md#flags). A stopped run shows
 `status: interrupted` ([Stopping a run](#stopping-a-run)). `denied` counts refused
 actions (window, scope, rate, destructive or invalid), `declined` actions you did not
 approve, `tool_errors` actions that ran and failed. The paths are inside the container: `/out` is your `out` directory.
+
+Two options of `op06d run` change the stream:
+
+- `--quiet`: no stream. The run prints `run_id: <id>`, the `scope:` and `plan:` lines,
+  then nothing until the summary.
+- `--activity jsonl`: the same events as one JSON object per line, for a program to
+  read. Each has `ts`, `kind`, `text` and `outcome`, `source` (`audit` or `console`), and
+  for audit events `audit_seq` and `audit_event`, the entry's `seq` and `event` in the
+  audit log. The summary that follows is the same.
 
 A problem found before any action (an invalid engagement file, a refused planner or
 provider, an unusable output directory) prints one `error: ...` line and exits with
@@ -488,53 +549,45 @@ Approve? [y/N] (times out after <seconds>s and denies):
 
 ### Follow the audit log
 
-Every gate decision, approval and executed action is written to the audit log as one
-JSON line and synced to disk before the run goes on, so the audit log is how you watch
-a run. The file appears when the run opens it, just before the `scope:` and `plan:`
-lines. Its name is your engagement ID followed by `.audit.jsonl`, and with one `out`
-directory per run it is the only file in `out/audit`. Once it is there, open a second
-terminal in the working directory and set its name in a variable:
+The activity stream is built from the audit log, so you do not need to follow the log to
+monitor a run. To see the raw entries as well, follow the log in a second terminal. Its
+name is your engagement ID followed by `.audit.jsonl`; both commands below can be started
+before the run, and pick the file up when the run creates it. Replace
+`acme-saas-external-2026-11` with your engagement ID.
 
 PowerShell 7:
 
 ```powershell
-$AUDIT = (Get-Item out/audit/*.audit.jsonl).Name
+while (-not (Test-Path out/audit/acme-saas-external-2026-11.audit.jsonl)) { Start-Sleep 1 }; Get-Content out/audit/acme-saas-external-2026-11.audit.jsonl -Wait
 ```
 
 bash / zsh:
 
 ```bash
-AUDIT=$(cd out/audit && ls *.audit.jsonl)
+tail -F out/audit/acme-saas-external-2026-11.audit.jsonl
 ```
 
-Then follow it:
-
-PowerShell 7:
-
-```powershell
-Get-Content "out/audit/$AUDIT" -Wait
-```
-
-bash / zsh:
-
-```bash
-tail -F "out/audit/$AUDIT"
-```
+Before the run starts, `tail` prints `cannot open ... No such file or directory`, then
+`has appeared; following new file` once the run opens the log. To narrow the output
+with `grep`, add `--line-buffered` so each line shows as it arrives.
 
 The events, in the order a run writes them:
 
 | `event` | Written when |
 |---|---|
 | `log_opened` | the run starts: the authorization, scope, intensity and objective in force |
+| `run_started` | the run exists in the evidence store: `run_id` and planner |
 | `dns_pinned` | a hostname is resolved, once per hostname: `resolved_ips` |
-| `address_group` | fixed planner: one per `scope:` line |
+| `address_group` | fixed planner: one per `scope` line |
 | `planner_config` | LLM planner: provider, model and limits |
-| `iteration` | LLM planner: the model's proposal for one step |
+| `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
 | `gate_decision` | the gate decides an action: `allowed` and `reason` |
 | `approval` | you approve or decline an action |
 | `action_executed` | an allowed action has finished: `reason` starts with `ok` or the tool's error code |
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
+| `action_interrupted` | a stop ended the action that was running or waiting for approval |
 | `loop_terminated` | LLM planner: why the loop stopped |
+| `run_interrupted` | a stop closed the run as `interrupted` |
 
 An allowed action and its result, from the lab:
 
@@ -591,6 +644,18 @@ op06d handles both the same way, with either planner:
 4. The report is written to the usual paths (HTML first, then the PDF if you asked
    for one), and the summary is printed with a line such as
    `status: interrupted (stopped by SIGINT at 2026-11-26T00:07:12.481+00:00; partial report)`.
+
+In the activity stream a stop looks like this (lab, stopped while nuclei ran); the first
+`stop` line is op06d's acknowledgement on stderr, the others are the audit entries:
+
+```
+04:11:41Z  gate     [2/4] allowed nuclei juice-shop.lab
+04:11:41Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+04:11:41Z  stop     SIGINT received: stopping the run (press again to exit at once)
+04:11:41Z  stop     [2/4] nuclei juice-shop.lab: stopped by SIGINT while running; partial output discarded
+04:11:41Z  stop     run stopped by SIGINT; closing it as interrupted; stopped: nuclei juice-shop.lab; not run: 2 action(s)
+04:11:42Z  report   html /out/rc-lab-2026-11-f75139f1-bcb0-44d9-b74f-e72f2517be54.html
+```
 
 op06d then exits with status 130 after SIGINT, 143 after SIGTERM. This takes a few
 seconds, well inside the 10 seconds `docker stop` waits by default before it kills the

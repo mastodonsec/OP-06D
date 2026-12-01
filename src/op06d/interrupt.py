@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, ContextManager, Iterator, Protocol
 
+from op06d.activity import format_line
+
 __all__ = [
     "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController",
     "active", "checkpoint", "interruptible", "tracking",
@@ -91,6 +93,21 @@ class RunInterrupted(BaseException):
         self.planner_result: Any = None
 
 
+def _say(at: datetime, text: str) -> None:
+    """A stream-shaped line on stderr, written with os.write (safe in a signal
+    handler). On a terminal it starts on a new line, after the echoed ^C."""
+    line = format_line(at, "stop", text) + "\n"
+    try:
+        if os.isatty(2):
+            line = "\n" + line
+    except OSError:
+        pass
+    try:
+        os.write(2, line.encode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
 _active: StopController | None = None
 
 
@@ -133,18 +150,13 @@ class StopController:
     def request(self, signum: int) -> None:
         """What a signal does (tests call it directly)."""
         if self.requested is not None:
-            try:
-                os.write(2, f"\nop06d: second {Stop(signum, self._clock()).name}: exiting now\n".encode())
-            except OSError:
-                pass
+            second = Stop(signum, self._clock())
+            _say(second.at, f"second {second.name}: exiting now, leaving the evidence store as it is")
             self._force_exit(EXIT_CODES.get(signum, 128 + signum))
             return
         self.requested = Stop(signum, self._clock())
-        try:
-            os.write(2, f"\nop06d: {self.requested.name} received: stopping the run "
-                        "(press again to exit at once)\n".encode())
-        except OSError:
-            pass
+        _say(self.requested.at, f"{self.requested.name} received: stopping the run "
+                                "(press again to exit at once)")
         for proc in list(self._procs):
             self._stop_process(proc)
         if self._depth:

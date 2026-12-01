@@ -32,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream
 from op06d.approval import ConsoleApprover
 from op06d.audit import EVENT_PLANNER_CONFIG, EVENT_RUN_INTERRUPTED, EVENT_RUN_STARTED, AuditError, AuditLog
 from op06d.engagement import Engagement, EngagementError, load_engagement
@@ -55,7 +56,7 @@ from op06d.llm import (
 from op06d.normalize import normalize_execution_result
 from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN
 from op06d.redaction import scrub_text
-from op06d.report import build_report
+from op06d.report import SEVERITY_ORDER, build_report
 from op06d.resolve import Resolver, system_resolver
 from op06d.targets import Preview, TargetPlan, plan_targets
 from op06d.report_render import NoPdfBackendAvailable, render_html, render_pdf
@@ -219,6 +220,7 @@ def run_engagement(
     require_output_volume: bool = False,
     notice: Callable[[str], None] | None = None,
     stop_controller: StopController | None = None,
+    activity: ActivityStream | None = None,
 ) -> RunSummary:
     """One engagement file to a client report.
 
@@ -244,6 +246,12 @@ def run_engagement(
     as ``interrupted`` with the audit log hash, and the partial report is
     written; the summary's ``interrupted`` carries the signal. ``stop_controller``
     (tests) replaces the default controller.
+
+    ``activity`` (``op06d.activity.ActivityStream``) receives every audit entry
+    from the run's start as it is written, and the console-only events (plan,
+    approval requests, action starts, finding counts, report paths); with it,
+    the start-up lines are stream lines instead of plain ones. The caller
+    closes it.
 
     The output directory must be writable (and, with ``require_output_volume``,
     on a mounted volume), or nothing runs (``OutputDirectoryError``).
@@ -293,7 +301,7 @@ def run_engagement(
         non_interactive=non_interactive, stdin_isatty=is_tty_in, stdout_isatty=is_tty_out,
         timeout=approval_timeout,
     )
-    box = GatedToolbox(eng, gate, log, toolset, approver=hook)
+    box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity)
     if hasattr(llm, "set_tool_parameters"):
         # The same description the planner prompt is built from. The toolbox is the only
         # reader of the tools, so the model adapter gets their parameter schemas from it.
@@ -307,13 +315,41 @@ def run_engagement(
     versions = dict(tool_versions or {})
     if templates_pin:
         versions.setdefault("templates_pin", templates_pin)
+    run_limits: RunLimits | None = None
+    if settings is not None:
+        run_limits = limits or RunLimits(
+            max_actions=DEFAULT_LLM_LIMITS["max_actions"],
+            max_wall_clock_seconds=DEFAULT_LLM_LIMITS["max_wall_clock_seconds"],
+            max_tokens=DEFAULT_LLM_LIMITS["max_tokens"],
+            max_output_tokens=settings.max_output_tokens,
+        )
+    if activity is not None:
+        # From here every audit entry is also a line of the live activity stream.
+        activity.run_info = {
+            "engagement": eng.engagement,
+            "window_end": eng.authorization.window[1].isoformat(),
+            "provider": settings.provider if settings else None,
+            "model": settings.model if settings else None,
+            "limits": ({"max_iterations": max_iterations, **run_limits.as_dict()} if run_limits
+                       else {"max_rps": eng.intensity.max_rps}),
+        }
+        log.add_observer(activity.on_audit)
     run_id = store.start_run(eng, audit_log_path=str(log.path), tool_versions=versions, clock=clock)
     try:
         log.record(EVENT_RUN_STARTED, parameters={"run_id": run_id, "planner": planner_mode},
                    reason=f"run {run_id} started ({planner_mode} planner)")
     except AuditError:
         pass  # the log is now unusable, so the gate refuses every action below
-    say = notice or (lambda line: print(line, flush=True))
+    print_line = notice or (lambda line: print(line, flush=True))
+
+    def say(line: str, kind: str = "") -> None:
+        """Start-up lines. With the activity stream, the run_id and scope lines
+        come from their audit entries and the plan line is a stream line."""
+        if activity is None:
+            print_line(line)
+        elif kind == "plan":
+            activity.plan(line)
+
     say(f"run_id: {run_id}")
 
     executed = denied = declined = tool_errors = 0
@@ -334,6 +370,13 @@ def run_engagement(
         if result.executed:
             normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope)
             store.record_findings(run_id, action_id, normalized)
+            if activity is not None:
+                counts: dict[str, int] = {}
+                for f in normalized.findings:
+                    counts[f.severity.value] = counts.get(f.severity.value, 0) + 1
+                ordered = {s: counts[s] for s in SEVERITY_ORDER if s in counts}
+                activity.action_recorded(iteration=i, outcome=result.outcome.value,
+                                         status=result.status, severity_counts=ordered)
 
     def planner_row(outcome) -> dict:
         return {
@@ -368,20 +411,16 @@ def run_engagement(
                             pass  # the log is now unusable, so the gate refuses every action below
                 else:
                     target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), ())
-                say(target_plan.plan_line())
+                say(target_plan.plan_line(), "plan")
                 planned = target_plan.actions
+                if activity is not None:
+                    activity.set_total(len(planned))
                 for i, action in enumerate(planned, start=1):
                     stop.check()
                     record(box.execute(action, iteration=i), i)
                     done = i
             else:
-                assert llm is not None
-                run_limits = limits or RunLimits(
-                    max_actions=DEFAULT_LLM_LIMITS["max_actions"],
-                    max_wall_clock_seconds=DEFAULT_LLM_LIMITS["max_wall_clock_seconds"],
-                    max_tokens=DEFAULT_LLM_LIMITS["max_tokens"],
-                    max_output_tokens=settings.max_output_tokens,
-                )
+                assert llm is not None and run_limits is not None
                 planner_info = {
                     "planner": "llm", "provider": settings.provider, "model": settings.model,
                     "endpoint_class": settings.endpoint_class, "context_tokens": settings.context_tokens,
@@ -449,6 +488,8 @@ def run_engagement(
                 # A missing PDF backend must never fail the whole run - the
                 # HTML report above is already written.
                 pdf_warning = str(exc)
+        if activity is not None:
+            activity.report_written(html_path, pdf_path)
 
     return RunSummary(
         run_id=run_id, report_html_path=html_path, report_pdf_path=pdf_path,
@@ -503,13 +544,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
             llm_kwargs = _llm_options(args)
         elif any(getattr(args, a) is not None for a in _LLM_ONLY_ARGS):
             raise PlannerPolicyError("LLM options need --planner llm")
-        summary = run_engagement(
-            args.engagement, args.out,
-            template_dir=chain.template_dir, templates_pin=chain.templates_pin,
-            tool_versions=chain.tool_versions, formats=formats, non_interactive=args.non_interactive,
-            approval_timeout=args.approval_timeout, planner_mode=args.planner,
-            require_output_volume=baked is not None, **llm_kwargs,
-        )
+        activity = None if args.quiet else ActivityStream(sys.stdout, mode=args.activity)
+        try:
+            summary = run_engagement(
+                args.engagement, args.out,
+                template_dir=chain.template_dir, templates_pin=chain.templates_pin,
+                tool_versions=chain.tool_versions, formats=formats, non_interactive=args.non_interactive,
+                approval_timeout=args.approval_timeout, planner_mode=args.planner,
+                require_output_volume=baked is not None, activity=activity, **llm_kwargs,
+            )
+        finally:
+            if activity is not None:
+                activity.close()
     except (EngagementError, PlannerPolicyError, ToolchainError, OutputDirectoryError, OSError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
@@ -634,6 +680,15 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--approval-timeout", type=float, default=120.0,
         help="seconds to wait for an operator approval before denying",
+    )
+    run_p.add_argument(
+        "--quiet", action="store_true",
+        help="no live activity stream: print only the start-up lines and the final summary",
+    )
+    run_p.add_argument(
+        "--activity", choices=ACTIVITY_MODES, default="text",
+        help="live activity stream format: text (one line per event, default) or jsonl "
+             "(one JSON object per event); the final summary follows either way",
     )
     plan = run_p.add_argument_group("planner (see docs/llm-planner.md)")
     plan.add_argument("--planner", choices=PLANNERS, default="fixed",

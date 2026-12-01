@@ -190,13 +190,16 @@ its own nmap and nuclei actions and the gate refuses them.
   Two hostnames on one address are two named virtual hosts and each gets its
   own nuclei scan.
 
-Before any action, `op06d run` prints one line per group and the action
-totals, for example:
+Before any action, `op06d run` shows one line per group and the action
+totals in its activity stream, for example:
 
 ```
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-plan: 1 nmap + 1 nuclei
+04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+04:08:39Z  plan     1 nmap + 1 nuclei
 ```
+
+With `--quiet` the same two lines are printed without the time and kind, as
+`scope: ...` and `plan: ...`.
 
 Each group is also written to the audit log as an `address_group` entry
 (entries, address, nmap target, nuclei targets, skipped IPs and the mode), and

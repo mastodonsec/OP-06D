@@ -191,6 +191,16 @@ One entry type per step, all on the engagement's audit log, all carrying
 A normal executed step reads `iteration -> gate_decision -> [injection_flag] ->
 action_executed`; a refused one reads `iteration -> gate_decision`.
 
+**Console.** `op06d run` shows each of these entries as it is written, as one line
+of its live activity stream (`op06d.activity.ActivityStream`, registered with
+`AuditLog.add_observer`; an observer runs after the entry is on disk and cannot
+fail the write). An `iteration` proposal is a `propose` line with the tool, target,
+parameters and the model's reason; invalid replies and repeats are `invalid` and
+`repeat` lines; `loop_terminated` is the `end` line. The toolbox adds the
+console-only `approve` request and `start` lines, and a `running` line every 60
+seconds while a tool runs. The line types are in the operator runbook's
+[What the console shows](operator-runbook.md#what-the-console-shows).
+
 ## Usage
 
 ```python
