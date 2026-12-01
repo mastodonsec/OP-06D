@@ -211,7 +211,8 @@ def test_intrusive_is_still_asked_for_its_risk(tmp_path):
 
 def test_an_action_that_is_both_shows_both_reasons(tmp_path):
     approver = Approver(False)
-    box, _, log = _box(tmp_path, approver)
+    # at 50 rps this scan is too slow (refused before approval); at 100 it fits
+    box, _, log = _box(tmp_path, approver, intensity={"max_rps": 100})
     params = {"profile": "service", "ports": "1-65535", "scripts": ["vuln"]}
     res = box.execute(ToolAction("nmap", IP, params), iteration=1)
     assert approver.requests[0].approval_reasons == ("risk INTRUSIVE", VOLUME)

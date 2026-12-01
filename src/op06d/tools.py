@@ -3,7 +3,8 @@
 ``GatedToolbox`` owns the tools. It exposes exactly one way to run one:
 ``execute(action)``, which always goes
 
-    validate -> Gate.check -> (approval, if risky) -> run -> sanitize -> record
+    validate -> destructive check -> tool refusal -> Gate.check
+        -> (approval, if risky) -> run -> sanitize -> record
 
 There is no accessor that returns a tool, and the tools live in a name-mangled
 private attribute, so code holding a toolbox (the orchestrator loop) cannot
@@ -24,6 +25,15 @@ invocation by implementing ``risk_for(parameters)`` / ``destructive_for(
 parameters)`` (nmap: an intrusive NSE category raises the risk). The toolbox
 uses the invocation's value for the approval threshold and the destructive
 check, and fails closed (EXPLOIT / destructive) if those hooks raise.
+
+Tool refusal
+------------
+A tool may refuse one invocation on its own settings by implementing
+``refusal_for(parameters)`` (nmap: a scan too slow to finish at the
+engagement's ``max_rps``, ``profile_too_slow``). The toolbox asks it after the
+destructive check and before the gate, so a refused action is audited and
+denied without a gate check, a rate-limit slot or an approval prompt. A hook
+that raises or returns something unusable refuses the action.
 
 Parameters are redacted before they reach ANY audit record or approval
 request: keys the tool lists in ``sensitive_parameters`` and any key that looks
@@ -112,6 +122,10 @@ class Tool(Protocol):
     ``destructive_for(parameters) -> bool``
     ``approval_reason(parameters) -> str | None``: a reason this invocation
     needs operator approval whatever its risk (e.g. "65535 ports > 1000"), or None
+    ``refusal_for(parameters) -> str | None``: why this invocation is refused
+    without operator input, from the tool's own settings such as the rate
+    (e.g. "profile_too_slow: ..."), or None. Asked before the gate and any
+    approval prompt; a hook that raises refuses the action.
     ``parameter_schema() -> dict[str, dict]``: for each parameter the planner
     may be offered, a JSON-schema fragment for its value, in agreement with
     ``validate_parameters``. It is guidance for the planner (the prompt and
@@ -432,6 +446,21 @@ class GatedToolbox:
                 reasons.append(clip(text, 200) if text and text.isprintable() else "approval check failed")
         return tuple(reasons)
 
+    def __tool_refusal(self, tool: Tool, params: dict[str, Any]) -> str | None:
+        """Why the tool refuses this invocation (its ``refusal_for`` hook), or
+        None. A hook that raises or returns something unusable refuses."""
+        hook = getattr(tool, "refusal_for", None)
+        if hook is None:
+            return None
+        try:
+            why = hook(dict(params))
+        except Exception:
+            return "refusal check failed"
+        if why is None:
+            return None
+        text = " ".join(why.split()) if isinstance(why, str) else ""
+        return clip(text, 400) if text and text.isprintable() else "refusal check failed"
+
     def __invocation_risk(self, tool: Tool, params: dict[str, Any]) -> Risk:
         hook = getattr(tool, "risk_for", None)
         if hook is None:
@@ -466,6 +495,9 @@ class GatedToolbox:
                 action, sink,
                 "deny: action is destructive and the engagement does not permit destructive actions",
             )
+        refusal = self.__tool_refusal(tool, action.parameters)
+        if refusal:  # before the gate: no rate slot, no approval prompt
+            return self.__refuse(action, sink, f"deny: {refusal}")
 
         needs = self.__approval_reasons(tool, action.parameters, risk)
         gate_sink = self.__sink(action, iteration, approval=needs) if needs else sink

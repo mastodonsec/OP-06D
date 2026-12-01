@@ -1018,12 +1018,15 @@ def test_the_refusal_follows_the_rate_and_the_cap_not_the_parameter_values():
     assert tool(max_rps=50, host_timeout_s=7200).run(IP, {"profile": "quick"}).status == "ok"
 
 
-def test_host_timeout_and_refusal_flow_through_the_toolbox_as_tool_errors(rig):
-    # full scans 65,535 ports, over the approval-by-volume limit: approved here
-    r = rig(runner=Runner(stdout=HOST_TIMEOUT_FIXTURE), approver=Approver(True))
+def test_host_timeout_is_a_tool_error_and_a_too_slow_profile_is_refused_before_the_gate(rig):
+    approver = Approver(True)
+    r = rig(runner=Runner(stdout=HOST_TIMEOUT_FIXTURE), approver=approver)
     res = r.box.execute(ToolAction("nmap", IP, {"profile": "service"}), iteration=1)
     assert res.outcome is Outcome.TOOL_ERROR and res.executed and res.status == "host_timeout"
     assert "host_timeout" in res.sanitized.text and "degraded" in res.sanitized.text
-    res = r.box.execute(ToolAction("nmap", IP, {"profile": "full"}), iteration=2)  # ENG is 20 rps
-    assert res.outcome is Outcome.TOOL_ERROR and res.status == "profile_too_slow"
-    assert len(r.runner.calls) == 1
+    # full scans 65,535 ports (over the approval-by-volume limit), but at ENG's 20 rps
+    # it cannot finish: refused without asking the operator
+    res = r.box.execute(ToolAction("nmap", IP, {"profile": "full"}), iteration=2)
+    assert res.outcome is Outcome.DENIED and not res.executed
+    assert res.decision.reason.startswith("deny: profile_too_slow: profile 'full' scans 65535 ports")
+    assert len(r.runner.calls) == 1 and approver.requests == []

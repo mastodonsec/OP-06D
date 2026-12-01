@@ -14,7 +14,7 @@ get **structured findings**, with the raw XML kept separately as evidence.
 Nothing outside the toolbox constructs or calls it: `op06d.tools.default_tools`
 is the only place `op06d.nmap_tool` is imported (a test asserts this). By the
 time `NmapTool.run` is called the action has already passed
-`validate -> Gate.check -> approval`.
+`validate -> destructive check -> refusal_for -> Gate.check -> approval`.
 
 ## Scope of the wrapper
 
@@ -135,7 +135,8 @@ else the profile's count.
 | `aggressive` | 1,000 | INTRUSIVE | yes, for its risk: `risk INTRUSIVE` |
 
 An action can need approval for both reasons (`risk INTRUSIVE; 65535 ports >
-1000`, e.g. `service` with `ports: 1-65535` and `scripts: [vuln]`). The prompt,
+1000`, e.g. `service` with `ports: 1-65535` and `scripts: [vuln]` at a `max_rps`
+of 52 or more; below that it is refused as `profile_too_slow` before any prompt). The prompt,
 the audit `gate_decision` and `approval` entries, the activity stream and the
 report's Assessment Activity show every reason. The fixed planner's `service`
 scans never reach the limit with the default; a high value such as `65535`
@@ -164,7 +165,7 @@ and a structured error that the loop feeds back to the planner as a tool error:
 | `invalid_input` | target or parameters rejected by the wrapper |
 | `nmap_not_found` | nmap is not installed or not executable (clear message, nothing runs) |
 | `timeout` | the subprocess exceeded this call's run timeout (`--host-timeout` + 60 s, at least `run_timeout_s`, default 900 s); partial output kept as evidence |
-| `profile_too_slow` | the scan cannot finish at the engagement's `max_rps` within `max_host_timeout_s` (default 3600 s); nmap is not started |
+| `profile_too_slow` | the scan cannot finish at the engagement's `max_rps` within `max_host_timeout_s` (default 3600 s); nmap is not started. The toolbox refuses such an action before the gate and the approval prompt (see [Host timeouts and timeout sizing](#host-timeouts-and-timeout-sizing)), so through the toolbox it is a refusal, not a tool error |
 | `host_timeout` | every host that responded was skipped at `--host-timeout`; the result is also `degraded` |
 | `resolution_failed` | nmap reported it could not resolve the target (defense in depth; `-n` means this should not occur in practice, see [Resolve-once](#resolve-once)) |
 | `host_unreachable` | no host came up (down, filtered or unreachable) |
@@ -305,10 +306,18 @@ subprocess timeout = max(run_timeout_s, --host-timeout + 60) # run_timeout_s def
 | `full` | refused | refused | 3488 s |
 
 If the estimate is above `max_host_timeout_s` (constructor argument, default
-3600 s) the call returns `profile_too_slow` without starting nmap; the message
-names the profile, port count, rate and estimate. This is decided in `run`, not
-in `validate_parameters`, because it depends on the rate and not on the
-parameter values alone. The estimate is per host: a CIDR target shares
+3600 s) the action is refused as `profile_too_slow`; the message names the
+profile, port count, rate, estimate and limit, and suggests the `quick`
+profile, a shorter `ports` list or a higher `max_rps`. The toolbox asks the
+wrapper's `refusal_for(parameters)` hook after the destructive check and before
+the gate, so the refusal is a `gate_decision` entry with `allowed: false`
+(`deny: profile_too_slow: ...`): no gate check, no rate-limit slot, no approval
+prompt and no `approval` entry, even when the scan would need approval (`full`
+does, for its port count). The planner is told the action was refused and why.
+`run` refuses the same call again (status `profile_too_slow`, nmap not
+started) as defence in depth. It is not in `validate_parameters` because it
+depends on the rate and not on the parameter values alone. At `max_rps` 50,
+`full` fits (3488 s) but `full` with `scripts` does not (3713 s). The estimate is per host: a CIDR target shares
 `--max-rate` between the hosts nmap scans in parallel, so a range with many
 live hosts can still hit `--host-timeout`; that is then reported as above.
 

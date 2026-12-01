@@ -69,8 +69,9 @@ that marker (``timed_out`` on the host, ``summary.hosts_timed_out``) and
 host that answered timed out the status is ``host_timeout``, not ``ok``.
 ``--host-timeout`` and the subprocess timeout are sized per call from the
 port count and ``max_rps`` (``estimate_seconds``); a scan that cannot finish
-within ``max_host_timeout_s`` is refused as ``profile_too_slow`` before nmap
-is started.
+within ``max_host_timeout_s`` is refused as ``profile_too_slow`` by the
+toolbox through ``refusal_for``, before the gate and any approval prompt;
+``_run`` refuses it again before nmap is started.
 
 Connect-scan fallback: without raw-socket privileges nmap uses a TCP connect
 scan instead of a SYN scan, and its host discovery only tries TCP 80 and 443.
@@ -160,6 +161,7 @@ SLACK_S = 60
 # --host-timeout (and writes its XML) before the process is killed.
 RUN_TIMEOUT_MARGIN_S = 60
 DEFAULT_MAX_HOST_TIMEOUT_S = 3600
+PROFILE_TOO_SLOW = "profile_too_slow"
 
 MAX_RAW_BYTES = 5_000_000
 MAX_HOSTS = 2_048
@@ -506,6 +508,26 @@ class NmapTool:
             return f"{count} ports > {self.approve_ports_over}"
         return None
 
+    def refusal_for(self, parameters: Mapping[str, Any]) -> str | None:
+        """Refused before the gate and the approval prompt: a scan that cannot
+        finish within ``max_host_timeout_s`` at ``max_rps``. Not in
+        ``validate_parameters`` because it depends on the rate, not only on
+        the parameter values."""
+        too_slow = self._too_slow(parameters)
+        return f"{PROFILE_TOO_SLOW}: {too_slow}" if too_slow else None
+
+    def _too_slow(self, parameters: Mapping[str, Any]) -> str | None:
+        estimate = self.estimate_seconds(parameters)
+        if estimate <= self._max_host_timeout:
+            return None
+        profile = parameters.get("profile", DEFAULT_PROFILE)
+        return (
+            f"profile {profile!r} scans {self.port_count(parameters)} ports per host; at max_rps "
+            f"{self.max_rps} that needs about {estimate}s, over the {self._max_host_timeout}s limit, "
+            "so nmap was not started. Use the 'quick' profile, a shorter 'ports' list, or an "
+            "engagement with a higher max_rps."
+        )
+
     # -- timeout sizing ---------------------------------------------------------
     @staticmethod
     def port_count(parameters: Mapping[str, Any]) -> int:
@@ -587,19 +609,11 @@ class NmapTool:
         problem = self.validate_parameters(parameters) or self.target_problem(target)
         if problem:
             return _error("invalid_input", problem)
+        too_slow = self._too_slow(parameters)  # the toolbox refuses this first (refusal_for)
+        if too_slow:
+            return _error(PROFILE_TOO_SLOW, too_slow)
         profile = parameters.get("profile", DEFAULT_PROFILE)
         port_count = self.port_count(parameters)
-        estimate = self.estimate_seconds(parameters)
-        if estimate > self._max_host_timeout:
-            # Refused here, not in validate_parameters, because it
-            # depends on the rate and not only on the parameter values.
-            return _error(
-                "profile_too_slow",
-                f"profile {profile!r} scans {port_count} ports per host; at max_rps {self.max_rps} "
-                f"that needs about {estimate}s, over the {self._max_host_timeout}s limit, so nmap "
-                "was not started. Use the 'quick' profile, a shorter 'ports' list, or an "
-                "engagement with a higher max_rps.",
-            )
         try:
             nmap = self.check_available()
         except FileNotFoundError as exc:

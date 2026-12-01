@@ -197,11 +197,12 @@ and monitoring can take. A lower rate makes each scan slower: nmap's host timeou
 sized from the port count and `max_rps`, and the table in
 [nmap-tool.md](nmap-tool.md#host-timeouts-and-timeout-sizing) shows what to expect.
 
-A scan that cannot finish within nmap's 3600 s limit at that rate is refused before
-nmap starts, as the tool error `profile_too_slow`. The fixed planner's `service`
-profile always fits (1000 ports: about 2710 s even at `max_rps` 1). Only the LLM
-planner can reach `profile_too_slow`: with the `full` profile (all 65535 ports) below
-`max_rps` 49, or with a long `ports` list.
+A scan that cannot finish within nmap's 3600 s limit at that rate is refused as
+`profile_too_slow` before the gate and before any approval prompt, so you are never
+asked to approve it. The fixed planner's `service` profile always fits (1000 ports:
+about 2710 s even at `max_rps` 1). Only the LLM planner can reach `profile_too_slow`:
+with the `full` profile (all 65535 ports) below `max_rps` 49, `full` with `scripts`
+below `max_rps` 52, or a long `ports` list.
 
 **`intensity.destructive`**: leave it `false` unless the rules of engagement
 authorize destructive testing. With `false`, any action the tool wrappers class as
@@ -545,6 +546,12 @@ An action waits for your approval when either is true:
   `intensity.approve_ports_over` (default 1000), whatever its risk, for example
   `65535 ports > 1000` for the `full` profile or `ports: 1-65535`.
 
+You are asked only about actions that would run if you approved them. Before the
+prompt, an action must pass parameter validation, the destructive check, its tool's
+own refusal (nmap: `profile_too_slow`, a scan too slow for the engagement's
+`max_rps`) and the gate's scope, window and rate checks; an action refused by any of
+these is refused without a prompt.
+
 An action can need approval for both reasons; all of them are shown. The prompt
 looks like this, with the action's values; only `y` or `yes` approves, and anything
 else, or no answer within `--approval-timeout` (120 s by default), declines:
@@ -653,12 +660,15 @@ starting `deny:`, for example:
   `deny: resolved <address> is in out-of-scope <range>`
 - rate: `deny: rate cap of <max_rps> rps exceeded (retry after <seconds>s)`
 - destructive: `deny: action is destructive and the engagement does not permit destructive actions`
+- too slow at the engagement's rate (nmap):
+  `deny: profile_too_slow: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, over the 3600s limit, so nmap was not started. Use the 'quick' profile, a shorter 'ports' list, or an engagement with a higher max_rps.`
+  No `approval` entry follows it, even for a scan that would need approval.
 
 A declined approval is an `approval` entry with `"allowed":false`, the reason
 `operator declined <risk> action (needs approval: <reasons>)` and the reasons as a list
 in `parameters.approval`; the `gate_decision` entry before it carries the same list. A tool error is an `action_executed` entry whose
 `reason` starts with the error code instead of `ok`, for example `timeout`,
-`host_timeout`, `host_unreachable`, `nuclei_failed` or `profile_too_slow`; the same
+`host_timeout`, `host_unreachable` or `nuclei_failed`; the same
 code and its message appear in the report's Limitations. Out-of-window refusals during
 a run mean the window closed while actions remained: the fixed planner goes on
 refusing the rest, the LLM planner ends with `window_expired`, and either way the
@@ -918,8 +928,8 @@ the file can rewrite all of it, so copy `out` off the scanning host when the run
   virtual host was not assessed:
   `<ip>: nuclei scanned <hostname> on this address, so the default virtual host of <ip> was not assessed by nuclei. Setting intensity.name_and_ip: both in the engagement file covers it.`
 
-Any other tool error code (`timeout`, `host_unreachable`, `profile_too_slow`,
-`off_target_activity` and the rest) means that action's results are missing or were
+Any other tool error code (`timeout`, `host_unreachable`, `off_target_activity` and
+the rest) means that action's results are missing or were
 cut; [nmap-tool.md](nmap-tool.md) and [nuclei-tool.md](nuclei-tool.md) explain each.
 Also compare the Assessment Activity table with the `plan:` line: every action in the
 plan should be there, and a refused one says why.
