@@ -334,17 +334,28 @@ entries that resolve to the same address are scanned as one (see `name_and_ip` u
 any action it prints which entries share an address and what it plans. The example's window (2026-11-10,
 02:00 to 06:00 UTC) has passed, so this command scans nothing: every action is refused
 at the gate and the report records that. For a real engagement, write your own
-engagement file.
+engagement file. The `run_id:` line comes first, before any action, and again in the
+summary at the end.
 
 ```
+run_id: cb61ba8f-5d77-4809-8ebb-12660d989f94
 plan: 2 nmap + 1 nuclei
 run_id: cb61ba8f-5d77-4809-8ebb-12660d989f94
+status: completed
 actions: executed=0 denied=3 declined=0 tool_errors=0
 findings: none
 report (html): /out/acme-saas-external-2026-11-cb61ba8f-5d77-4809-8ebb-12660d989f94.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/acme-saas-external-2026-11.audit.jsonl
 ```
+
+To stop a run, press Ctrl+C or run `docker stop <container>`. op06d stops the running
+nmap or nuclei process, starts nothing more, closes the run as `interrupted` in the
+evidence store, writes a partial report that says the run was stopped, and exits with
+status 130 (Ctrl+C) or 143 (`docker stop`). The image runs op06d under tini, so both
+signals reach it. `op06d runs --db /out/evidence.db` lists the runs in an evidence store
+with their status and counts, and `op06d report` renders any of them again. See
+[Stopping a run](docs/operator-runbook.md#stopping-a-run) in the operator runbook.
 
 To let a model propose the actions instead (through the same gate), add
 `--planner llm --llm-provider local` (or `anthropic`); see
@@ -577,10 +588,11 @@ src/op06d/
   __init__.py            package marker
   approval.py            interactive operator approval prompt (default deny, timeout)
   audit.py               append-only, hash-chained per-engagement audit log
-  cli.py                 the op06d command: run (engagement to report) and report (re-render a stored run)
+  cli.py                 the op06d command: run (engagement to report), runs (list stored runs) and report (re-render a stored run)
   engagement.py          engagement-file schema and loader (the authorization boundary)
   evidence.py            SQLite evidence store: runs, actions and findings, for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
+  interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
   limits.py              time-window and rate-cap primitives used by the gate
   llm.py                 LLM planner adapters: hosted Anthropic, local Ollama / llama.cpp / OpenAI-compatible
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)
@@ -601,7 +613,7 @@ examples/
   demo_gate.py           the scope-check demo above
   engagement.yaml        example engagement file
 scripts/
-  check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only
+  check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only, tini entrypoint
   check_repo_hygiene.py  repository hygiene guard (ticket keys, history and status wording in Markdown)
   generate_nuclei_write_method_exclusions.py   regenerates the write-method list on a template re-pin
   update_docker_requirements.py  regenerates the hash-pinned docker/ requirements from uv.lock

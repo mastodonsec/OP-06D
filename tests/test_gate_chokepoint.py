@@ -39,7 +39,8 @@ CONCRETE_WRAPPER_CLASSES = frozenset({"NmapTool", "NucleiTool"})
 # file -> {enclosing scope ("*" = anywhere in the file): subprocess attributes}
 SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     # the one function that starts a process (argv list, no shell)
-    "tools.py": {"run_subprocess": frozenset({"run", "DEVNULL"})},
+    # (Popen rather than run, so an operator stop can terminate the process)
+    "tools.py": {"run_subprocess": frozenset({"Popen", "PIPE", "DEVNULL", "TimeoutExpired"})},
     # the wrappers only catch the runner's timeout exception
     "nmap_tool.py": {"*": frozenset({"TimeoutExpired"})},
     "nuclei_tool.py": {"*": frozenset({"TimeoutExpired"})},

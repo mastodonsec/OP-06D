@@ -137,6 +137,7 @@ evidence store and the report, and the HTML report is still produced.
 | `model_failure` | non-retryable API error, or retries exhausted |
 | `model_refused` | the model declined the request (`stop_reason: refusal`). Not retried. |
 | `planner_failure` | 3 consecutive malformed replies |
+| `interrupted` | the operator stopped the run (Ctrl+C or `docker stop`); the run is closed as `interrupted` and the report says no further actions were proposed ([Stopping a run](operator-runbook.md#stopping-a-run)) |
 | `window_expired`, `window_not_open`, `operator_stop`, `gate_unusable`, `audit_failure` | as in [orchestrator.md](orchestrator.md) |
 
 **Token budget per request.** Before each call the input is estimated as

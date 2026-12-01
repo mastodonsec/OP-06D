@@ -6,6 +6,7 @@ in the isolated lab:
 | Component | Version |
 |---|---|
 | nmap | 7.93 (Debian package `7.93+dfsg1-1`) |
+| tini | Debian package `0.19.0-1+b3`, the container's init |
 | nuclei | v3.11.1 |
 | nuclei-templates | v10.5.1, at `/opt/nuclei-templates`, read-only |
 | Python dependencies | hash-pinned from `uv.lock`, including the hosted LLM provider (`llm-anthropic`) and PDF reports (weasyprint) |
@@ -21,8 +22,16 @@ Tags: `<version>` and `<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`. Pin by digest
 
 ## What the image does for you
 
-- **Entrypoint `op06d`.** `docker run IMAGE version` prints OP-06D's version and
-  the tool pins; `docker run IMAGE run ...` runs an engagement.
+- **Entrypoint `op06d`, under tini.** `docker run IMAGE version` prints OP-06D's
+  version and the tool pins; `docker run IMAGE run ...` runs an engagement. The
+  entrypoint is `/usr/bin/tini -- op06d`: tini is PID 1, passes SIGINT (Ctrl+C on an
+  attached `docker run`) and SIGTERM (`docker stop`) on to op06d, and reaps the tool
+  processes. op06d handles both signals the same way: it stops the running nmap or
+  nuclei process, closes the run as `interrupted`, writes the partial report and
+  exits with 130 (SIGINT) or 143 (SIGTERM), well inside `docker stop`'s default
+  10 seconds; `docker stop -t <seconds>` allows longer, for a PDF report. A second
+  signal makes it exit at once. See
+  [Stopping a run](operator-runbook.md#stopping-a-run).
 - **Baked toolchain.** `op06d run` uses the image's template directory and
   records the image's nmap, nuclei and template versions in the report, so you
   pass none of `--template-dir`, `--templates-pin`, `--nmap-version`,

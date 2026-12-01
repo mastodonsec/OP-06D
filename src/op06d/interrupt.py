@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Operator stop: SIGINT (Ctrl+C) and SIGTERM (``docker stop``) end a run cleanly.
+
+``StopController`` owns both signal handlers while a run is in progress
+(``op06d.cli.run_engagement`` installs it once the run exists). The first
+signal:
+
+* records the stop (signal and UTC time);
+* terminates the tool process in flight, if any, and kills it if it is still
+  running after ``grace`` seconds;
+* raises ``RunInterrupted`` at once only when the main thread is inside an
+  ``interruptible()`` region: a model call, an approval wait, a rate-limit
+  sleep. Everywhere else it only sets the flag, and the next ``checkpoint()``
+  raises. An audit entry or store write in progress is therefore never cut
+  in half by the first signal.
+
+A second signal while the run is shutting down exits the process at once
+(``os._exit``) with 130 (SIGINT) or 143 (SIGTERM), leaving the evidence
+store and the audit log as they are.
+
+``RunInterrupted`` derives from ``BaseException``, like ``KeyboardInterrupt``,
+so the ``except Exception`` blocks that turn a tool or model failure into an
+outcome do not swallow a stop.
+
+Code that runs a tool or calls the model uses the module-level helpers
+(``checkpoint``, ``interruptible``, ``tracking``); with no controller active
+(a library caller, a test) they do nothing.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import threading
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, ContextManager, Iterator, Protocol
+
+__all__ = [
+    "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController",
+    "active", "checkpoint", "interruptible", "tracking",
+]
+
+EXIT_CODES = {signal.SIGINT: 130, signal.SIGTERM: 143}
+TERMINATE_GRACE_S = 3.0
+_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Process(Protocol):
+    """The part of a ``subprocess.Popen`` a stop needs (this module starts nothing)."""
+
+    def poll(self) -> int | None: ...
+    def terminate(self) -> None: ...
+    def kill(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class Stop:
+    signum: int
+    at: datetime
+
+    @property
+    def name(self) -> str:
+        try:
+            return signal.Signals(self.signum).name
+        except ValueError:
+            return f"signal {self.signum}"
+
+    @property
+    def exit_code(self) -> int:
+        return EXIT_CODES.get(self.signum, 128 + self.signum)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"signal": self.name, "at": self.at.astimezone(timezone.utc).isoformat()}
+
+
+class RunInterrupted(BaseException):
+    """The operator stopped the run. ``in_flight`` is the action that was
+    running (set by the toolbox); ``planner_result`` the LLM planner's
+    ``RunResult`` up to the stop (set by the orchestrator)."""
+
+    def __init__(self, stop: Stop) -> None:
+        super().__init__(f"run stopped by {stop.name}")
+        self.stop = stop
+        self.in_flight: dict[str, Any] | None = None
+        self.planner_result: Any = None
+
+
+_active: StopController | None = None
+
+
+class StopController:
+    def __init__(
+        self, *, grace: float = TERMINATE_GRACE_S, force_exit: Callable[[int], None] = os._exit,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        self.grace = grace
+        self.requested: Stop | None = None
+        self._force_exit = force_exit
+        self._clock = clock
+        self._procs: set[Process] = set()
+        self._depth = 0
+        self._previous: dict[int, Any] = {}
+
+    # -- lifecycle -------------------------------------------------------------
+    @contextmanager
+    def active(self) -> Iterator["StopController"]:
+        """Make this the active controller and install its signal handlers
+        (main thread only; elsewhere ``request`` still works). Restores the
+        previous handlers on exit."""
+        global _active
+        previous_active, _active = _active, self
+        if threading.current_thread() is threading.main_thread():
+            for sig in _SIGNALS:
+                self._previous[sig] = signal.signal(sig, self._handle)
+        try:
+            yield self
+        finally:
+            for sig, handler in self._previous.items():
+                signal.signal(sig, handler)
+            self._previous.clear()
+            _active = previous_active
+
+    def _handle(self, signum: int, frame: object) -> None:
+        self.request(signum)
+
+    # -- the stop --------------------------------------------------------------
+    def request(self, signum: int) -> None:
+        """What a signal does (tests call it directly)."""
+        if self.requested is not None:
+            try:
+                os.write(2, f"\nop06d: second {Stop(signum, self._clock()).name}: exiting now\n".encode())
+            except OSError:
+                pass
+            self._force_exit(EXIT_CODES.get(signum, 128 + signum))
+            return
+        self.requested = Stop(signum, self._clock())
+        try:
+            os.write(2, f"\nop06d: {self.requested.name} received: stopping the run "
+                        "(press again to exit at once)\n".encode())
+        except OSError:
+            pass
+        for proc in list(self._procs):
+            self._stop_process(proc)
+        if self._depth:
+            raise RunInterrupted(self.requested)
+
+    def check(self) -> None:
+        if self.requested is not None:
+            raise RunInterrupted(self.requested)
+
+    @contextmanager
+    def interruptible(self) -> Iterator[None]:
+        self.check()
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+
+    @contextmanager
+    def tracking(self, proc: Process) -> Iterator[None]:
+        self._procs.add(proc)
+        try:
+            if self.requested is not None:
+                self._stop_process(proc)
+            yield
+        finally:
+            self._procs.discard(proc)
+
+    def _stop_process(self, proc: Process) -> None:
+        try:
+            proc.terminate()
+        except OSError:
+            return
+
+        def kill() -> None:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+        timer = threading.Timer(self.grace, kill)
+        timer.daemon = True
+        timer.start()
+
+
+# -- helpers for the code that runs tools and calls the model ---------------------
+
+def active() -> StopController | None:
+    return _active
+
+
+def checkpoint() -> None:
+    """Raise ``RunInterrupted`` if a stop was requested."""
+    if _active is not None:
+        _active.check()
+
+
+def interruptible() -> ContextManager[None]:
+    """A region a stop may cut short at once (nothing in it writes evidence)."""
+    return _active.interruptible() if _active is not None else nullcontext()
+
+
+def tracking(proc: Process) -> ContextManager[None]:
+    """Register a tool process, so a stop terminates it."""
+    return _active.tracking(proc) if _active is not None else nullcontext()

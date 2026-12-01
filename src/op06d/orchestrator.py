@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from op06d import interrupt
 from op06d.audit import EVENT_ITERATION, EVENT_LOOP_END, AuditError, AuditLog
 from op06d.engagement import Engagement
 from op06d.gate import DENIED_AUDIT, DENIED_LIMITS, DENIED_WINDOW
@@ -79,6 +80,7 @@ class Termination(str, Enum):
     MAX_COST = "max_cost"
     MODEL_FAILURE = "model_failure"
     MODEL_REFUSED = "model_refused"
+    INTERRUPTED = "interrupted"  # the operator stopped the run (SIGINT/SIGTERM)
 
 
 @dataclass(frozen=True)
@@ -370,6 +372,7 @@ class Orchestrator:
         self._in_tokens = 0
         self._out_tokens = 0
         self._started: float | None = None
+        self._begun = 0  # iterations that reached the model call
 
     # ---- helpers ----
     def _window_state(self) -> Termination | None:
@@ -482,7 +485,19 @@ class Orchestrator:
 
     # ---- the loop ----
     def run(self) -> RunResult:
+        """Run the loop to a termination. An operator stop
+        (``interrupt.RunInterrupted``) is not a return: the loop records
+        ``loop_terminated: interrupted``, attaches its ``RunResult`` to the
+        exception as ``planner_result`` and re-raises it."""
         steps: list[Step] = []
+        self._begun = 0
+        try:
+            return self._loop(steps)
+        except interrupt.RunInterrupted as stop:
+            stop.planner_result = self._end(Termination.INTERRUPTED, steps, self._begun)
+            raise
+
+    def _loop(self, steps: list[Step]) -> RunResult:
         messages: list[dict[str, str]] = [{"role": "user", "content": self._opening()}]
         refused: set[str] = set()
         planner_failures = 0
@@ -493,6 +508,7 @@ class Orchestrator:
             return self._end(Termination.GATE_UNUSABLE, steps, 0)
 
         for n in range(1, self._max_iterations + 1):
+            interrupt.checkpoint()
             if self._stopped():
                 return self._end(Termination.OPERATOR_STOP, steps, n - 1)
             closed = self._window_state()
@@ -507,8 +523,10 @@ class Orchestrator:
             if self._limits.max_tokens is not None and callable(set_cap):
                 set_cap(cap)
 
+            self._begun = n
             try:
-                reply = self._llm.complete(self.system_prompt, [dict(m) for m in messages])
+                with interrupt.interruptible():  # an operator stop abandons the request at once
+                    reply = self._llm.complete(self.system_prompt, [dict(m) for m in messages])
             except LLMError as exc:
                 steps.append(Step(n, "llm_error"))
                 self._account_failed_call()
@@ -641,7 +659,8 @@ class Orchestrator:
                 return result
             attempts += 1
             wait = result.decision.retry_after or 1.0
-            self._sleep(max(0.0, min(wait, 60.0)))
+            with interrupt.interruptible():
+                self._sleep(max(0.0, min(wait, 60.0)))
             if self._stopped():
                 return Termination.OPERATOR_STOP
             closed = self._window_state()

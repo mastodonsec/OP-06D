@@ -136,7 +136,18 @@ CREATE TABLE IF NOT EXISTS run_address_plan (
     run_id     TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
     plan_json  TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS run_interruption (
+    run_id             TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+    interruption_json  TEXT NOT NULL
+);
 """
+
+# runs.status values written by op06d run.
+STATUS_RUNNING = "running"
+STATUS_COMPLETED = "completed"
+STATUS_INTERRUPTED = "interrupted"
+STATUS_REFUSED = "refused"
 
 
 class EvidenceError(Exception):
@@ -244,6 +255,17 @@ class ReconstructedRun(_Frozen):
     planner: dict[str, Any] | None = None
     # The fixed planner's address groups (op06d.targets.TargetPlan.as_dict()).
     address_plan: dict[str, Any] | None = None
+    # How an operator stop ended the run (signal, time, action in flight,
+    # planned actions that did not run); None unless the run was interrupted.
+    interruption: dict[str, Any] | None = None
+
+
+class RunCounts(_Frozen):
+    executed: int = 0
+    denied: int = 0  # denied by the gate or rate limited
+    declined: int = 0
+    tool_errors: int = 0
+    findings: int = 0
 
 
 def _run_row(row: sqlite3.Row) -> RunRow:
@@ -520,6 +542,26 @@ class EvidenceStore:
         value = _loads(row["plan_json"], None)
         return value if isinstance(value, dict) else None
 
+    def record_interruption(self, run_id: str, interruption: dict[str, Any]) -> None:
+        """Store (or replace) how an operator stop ended a run."""
+        payload = json.dumps(scrub(interruption), default=repr, sort_keys=True)
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO run_interruption (run_id, interruption_json) VALUES (?, ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET interruption_json=excluded.interruption_json",
+                (run_id, payload),
+            )
+
+    def get_interruption(self, run_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT interruption_json FROM run_interruption WHERE run_id=?", (run_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        value = _loads(row["interruption_json"], None)
+        return value if isinstance(value, dict) else None
+
     def finish_run(self, run_id: str, *, status: str, audit_log_sha256: str | None = None) -> None:
         ended_at = _iso(_utcnow())
         with self._write() as conn:
@@ -571,6 +613,22 @@ class EvidenceStore:
             rows = conn.execute("SELECT * FROM issues WHERE run_id=? ORDER BY issue_pk", (run_id,)).fetchall()
         return [_issue_row(r) for r in rows]
 
+    def run_counts(self) -> dict[str, RunCounts]:
+        """Per run: actions by outcome (the run summary's counts) and stored findings."""
+        counts: dict[str, dict[str, int]] = {}
+        field_of = {"executed": "executed", "denied": "denied", "rate_limited": "denied",
+                    "declined": "declined", "tool_error": "tool_errors"}
+        with self._connect() as conn:
+            for row in conn.execute("SELECT run_id, outcome, count(*) AS n FROM actions "
+                                    "GROUP BY run_id, outcome"):
+                name = field_of.get(row["outcome"])
+                if name:
+                    c = counts.setdefault(row["run_id"], {})
+                    c[name] = c.get(name, 0) + row["n"]
+            for row in conn.execute("SELECT run_id, count(*) AS n FROM findings GROUP BY run_id"):
+                counts.setdefault(row["run_id"], {})["findings"] = row["n"]
+        return {run_id: RunCounts(**c) for run_id, c in counts.items()}
+
     def reconstruct_run(self, run_id: str) -> ReconstructedRun:
         """The whole run as one nested object: run + every action, finding
         and issue it produced - what the report generator reads."""
@@ -580,5 +638,5 @@ class EvidenceStore:
         return ReconstructedRun(
             run=run, actions=self.list_actions(run_id), findings=self.list_findings(run_id),
             issues=self.list_issues(run_id), planner=self.get_planner(run_id),
-            address_plan=self.get_address_plan(run_id),
+            address_plan=self.get_address_plan(run_id), interruption=self.get_interruption(run_id),
         )

@@ -129,14 +129,26 @@ def test_argv_is_a_list_with_target_last_after_double_dash():
 def test_subprocess_is_started_without_a_shell(monkeypatch):
     seen = {}
 
-    def fake_run(argv, **kwargs):
-        seen["argv"], seen["kwargs"] = argv, kwargs
-        return subprocess.CompletedProcess(argv, 0, b"<x/>", b"")
+    class FakePopen:
+        returncode = 0
 
-    monkeypatch.setattr(nmap_mod.subprocess, "run", fake_run)
-    run_subprocess(["nmap", "-oX", "-", "--", IP], 5)
-    assert isinstance(seen["argv"], list)
-    assert seen["kwargs"]["shell"] is False and seen["kwargs"]["timeout"] == 5
+        def __init__(self, argv, **kwargs):
+            seen["argv"], seen["kwargs"] = argv, kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self, timeout=None):
+            seen["timeout"] = timeout
+            return b"<x/>", b""
+
+    monkeypatch.setattr(nmap_mod.subprocess, "Popen", FakePopen)
+    result = run_subprocess(["nmap", "-oX", "-", "--", IP], 5)
+    assert isinstance(seen["argv"], list) and result.stdout == b"<x/>"
+    assert seen["kwargs"]["shell"] is False and seen["timeout"] == 5
     assert seen["kwargs"]["stdin"] == subprocess.DEVNULL
 
 

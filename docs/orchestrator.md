@@ -118,6 +118,18 @@ observations are replaced by a one-line elision; the opening message is kept.
 | `max_cost` | same, for `RunLimits.max_cost_usd` |
 | `model_failure` | the adapter raised `LLMError` (non-retryable API error, retries exhausted) |
 | `model_refused` | the adapter raised `LLMRefused` (the model declined the request) |
+| `interrupted` | the operator stopped the run with SIGINT or SIGTERM (see below) |
+
+**Operator stop.** While `op06d run` is running, SIGINT and SIGTERM are handled by
+`op06d.interrupt.StopController`. The model call and the rate-limit wait are
+`interruptible()`, so a stop ends them at once; a stop during a tool run terminates
+the tool process, and the toolbox writes `action_interrupted` and discards that
+action's output. Everywhere else the stop is picked up at the next
+`interrupt.checkpoint()`, at the top of each iteration, so an audit or store write
+is never cut short. The loop then writes `loop_terminated` with reason
+`interrupted` and re-raises `RunInterrupted` with its `RunResult` attached as
+`planner_result`; `op06d run` records the planner, closes the run as `interrupted`
+and writes the report.
 
 ### 6. Enforcement stays outside the model
 
