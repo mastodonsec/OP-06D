@@ -20,7 +20,7 @@
 # argument, so Dependabot can read and bump its digest (it rewrites FROM lines
 # only, all of them together). BASE_IMAGE records the same reference in the
 # toolchain file; tests/test_container_image.py fails while they disagree.
-ARG BASE_IMAGE=debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+ARG BASE_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 # --- fetch: nuclei and the template set, checksum verified -------------------
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS fetch
