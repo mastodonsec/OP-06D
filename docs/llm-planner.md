@@ -16,6 +16,24 @@ The model proposes one action at a time, and every proposal goes through
 sanitize, record). The model has no other way to reach a tool. Nothing it emits
 can widen scope, extend the window, raise the rate or skip approval.
 
+On the console, each step shows as it happens: a `propose` line with the action and
+the model's stated reason (stripped of control characters and escape sequences, and
+cut short when long), then the gate's decision, the action's start and its end. A
+lab run through the local relay:
+
+```
+04:14:12Z  run      bc7bcc78-9813-4b52-bc00-1ca159316a56 engagement=rc-lab-2026-11 planner=llm model=local/llama3.1:8b-instruct-q5_K_M window-end=2026-12-01T08:14:11+00:00 max_iterations=12 max_actions=6 max_wall_clock_seconds=1800.0 max_tokens=300000
+04:14:17Z  propose  step 1 nmap 172.31.77.10 profile=default - Initial reconnaissance of 172.31.77.10 to identify open ports and services
+04:14:17Z  gate     step 1 allowed nmap 172.31.77.10
+04:14:17Z  start    step 1 nmap 172.31.77.10 profile=default risk=ACTIVE_RECON
+04:14:37Z  done     step 1 nmap ok 20s findings: info=1
+...
+04:15:40Z  end      planner stopped: max_actions (iterations=6 actions=6 input_tokens=13189 output_tokens=434)
+```
+
+The line types are in the operator runbook's
+[What the console shows](operator-runbook.md#what-the-console-shows).
+
 The model chooses its own targets from the in-scope list; `intensity.name_and_ip`
 applies to the fixed planner only. The model may propose the same address under
 its hostname and its IP, and the gate allows both, as each is in scope. The

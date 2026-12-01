@@ -156,6 +156,7 @@ class AuditLog:
         self._failed = False
         self._seq = 0
         self._prev = GENESIS_HASH
+        self._observers: list[Callable[[AuditEntry], None]] = []
         if self.path.exists():
             existing = read_log(self.path)  # refuses to extend a corrupt log
             if any(e.engagement != engagement_id for e in existing):
@@ -214,7 +215,25 @@ class AuditLog:
                 self._failed = True  # a partial line may exist; do not write past it
                 raise AuditError(f"audit write failed: {type(exc).__name__}: {exc}") from None
             self._seq, self._prev = entry.seq, entry.hash
-            return entry
+            observers = list(self._observers)
+        # Outside the lock, after the entry is durable: an observer (the live
+        # activity stream) sees only what is in the log, and cannot fail a write.
+        for observer in observers:
+            try:
+                observer(entry)
+            except Exception:
+                pass
+        return entry
+
+    def add_observer(self, observer: Callable[[AuditEntry], None]) -> None:
+        """Call ``observer(entry)`` after each entry from now on is written."""
+        with self._lock:
+            self._observers.append(observer)
+
+    def remove_observer(self, observer: Callable[[AuditEntry], None]) -> None:
+        with self._lock:
+            if observer in self._observers:
+                self._observers.remove(observer)
 
     def _build(self, event, target, tool, parameters, allowed, reason) -> AuditEntry:
         # Round-trip through JSON so what is hashed is exactly what is stored.

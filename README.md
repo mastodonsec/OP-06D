@@ -330,24 +330,36 @@ audit log; in the container it must be the mounted `/out`, so the files land in 
 local `out` directory. The default **fixed planner** runs an nmap service scan once per
 in-scope address or CIDR, and a nuclei default-tag scan per in-scope host or IP;
 entries that resolve to the same address are scanned as one (see `name_and_ip` under
-[Engagement file](#engagement-file)). nuclei uses the image's pinned template set. Before
-any action it prints which entries share an address and what it plans. The example's window (2026-11-10,
-02:00 to 06:00 UTC) has passed, so this command scans nothing: every action is refused
-at the gate and the report records that. For a real engagement, write your own
-engagement file. The `run_id:` line comes first, before any action, and again in the
-summary at the end.
+[Engagement file](#engagement-file)). nuclei uses the image's pinned template set.
+
+While it runs, it prints a live activity stream: one time-stamped line per event, built
+from the audit log as each entry is written (gate decisions, approvals, each action's
+start and end with its duration and findings, a line every minute while a tool runs,
+stops), then a summary. The first line carries the `run_id`, before any action. The
+example's window (2026-11-10, 02:00 to 06:00 UTC) has passed, so this command scans
+nothing: every action is refused at the gate and the report records that. For a real
+engagement, write your own engagement file.
 
 ```
-run_id: cb61ba8f-5d77-4809-8ebb-12660d989f94
-plan: 2 nmap + 1 nuclei
-run_id: cb61ba8f-5d77-4809-8ebb-12660d989f94
+04:07:26Z  run      44adaf1e-20a0-4b88-8522-117876cf6624 engagement=acme-saas-external-2026-11 planner=fixed window-end=2026-11-10T06:00:00+00:00 max_rps=20
+04:07:26Z  plan     2 nmap + 1 nuclei
+04:07:26Z  gate     [1/3] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:07:26Z  gate     [2/3] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:07:26Z  gate     [3/3] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:07:27Z  report   html /out/acme-saas-external-2026-11-44adaf1e-20a0-4b88-8522-117876cf6624.html
+run_id: 44adaf1e-20a0-4b88-8522-117876cf6624
 status: completed
 actions: executed=0 denied=3 declined=0 tool_errors=0
 findings: none
-report (html): /out/acme-saas-external-2026-11-cb61ba8f-5d77-4809-8ebb-12660d989f94.html
+report (html): /out/acme-saas-external-2026-11-44adaf1e-20a0-4b88-8522-117876cf6624.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/acme-saas-external-2026-11.audit.jsonl
 ```
+
+`--quiet` turns the stream off (the run prints `run_id:`, the `scope:` and `plan:` lines,
+and the summary), and `--activity jsonl` prints the same events as JSON lines for a
+program to read. The line types are in the operator runbook's
+[What the console shows](docs/operator-runbook.md#what-the-console-shows).
 
 To stop a run, press Ctrl+C or run `docker stop <container>`. op06d stops the running
 nmap or nuclei process, starts nothing more, closes the run as `interrupted` in the
@@ -407,7 +419,7 @@ listed range gets no separate nmap. `intensity.name_and_ip` decides nuclei:
   the named one.
 
 Two hostnames on one address each get their own nuclei scan in both modes. The run
-prints one line per merged address before any action, writes an `address_group` audit
+shows one `scope` line per merged address before any action, writes an `address_group` audit
 entry for each, and the report's Scope section lists them.
 
 Scope rules worth knowing:
@@ -586,6 +598,7 @@ the step-by-step procedure for proving a setup; the
 ```
 src/op06d/
   __init__.py            package marker
+  activity.py            the live activity stream: one console line per audit entry and run event
   approval.py            interactive operator approval prompt (default deny, timeout)
   audit.py               append-only, hash-chained per-engagement audit log
   cli.py                 the op06d command: run (engagement to report), runs (list stored runs) and report (re-render a stored run)

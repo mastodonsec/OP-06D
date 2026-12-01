@@ -326,7 +326,7 @@ def test_op06d_run_exits_130_or_143_and_prints_the_partial_report(tmp_path, monk
     tools = [FakeTool("nmap", on_call=1, signal_on=signum), FakeTool("nuclei")]
     monkeypatch.setattr(cli, "default_tools", lambda eng, **kw: tools)
     rc = main(["run", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
-               "--non-interactive"])
+               "--non-interactive", "--quiet"])
     out = capsys.readouterr().out
     assert rc == code
     lines = out.splitlines()
