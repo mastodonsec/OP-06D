@@ -128,7 +128,7 @@ OP06D_LAB=1 uv run pytest -m lab --basetemp .pytest-tmp tests/integration/test_l
 |---|---|---|
 | OWASP Juice Shop | 20.3.0 | image digest `sha256:42843723a7bf4246aa5d63c324978b17ef296ac78434aeddd34c427bfb5853f4` |
 | DVWA | `vulnerables/web-dvwa` (unmaintained; no version number) | image digest `sha256:dae203fe11646a86937bf04db0079adef295f426da68a92b40e3b181f337daa7` |
-| Scanner base image | `debian:bookworm-slim` | digest `sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc` |
+| Scanner base image | `debian:bookworm-slim` | digest `sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e` |
 | **nmap** | **7.93+dfsg1-1** (Debian bookworm package) | exact apt version in the repository `Dockerfile` |
 | **nuclei** | **v3.11.1** | release zip per architecture, sha256 amd64 `ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6`, arm64 `8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07` (from the release's `nuclei_3.11.1_checksums.txt`) |
 | **nuclei-templates** | **v10.5.1** | tag tarball, sha256 `30fe1cfaced4635f886e4a2673641bba86998dceec28e468274524e789aa56eb` |
