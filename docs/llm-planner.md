@@ -8,6 +8,9 @@
 | `llm` | the `Orchestrator` loop ([orchestrator.md](orchestrator.md)), driven by a model through an adapter in `op06d.llm` |
 
 Both planners use the same `GatedToolbox`, audit log, evidence store and report.
+Both store each action, with its findings and issues, in the evidence store as
+soon as it finishes, so a stopped run keeps every action that finished before
+the stop.
 The model proposes one action at a time, and every proposal goes through
 `GatedToolbox.execute()` (validate, `Gate.check`, operator approval, run,
 sanitize, record). The model has no other way to reach a tool. Nothing it emits
