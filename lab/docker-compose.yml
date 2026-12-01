@@ -31,7 +31,7 @@
 #   dvwa        vulnerables/web-dvwa      image digest sha256:dae203fe...
 #   redirect    nginx 1.28.0-alpine       image digest sha256:30f1c0d7...
 #   scanner     the OP-06D image (repository Dockerfile, `lab` stage):
-#               debian:bookworm-slim @ sha256:734a72b3..., nmap 7.93+dfsg1-1,
+#               debian:bookworm-slim @ sha256:e67eeead..., nmap 7.93+dfsg1-1,
 #               nuclei v3.11.1, nuclei-templates v10.5.1 (checksums in the Dockerfile)
 #
 # PLATFORM: dvwa is pinned to linux/amd64 (its image is amd64-only) and runs
