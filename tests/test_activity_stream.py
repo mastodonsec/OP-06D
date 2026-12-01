@@ -18,8 +18,8 @@ import pytest
 import yaml
 
 import op06d.cli as cli
-from op06d.activity import ActivityStream, clean
-from op06d.audit import read_log
+from op06d.activity import ActivityEvent, ActivityStream, clean
+from op06d.audit import AuditEntry, read_log
 from op06d.cli import main, run_engagement
 from op06d.llm import LLMSettings
 from op06d.redaction import clear_registered_secrets
@@ -303,11 +303,112 @@ def test_colour_codes_only_wrap_the_kind(tmp_path):
     stream = ActivityStream(TTY(), environ={})
     _fixed(tmp_path, [ToolAction("nmap", IP, {})], stream=stream)
     gate = next(ln for ln in _text(stream).splitlines() if "gate" in ln)
-    assert "\x1b[32mgate    \x1b[0m" in gate and gate.count("\x1b[") == 2
+    assert "\x1b[1;94mgate    \x1b[0m" in gate and gate.count("\x1b[") == 2
     piped = ActivityStream(io.StringIO(), environ={})
     (tmp_path / "p").mkdir()
     _fixed(tmp_path / "p", [ToolAction("nmap", IP, {})], stream=piped)
     assert "\x1b" not in _text(piped)
+
+
+BLUE, YELLOW, GREEN, CYAN, MAGENTA, RED, DIM = "1;94", "1;93", "1;92", "1;96", "1;95", "1;91", "2"
+T0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+
+def _entry(seq, event, *, allowed=None, reason=None, parameters=None, tool="nmap", target=repr(IP)):
+    return AuditEntry(v=1, seq=seq, ts="2026-01-02T03:04:05.000Z", engagement="e", event=event,
+                      target=target, tool=tool, parameters=parameters or {"iteration": 1},
+                      allowed=allowed, reason=reason, prev_hash="0" * 64, hash="0" * 64)
+
+
+def _every_line_type(stream: ActivityStream) -> None:
+    """One line of each kind/outcome the stream writes, in a fixed order."""
+    audit = [
+        _entry(1, "run_started", parameters={"run_id": "r", "planner": "llm"}),
+        _entry(2, "address_group", reason="scope: one address"),
+        _entry(3, "dns_pinned", parameters={"iteration": 1, "resolved_ips": [IP]}),
+        _entry(4, "planner_config", parameters={"provider": "p", "model": "m"}),
+        _entry(5, "iteration", reason="planned: recon", parameters={"iteration": 1, "params": {}}),
+        _entry(6, "iteration", reason="invalid planner reply: not json"),
+        _entry(7, "iteration", reason="repeat of a refused action"),
+        _entry(8, "iteration", reason="planner reports objective met"),
+        _entry(9, "iteration", reason="model call failed"),
+        _entry(10, "gate_decision", allowed=True, reason="allow"),
+        _entry(11, "gate_decision", allowed=False, reason="deny: rate cap reached"),
+        _entry(12, "gate_decision", allowed=False, reason="deny: out of scope"),
+        _entry(13, "approval", allowed=True),
+        _entry(14, "approval", allowed=False),
+        _entry(15, "injection_flag", reason="instruction-like output"),
+        _entry(16, "action_interrupted", reason="SIGINT"),
+        _entry(17, "loop_terminated", reason="interrupted"),
+        _entry(18, "loop_terminated", reason="done"),
+        _entry(19, "run_interrupted", parameters={"signal": "SIGINT"}),
+    ]
+    for e in audit:
+        stream.on_audit(e)
+    stream.plan("plan: 1 nmap")
+    stream.approval_requested(iteration=1, tool="nmap", target=IP, parameters={}, risk="intrusive", reason="r")
+    stream.action_started(iteration=1, tool="nmap", target=IP, parameters={}, scan_ip=IP, risk="active")
+    stream.action_recorded(iteration=1, outcome="executed", status="ok", severity_counts={})
+    stream.action_started(iteration=2, tool="nmap", target=IP, parameters={}, scan_ip=IP, risk="active")
+    stream.action_recorded(iteration=2, outcome="failed", status="timeout", severity_counts={})
+    stream._emit(ActivityEvent(T0, "running", "nmap still running", "console", outcome="running", colour="dim"))
+    stream.report_written("r.html", "r.pdf")
+
+
+EXPECTED = [  # (kind, outcome, SGR code or None)
+    ("run", None, None), ("scope", None, None), ("dns", None, None), ("planner", None, None),
+    ("propose", "proposed", CYAN), ("invalid", "invalid_reply", MAGENTA),
+    ("repeat", "repeat_refused", MAGENTA), ("planner", "objective_met", None),
+    ("planner", "planner_error", RED), ("gate", "allowed", BLUE), ("gate", "rate_limited", MAGENTA),
+    ("gate", "denied", RED), ("approve", "approved", MAGENTA), ("approve", "declined", MAGENTA),
+    ("flag", "flagged", MAGENTA), ("stop", "interrupted", RED), ("end", "interrupted", None),
+    ("end", "done", None), ("stop", "interrupted", RED), ("plan", None, None),
+    ("approve", "requested", MAGENTA), ("start", "started", YELLOW), ("done", "executed", GREEN),
+    ("start", "started", YELLOW), ("error", "failed", RED), ("running", "running", DIM),
+    ("report", None, None), ("report", None, None),
+]
+
+
+def test_each_line_type_has_its_colour_and_info_lines_have_none():
+    stream = ActivityStream(TTY(), environ={}, heartbeat_s=3600, clock=lambda: T0)
+    _every_line_type(stream)
+    stream.close()
+    lines = stream.out.getvalue().splitlines()
+    assert [(e.kind, e.outcome) for e in stream.events] == [(k, o) for k, o, _ in EXPECTED]
+    for line, (kind, _, code) in zip(lines, EXPECTED):
+        if code is None:
+            assert "\x1b" not in line, line
+        else:
+            assert f"  \x1b[{code}m{kind:<8}\x1b[0m " in line and line.count("\x1b[") == 2, line
+
+
+@pytest.mark.parametrize("stream", [
+    ActivityStream(io.StringIO(), environ={}, heartbeat_s=3600, clock=lambda: T0),
+    ActivityStream(TTY(), environ={"NO_COLOR": "1"}, heartbeat_s=3600, clock=lambda: T0),
+    ActivityStream(TTY(), environ={}, mode="jsonl", heartbeat_s=3600, clock=lambda: T0),
+], ids=["pipe", "no_color", "jsonl"])
+def test_no_sgr_without_a_terminal_with_no_color_or_in_jsonl(stream):
+    _every_line_type(stream)
+    stream.close()
+    out = stream.out.getvalue()
+    assert len(out.splitlines()) == len(EXPECTED) and "\x1b" not in out
+
+
+@pytest.mark.parametrize("tty,environ,coloured", [
+    (True, {}, True), (True, {"NO_COLOR": "1"}, False), (False, {}, False),
+])
+def test_stop_line_on_stderr_uses_the_stream_colour(monkeypatch, tty, environ, coloured):
+    import op06d.interrupt as interrupt
+
+    written = []
+    monkeypatch.setattr(interrupt.os, "isatty", lambda fd: tty)
+    monkeypatch.setattr(interrupt.os, "write", lambda fd, data: written.append((fd, data.decode())))
+    monkeypatch.setattr(interrupt.os, "environ", environ)
+    interrupt._say(T0, "SIGINT received")
+    [(fd, line)] = written
+    assert fd == 2 and line.endswith("03:04:05Z  " + (f"\x1b[{RED}mstop    \x1b[0m" if coloured else "stop    ")
+                                     + " SIGINT received\n")
+    assert ("\x1b" in line) is coloured
 
 
 # --- the CLI: default stream, --quiet, --activity jsonl ---------------------------------------

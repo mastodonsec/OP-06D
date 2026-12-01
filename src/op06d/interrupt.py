@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, ContextManager, Iterator, Protocol
 
-from op06d.activity import format_line
+from op06d.activity import format_line, paint, use_colour
 
 __all__ = [
     "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController",
@@ -95,13 +95,16 @@ class RunInterrupted(BaseException):
 
 def _say(at: datetime, text: str) -> None:
     """A stream-shaped line on stderr, written with os.write (safe in a signal
-    handler). On a terminal it starts on a new line, after the echoed ^C."""
-    line = format_line(at, "stop", text) + "\n"
+    handler). On a terminal it starts on a new line, after the echoed ^C, and
+    its kind is coloured as the stream colours it (unless ``NO_COLOR`` is set)."""
     try:
-        if os.isatty(2):
-            line = "\n" + line
+        tty = os.isatty(2)
     except OSError:
-        pass
+        tty = False
+    kind = paint("stop", "red") if use_colour(lambda: tty) else "stop"
+    line = format_line(at, kind, text) + "\n"
+    if tty:
+        line = "\n" + line
     try:
         os.write(2, line.encode("utf-8", "replace"))
     except OSError:

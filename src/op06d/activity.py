@@ -39,12 +39,12 @@ import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, Sequence, TextIO
+from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
 
 from op06d.audit import AuditEntry
 from op06d.redaction import scrub_text
 
-__all__ = ["MODES", "ActivityEvent", "ActivityStream", "clean", "format_line"]
+__all__ = ["MODES", "ActivityEvent", "ActivityStream", "clean", "format_line", "paint", "use_colour"]
 
 MODES = ("text", "jsonl")
 HEARTBEAT_S = 60.0
@@ -132,7 +132,33 @@ def format_line(ts: datetime, kind: str, text: str) -> str:
     return f"{ts.astimezone(timezone.utc):%H:%M:%S}Z  {kind:<{KIND_WIDTH}} {text}"
 
 
-_COLOURS = {"red": "31", "green": "32", "yellow": "33", "cyan": "36", "dim": "2"}
+# Bright + bold SGR for the kind column: readable on dark terminal themes, one
+# colour per line type. Info lines (run, dns, scope, plan, planner, end, report)
+# have none.
+_COLOURS = {
+    "blue": "1;94",     # gate allowed
+    "yellow": "1;93",   # start
+    "green": "1;92",    # done
+    "cyan": "1;96",     # propose
+    "magenta": "1;95",  # approval request/answer, rate limited, invalid reply, repeat refused, flag
+    "red": "1;91",      # denied, error, stop, planner error
+    "dim": "2",         # running heartbeat
+}
+
+
+def use_colour(isatty: Callable[[], bool], environ: Mapping[str, str] | None = None) -> bool:
+    """Colour only on a terminal, and never when ``NO_COLOR`` is set."""
+    env = os.environ if environ is None else environ
+    try:
+        return bool(isatty()) and not env.get("NO_COLOR")
+    except Exception:
+        return False
+
+
+def paint(kind: str, colour: str | None) -> str:
+    """The kind column, padded, wrapped in its colour's SGR codes."""
+    padded = f"{kind:<{KIND_WIDTH}}"
+    return f"\x1b[{_COLOURS[colour]}m{padded}\x1b[0m" if colour else padded
 
 
 @dataclass
@@ -165,12 +191,8 @@ class ActivityStream:
             raise ValueError(f"activity mode must be one of {MODES}")
         self.out = out
         self.mode = mode
-        env = os.environ if environ is None else environ
         if colour is None:
-            try:
-                colour = bool(out.isatty()) and not env.get("NO_COLOR")
-            except Exception:
-                colour = False
+            colour = use_colour(out.isatty, environ)
         self.colour = colour and mode == "text"
         self.heartbeat_s = heartbeat_s
         self._clock = clock
@@ -202,7 +224,7 @@ class ActivityStream:
         else:
             kind = event.kind
             if self.colour and event.colour:
-                kind = f"\x1b[{_COLOURS[event.colour]}m{kind:<{KIND_WIDTH}}\x1b[0m"
+                kind = paint(kind, event.colour)
             line = format_line(event.ts, kind, event.text)
         try:
             self.out.write(line + "\n")
@@ -255,7 +277,7 @@ class ActivityStream:
             "approve",
             f"{self._label(iteration)} {clean(tool, 40)} {clean(target, 100)} {_params(parameters)} "
             f"risk={risk}{' ' + asked if asked else ''}{': ' + why if why else ''} - waiting for the operator",
-            outcome="requested", colour="yellow", iteration=iteration, tool=clean(tool, 40),
+            outcome="requested", colour="magenta", iteration=iteration, tool=clean(tool, 40),
             target=clean(target, 100), risk=risk, approval=[clean(n, 200) for n in needs],
         )
 
@@ -269,7 +291,7 @@ class ActivityStream:
         selection = _params(parameters) or "defaults"
         self._emit(ActivityEvent(
             now, "start", f"{label} {tool} {target}{pinned} {selection} risk={risk}",
-            "console", outcome="started", colour="cyan",
+            "console", outcome="started", colour="yellow",
             fields={"iteration": iteration, "tool": tool, "target": target, "scan_ip": scan_ip, "risk": risk},
         ))
         self._start_heartbeat(now, tool, label)
@@ -388,33 +410,32 @@ class ActivityStream:
                 self._audit(e, "propose", f"{label} {tool} {target} {_params(p.get('params'))}"
                             + (f" - {why}" if why else ""), outcome="proposed", colour="cyan", **common)
             elif reason.startswith("invalid planner reply"):
-                self._audit(e, "invalid", f"{label} {reason}", outcome="invalid_reply", colour="yellow", **common)
+                self._audit(e, "invalid", f"{label} {reason}", outcome="invalid_reply", colour="magenta", **common)
             elif reason.startswith("repeat of a refused"):
-                self._audit(e, "repeat", f"{label} {reason}", outcome="repeat_refused", colour="yellow", **common)
+                self._audit(e, "repeat", f"{label} {reason}", outcome="repeat_refused", colour="magenta", **common)
             elif reason == "planner reports objective met":
-                self._audit(e, "planner", f"{label} objective met", outcome="objective_met", colour="green",
-                            **common)
+                self._audit(e, "planner", f"{label} objective met", outcome="objective_met", **common)
             else:
                 self._audit(e, "planner", f"{label} {reason}", outcome="planner_error", colour="red", **common)
         elif ev == "gate_decision":
             if e.allowed:
                 asked = _needs(p.get("approval"))
                 self._audit(e, "gate", f"{label} allowed {tool} {target}" + (f" {asked}" if asked else ""),
-                            outcome="allowed", colour="green", **common)
+                            outcome="allowed", colour="blue", **common)
             else:
                 why = reason[6:] if reason.startswith("deny: ") else reason
                 rate = why.startswith("rate cap")
                 self._audit(e, "gate", f"{label} {'rate limited' if rate else 'DENIED'} {tool} {target}: {why}",
-                            outcome="rate_limited" if rate else "denied", colour="yellow" if rate else "red",
+                            outcome="rate_limited" if rate else "denied", colour="magenta" if rate else "red",
                             **common)
         elif ev == "approval":
             asked = _needs(p.get("approval"))
             self._audit(e, "approve", f"{label} {'approved' if e.allowed else 'declined'} {tool} {target}"
                         + (f" {asked}" if asked else ""),
                         outcome="approved" if e.allowed else "declined",
-                        colour="green" if e.allowed else "red", **common)
+                        colour="magenta", **common)
         elif ev == "injection_flag":
-            self._audit(e, "flag", f"{label} {tool} {target}: {reason}", outcome="flagged", colour="yellow",
+            self._audit(e, "flag", f"{label} {tool} {target}: {reason}", outcome="flagged", colour="magenta",
                         **common)
         elif ev == "action_executed":
             self._stop_heartbeat()
@@ -428,7 +449,7 @@ class ActivityStream:
         elif ev == "loop_terminated":
             stats = " ".join(f"{k}={p[k]}" for k in ("actions", "input_tokens", "output_tokens") if k in p)
             self._audit(e, "end", f"planner stopped: {reason} (iterations={it}{' ' + stats if stats else ''})",
-                        outcome=reason, colour="red" if reason == "interrupted" else None)
+                        outcome=reason)
         elif ev == "run_interrupted":
             flight = p.get("in_flight")
             not_run = p.get("not_run") or []
