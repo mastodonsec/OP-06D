@@ -16,6 +16,8 @@ sanitization. The model proposes; the gate disposes.
 build context -> LLM proposes action -> GatedToolbox.execute -> append SANITIZED result -> repeat
                                            |
                                            |- validate (tool known, params allowed, target well-formed)
+                                           |- destructive check
+                                           |- tool refusal (refusal_for: e.g. nmap profile_too_slow)
                                            |- Gate.check   (window -> scope -> rate)      <- the only door
                                            |- approval     (if risk >= threshold, or the tool gives a reason)
                                            |- tool.run
@@ -64,6 +66,13 @@ Before the gate, `execute` also refuses (and audits):
 | Parameter not in the tool's `allowed_parameters` | the gate checks `target` only; a parameter like `extra_targets` would otherwise bypass scope |
 | Parameter values other than strings, numbers, booleans, lists of those; over 4000 chars | keep tool input simple and bounded |
 | Tool is `destructive` but the engagement has `destructive: false` | that engagement field is otherwise unenforced |
+| The tool's optional `refusal_for(parameters)` hook gives a reason (nmap: `profile_too_slow`, a scan that cannot finish at the engagement's `max_rps`) | the tool would refuse it anyway; refusing here uses no rate-limit slot and asks the operator nothing |
+
+These run in the order of the table. A refusal is a `gate_decision` entry with
+`allowed: false` and a reason starting `deny:` (for the tool hook,
+`deny: <the hook's reason>`), and the action never reaches the gate, the approval
+prompt or the tool. A `refusal_for` hook that raises or returns something that is
+not a printable string refuses the action (`deny: refusal check failed`).
 
 ### 2. Sanitize before planning
 
@@ -176,9 +185,10 @@ activity stream, and in the action's gate reason in the evidence store and the
 report.
 
 Rules, all tested:
-- Approval is asked **after** the gate allows the action, so the operator is
-  never asked about something the gate would refuse. Gate-denied actions never
-  reach the approver.
+- Approval is asked **after** the checks before the gate (including the tool's
+  `refusal_for` hook) and after the gate allows the action, so the operator is
+  never asked about something that would be refused anyway. Refused actions never
+  reach the approver and leave no `approval` entry.
 - Decline, timeout (the hook must return False on timeout), an exception, no
   approver configured (`DenyAllApprover` is the default), or an approval that
   cannot be recorded: the action does not run.
@@ -272,6 +282,9 @@ uv run --extra dev pytest tests/test_orchestrator.py
   between actions.
 - Register the right `Risk`; set `destructive=True` for anything that changes
   target state.
+- If the tool would refuse a call because of its own settings (such as the
+  rate), implement `refusal_for(parameters)` so the toolbox refuses it before the
+  gate and the approval prompt; keep the same check in `run`.
 
 ## Known limits
 

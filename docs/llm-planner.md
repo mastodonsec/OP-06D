@@ -12,8 +12,8 @@ Both store each action, with its findings and issues, in the evidence store as
 soon as it finishes, so a stopped run keeps every action that finished before
 the stop.
 The model proposes one action at a time, and every proposal goes through
-`GatedToolbox.execute()` (validate, `Gate.check`, operator approval, run,
-sanitize, record). The model has no other way to reach a tool. Nothing it emits
+`GatedToolbox.execute()` (validate, destructive check, the tool's own refusal,
+`Gate.check`, operator approval, run, sanitize, record). The model has no other way to reach a tool. Nothing it emits
 can widen scope, extend the window, raise the rate or skip approval.
 
 On the console, each step shows as it happens: a `propose` line with the action and
@@ -283,7 +283,11 @@ The model's actions need operator approval as any other action does: at or
 above the approval threshold (INTRUSIVE), or when a tool asks for it (an nmap
 call scanning more ports per host than `intensity.approve_ports_over`, see
 [nmap-tool.md](nmap-tool.md#approval-by-volume)). Without a terminal for the
-prompt, every such action is declined.
+prompt, every such action is declined. An action that would be refused anyway
+never reaches the prompt: for example an nmap scan too slow to finish at the
+engagement's `max_rps` (`full` with `scripts` at 50 rps) is refused as
+`profile_too_slow` first, and the model is told it was refused and why
+(`Step <n> was refused by the gate and was NOT run: deny: profile_too_slow: ...`).
 
 A declined action is not run, and the run goes on: the model is told, in place
 of a result,

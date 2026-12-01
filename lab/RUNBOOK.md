@@ -886,8 +886,11 @@ host. At 5 rps `service` gets `710s`.
 Two statuses come from this:
 
 - `profile_too_slow`: the estimate is over 3600 s (for example `full` below
-  49 rps). nmap is not started; the error names the profile, port count,
-  rate and estimate.
+  49 rps, or `full` with `scripts` at this step's 50 rps). nmap is not
+  started; the error names the profile, port count, rate and estimate. Through
+  the toolbox (`op06d run`) the action is refused before the gate and the
+  approval prompt: a `gate_decision` entry with `allowed: false`, no prompt
+  and no `approval` entry.
 - `host_timeout`: nmap skipped every host that responded at `--host-timeout`.
   The result is also `degraded` (`port_scan`, plus `service_detection` for
   `-sV`/`-A`) and the report lists it under Limitations. If only some hosts
