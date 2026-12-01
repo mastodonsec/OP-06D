@@ -335,6 +335,7 @@ class Orchestrator:
         context_budget_chars: int | None = None,
         max_observation_chars: int | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        on_step: Callable[[Step], None] | None = None,
     ) -> None:
         if (isinstance(max_iterations, bool) or not isinstance(max_iterations, int)
                 or not 1 <= max_iterations <= MAX_ITERATIONS_HARD_LIMIT):
@@ -355,6 +356,7 @@ class Orchestrator:
         )
         self._limits = limits or RunLimits()
         self._monotonic = monotonic
+        self._on_step = on_step
         self._max_observation = max_observation_chars
         if context_budget_chars is not None:
             budget = (context_budget_chars - len(self.system_prompt)
@@ -591,8 +593,10 @@ class Orchestrator:
             if isinstance(result, Termination):
                 return self._end(result, steps, n)
 
-            step_kind = result.outcome.value
-            steps.append(Step(n, step_kind, reply_text, result))
+            step = Step(n, result.outcome.value, reply_text, result)
+            steps.append(step)
+            if self._on_step is not None:
+                self._on_step(step)
 
             if result.outcome in (Outcome.EXECUTED, Outcome.TOOL_ERROR):
                 assert result.sanitized is not None

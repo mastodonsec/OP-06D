@@ -348,15 +348,13 @@ def run_engagement(
             orch = Orchestrator(
                 eng, llm, box, log, max_iterations=max_iterations, limits=run_limits,
                 context_budget_chars=settings.context_tokens * CHARS_PER_TOKEN,
+                on_step=lambda step: record(step.result, step.iteration),
                 **(orchestrator_options or {}),
             )
         except ValueError as exc:
             store.finish_run(run_id, status="refused")
             raise PlannerPolicyError(str(exc)) from None
         outcome = orch.run()
-        for step in outcome.steps:
-            if step.result is not None:
-                record(step.result, step.iteration)
         termination = outcome.termination.value
         store.record_planner(run_id, {
             **planner_info, "iterations": outcome.iterations, "actions": outcome.actions,

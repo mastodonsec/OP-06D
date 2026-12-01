@@ -69,7 +69,11 @@ Before the gate, `execute` also refuses (and audits):
 
 `execute` returns both `raw_output` (evidence only) and `sanitized`. The loop
 appends only `sanitized.text` to the context. Raw output stays on the `Step`
-records (`RunResult.evidence`) for normalization and the evidence store. Tool errors are sanitized too.
+records for normalization and the evidence store. Each step that went to the
+toolbox (executed, tool error, denied, rate limited or declined) is passed to the
+`on_step` callback as soon as the toolbox returns, before the next model call;
+`op06d run` stores the action, its findings and its issues there, through the
+same code as the fixed planner. Tool errors are sanitized too.
 Injection flags are written to the audit log by the sanitizer.
 
 ### 3. System-prompt data contract
@@ -193,10 +197,11 @@ toolbox = GatedToolbox(eng, gate, log, default_tools(eng),   # the only place to
                        approval_threshold=Risk.INTRUSIVE)
 
 orch = Orchestrator(eng, my_llm, toolbox, log, max_iterations=25,
-                    stop=operator_stop_event.is_set)
+                    stop=operator_stop_event.is_set,
+                    on_step=store_step)              # called as each toolbox step finishes
 result = orch.run()
 result.termination   # Termination.OBJECTIVE_MET, ...
-result.evidence      # executed actions with RAW output, for the evidence store
+result.evidence      # executed actions with RAW output
 ```
 
 An LLM is anything with `complete(system: str, messages: list[dict]) -> str`

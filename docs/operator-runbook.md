@@ -587,11 +587,12 @@ check that `docker ps` does not list it. What is left in `out`:
 - **The audit log**, intact up to the stop: each entry was synced as it was written.
   The action that was running has its `gate_decision` entry and no `action_executed`
   entry.
-- **The evidence store** holds the run with status `running` and no audit log hash.
-  With the fixed planner it holds every action that finished before the stop; with
-  the LLM planner it holds no actions, because those are stored when the loop ends.
+- **The evidence store** holds the run with status `running` and no audit log hash,
+  and every action that finished before the stop, with its findings. Both planners
+  store each action as it finishes, including actions the gate denied, approvals
+  that were declined and tool errors.
 
-To render a report of a stopped fixed-planner run, take its `run_id` from the
+To render a report of a stopped run, take its `run_id` from the
 evidence store (the image's Python reads it). With one `out` directory per run, the
 store holds that run alone; this sets `RUN` to the most recently started run:
 
@@ -685,8 +686,9 @@ docker run --rm \
 
 It prints `wrote /out/<engagement>-<run_id>.html`. That report covers the actions that
 finished, carries no audit log hash, and does not say the run was stopped: say so
-yourself when you review it. For a stopped LLM-planner run the report has no actions;
-the audit log is the record of what was proposed and done.
+yourself when you review it. It is the same for both planners. The action that was
+running at the stop is not in it; the audit log has its `gate_decision` entry, and,
+for the LLM planner, what the model proposed at each step.
 
 Tell the client's stop contact, as your stop procedure says: the time the run stopped
 (UTC, the `ts` of the last audit entry), what was running then (the tool and target of

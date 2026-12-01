@@ -9,7 +9,9 @@ key reaches none of the audit log, evidence store or report.
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +27,7 @@ from op06d.orchestrator import RunLimits
 from op06d.redaction import clear_registered_secrets
 from op06d.sanitize import BLOCK_NAME
 from op06d.toolchain import TOOLCHAIN_ENV
-from op06d.tools import Outcome, Risk, ToolOutput
+from op06d.tools import Outcome, Risk, ToolAction, ToolOutput
 
 ROOT = Path(__file__).resolve().parent.parent
 IN_SCOPE = "203.0.113.5"
@@ -119,7 +121,7 @@ class ScriptLLM:
         if not self.replies:
             raise AssertionError("model called more often than scripted")
         r = self.replies.pop(0)
-        if isinstance(r, Exception):
+        if isinstance(r, BaseException):
             raise r
         return r
 
@@ -534,6 +536,114 @@ def test_api_key_never_reaches_audit_log_evidence_or_report(tmp_path):
     for p in files:
         assert FAKE_KEY.encode() not in p.read_bytes(), p
         assert b"sk-ant-" not in p.read_bytes(), p
+
+
+# --- evidence store: actions are stored as they finish ----------------------------------
+
+class StoppingNmap(FakeNmap):
+    """Fails on ``ports="fail"``; raises KeyboardInterrupt on call ``stop_on`` (1-based)."""
+
+    def __init__(self, stop_on: int | None = None):
+        super().__init__()
+        self.stop_on = stop_on
+
+    def run(self, target, parameters, *, hostname=None):
+        if self.stop_on is not None and len(self.calls) + 1 == self.stop_on:
+            raise KeyboardInterrupt
+        if parameters.get("ports") == "fail":
+            self.calls.append((target, dict(parameters)))
+            return ToolOutput({"status": "error", "error": {"code": "boom", "message": "boom"}},
+                              raw="tool error: boom", status="error")
+        return super().run(target, parameters, hostname=hostname)
+
+
+def _rows(out: Path) -> dict:
+    with closing(sqlite3.connect(out / "evidence.db")) as conn:
+        runs = conn.execute("SELECT run_id, status FROM runs").fetchall()
+        actions = conn.execute(
+            "SELECT action_id, iteration, target, outcome FROM actions ORDER BY iteration").fetchall()
+        findings = conn.execute("SELECT action_id, finding_id FROM findings").fetchall()
+        issues = conn.execute("SELECT action_id, kind FROM issues").fetchall()
+    return {"runs": runs, "actions": actions, "findings": findings, "issues": issues}
+
+
+def _interrupted(tmp_path, replies, tool):
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, replies, tool=tool)
+    return _rows(tmp_path / "out")
+
+
+def _render_stored(tmp_path, rows) -> str:
+    [(run_id, _)] = rows["runs"]
+    report_dir = tmp_path / "rendered"
+    assert main(["report", "--db", str(tmp_path / "out" / "evidence.db"), "--run", run_id,
+                 "--out", str(report_dir)]) == 0
+    [html] = list(report_dir.glob("*.html"))
+    return html.read_text(encoding="utf-8")
+
+
+def test_interrupt_in_a_tool_keeps_the_finished_actions_and_findings(tmp_path):
+    tool = StoppingNmap(stop_on=3)
+    rows = _interrupted(tmp_path, [act(ports="80"), act(ports="443"), act(ports="22")], tool)
+    assert len(tool.calls) == 2
+    assert rows["runs"][0][1] == "running"
+    assert [(i, o) for _, i, _, o in rows["actions"]] == [(1, "executed"), (2, "executed")]
+    stored_actions = {a for a, *_ in rows["actions"]}
+    assert rows["findings"] and {a for a, _ in rows["findings"]} <= stored_actions
+    html = _render_stored(tmp_path, rows)
+    assert "FakeHTTP" in html and IN_SCOPE in html
+
+
+def test_interrupt_in_the_model_call_keeps_the_finished_actions(tmp_path):
+    rows = _interrupted(tmp_path, [act(), KeyboardInterrupt()], StoppingNmap())
+    assert rows["runs"][0][1] == "running"
+    assert [(i, o) for _, i, _, o in rows["actions"]] == [(1, "executed")]
+    assert rows["findings"]
+    assert "FakeHTTP" in _render_stored(tmp_path, rows)
+
+
+def test_denied_declined_and_tool_error_actions_are_stored_before_an_interrupt(tmp_path):
+    replies = [act(OUT_OF_SCOPE), act(profile="aggressive"), act(ports="fail"), KeyboardInterrupt()]
+    rows = _interrupted(tmp_path, replies, StoppingNmap())
+    assert [(i, t, o) for _, i, t, o in rows["actions"]] == [
+        (1, OUT_OF_SCOPE, Outcome.DENIED.value),
+        (2, IN_SCOPE, Outcome.DECLINED.value),
+        (3, IN_SCOPE, Outcome.TOOL_ERROR.value),
+    ]
+    html = _render_stored(tmp_path, rows)
+    assert OUT_OF_SCOPE in html
+
+
+def test_completed_run_stores_each_action_once(tmp_path):
+    replies = [act(ports="80"), act(OUT_OF_SCOPE), act(profile="aggressive"), act(ports="fail"),
+               act(ports="443"), DONE]
+    summary, tool, _ = _run(tmp_path, replies, tool=StoppingNmap())
+    assert summary.termination == "objective_met"
+    assert (summary.executed, summary.denied, summary.declined, summary.tool_errors) == (2, 1, 1, 1)
+    rows = _rows(tmp_path / "out")
+    assert rows["runs"] == [(summary.run_id, "completed")]
+    assert [(i, o) for _, i, _, o in rows["actions"]] == [
+        (1, "executed"), (2, "denied"), (3, "declined"), (4, "tool_error"), (5, "executed")]
+    assert len({a for a, *_ in rows["actions"]}) == 5
+    finding_ids = [f for _, f in rows["findings"]]
+    assert finding_ids and len(finding_ids) == len(set(finding_ids))
+    run = EvidenceStore(summary.evidence_db_path).reconstruct_run(summary.run_id)
+    assert len(run.actions) == 5
+
+
+def test_fixed_planner_interrupt_keeps_the_finished_actions(tmp_path):
+    tool = StoppingNmap(stop_on=2)
+    with pytest.raises(KeyboardInterrupt):
+        run_engagement(
+            _engagement(tmp_path), tmp_path / "out", tools=[tool], non_interactive=True,
+            resolver=lambda h: [IN_SCOPE],
+            planner=lambda eng: [ToolAction("nmap", IN_SCOPE, {"ports": "80"}),
+                                 ToolAction("nmap", IN_SCOPE, {"ports": "443"})],
+        )
+    rows = _rows(tmp_path / "out")
+    assert rows["runs"][0][1] == "running"
+    assert [(i, o) for _, i, _, o in rows["actions"]] == [(1, "executed")]
+    assert rows["findings"]
 
 
 def test_no_api_key_is_committed_to_the_repository():
