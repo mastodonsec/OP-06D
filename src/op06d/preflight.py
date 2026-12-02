@@ -5,11 +5,13 @@
 asks, for each planned action, what the run would decide before the tool runs
 (``GatedToolbox.preview``): refused before the gate, denied at the gate, needs
 approval, or allowed. ``render_preflight`` turns that into console lines.
-``op06d plan`` prints them; the two are separate so another command can show
-the same preview.
+``op06d plan`` prints them. ``preflight_for`` builds the same preview from a
+gate and toolbox the caller already has: ``op06d run`` uses it for its run
+brief, on the run's own gate (so the preview uses the run's resolve-once pins)
+and its own plan, before the first action.
 
-What it never does: run a tool, call a model, take a rate slot, ask the
-operator, or write a file. The caller builds the toolbox from the gate and the
+What a preview never does: run a tool, call a model, take a rate slot, or
+ask the operator; ``compute_preflight`` also writes nothing. The caller builds the toolbox from the gate and the
 audit log this module hands it: a log that refuses every write. Only
 ``preview`` and ``describe`` are called on that toolbox.
 
@@ -45,7 +47,8 @@ from op06d.tools import (
 
 __all__ = [
     "WINDOW_OPEN", "WINDOW_NOT_OPEN", "WINDOW_CLOSED", "WINDOW_UNUSABLE",
-    "Preflight", "compute_preflight", "render_preflight", "window_state",
+    "Preflight", "compute_preflight", "preflight_for", "llm_summary", "render_preflight",
+    "window_state",
 ]
 
 WINDOW_OPEN = "open"
@@ -125,6 +128,51 @@ class Preflight:
         return out
 
 
+def _intensity(engagement: Engagement) -> dict[str, Any]:
+    return {
+        "max_rps": engagement.intensity.max_rps,
+        "approve_ports_over": engagement.intensity.approve_ports_over,
+        "name_and_ip": engagement.intensity.name_and_ip,
+        "destructive": bool(engagement.intensity.destructive),
+    }
+
+
+def llm_summary(llm_settings: Any, limits: RunLimits, max_iterations: int) -> dict[str, Any]:
+    """What the preview shows of the LLM planner's resolved settings."""
+    return {
+        "provider": llm_settings.provider, "model": llm_settings.model,
+        "endpoint_class": llm_settings.endpoint_class,
+        "endpoint": llm_settings.endpoint if llm_settings.provider == "local" else None,
+        "context_tokens": llm_settings.context_tokens,
+        "limits": {"max_iterations": max_iterations, **limits.as_dict()},
+    }
+
+
+def preflight_for(
+    engagement: Engagement,
+    box: GatedToolbox,
+    *,
+    at: datetime,
+    pins: Sequence[tuple[str, Sequence[str]]] = (),
+    plan: TargetPlan | None = None,
+    llm: dict[str, Any] | None = None,
+) -> Preflight:
+    """The preview from a toolbox the caller built: the fixed planner's
+    ``plan`` (each action through ``box.preview``), or the LLM planner's
+    ``llm`` summary (``llm_summary``). ``pins`` are the gate's resolve-once
+    pins so far, in order; ``at`` the time the window is judged at."""
+    if (plan is None) == (llm is None):
+        raise ValueError("pass the fixed planner's plan or the LLM planner's summary")
+    state, text = window_state(engagement, at)
+    described = tuple(box.describe())
+    if plan is not None:
+        actions = tuple(box.preview(a) for a in plan.actions)
+        return Preflight(engagement, at, "fixed", state, text, _intensity(engagement), state == WINDOW_OPEN,
+                         tuple((h, tuple(ips)) for h, ips in pins), plan, actions, described)
+    return Preflight(engagement, at, "llm", state, text, _intensity(engagement), False, (), None, (),
+                     described, llm)
+
+
 def compute_preflight(
     engagement: Engagement,
     make_toolbox: Callable[[Gate, Any], GatedToolbox],
@@ -146,24 +194,13 @@ def compute_preflight(
     if planner not in ("fixed", "llm"):
         raise ValueError("planner must be 'fixed' or 'llm'")
     at = now()
-    state, text = window_state(engagement, at)
     pins: list[tuple[str, tuple[str, ...]]] = []
     gate = Gate(engagement, resolver=resolver, now=lambda: at,
                 audit_pin=lambda host, ips: pins.append((host, tuple(ips))))
     box = make_toolbox(gate, _NoAuditLog())
-    intensity = {
-        "max_rps": engagement.intensity.max_rps,
-        "approve_ports_over": engagement.intensity.approve_ports_over,
-        "name_and_ip": engagement.intensity.name_and_ip,
-        "destructive": bool(engagement.intensity.destructive),
-    }
-    described = tuple(box.describe())
 
     if planner == "fixed":
-        plan = plan_targets(engagement, gate.preview)
-        actions = tuple(box.preview(a) for a in plan.actions)
-        return Preflight(engagement, at, planner, state, text, intensity, state == WINDOW_OPEN,
-                         tuple(pins), plan, actions, described)
+        return preflight_for(engagement, box, at=at, pins=pins, plan=plan_targets(engagement, gate.preview))
 
     if llm_settings is None:
         raise ValueError("the LLM planner needs its settings")
@@ -173,14 +210,7 @@ def compute_preflight(
     Orchestrator(engagement, _NoModel(), box, _NoAuditLog(),  # type: ignore[arg-type]
                  max_iterations=max_iterations, limits=run_limits,
                  context_budget_chars=llm_settings.context_tokens * CHARS_PER_TOKEN)
-    llm = {
-        "provider": llm_settings.provider, "model": llm_settings.model,
-        "endpoint_class": llm_settings.endpoint_class,
-        "endpoint": llm_settings.endpoint if llm_settings.provider == "local" else None,
-        "context_tokens": llm_settings.context_tokens,
-        "limits": {"max_iterations": max_iterations, **run_limits.as_dict()},
-    }
-    return Preflight(engagement, at, planner, state, text, intensity, False, (), None, (), described, llm)
+    return preflight_for(engagement, box, at=at, llm=llm_summary(llm_settings, run_limits, max_iterations))
 
 
 # --- rendering -----------------------------------------------------------------------
@@ -238,16 +268,21 @@ def _summary(p: Preflight) -> str:
             f"{c[PREVIEW_DENIED]} denied at the gate")
 
 
-def render_preflight(p: Preflight) -> list[str]:
-    """The preview as console lines."""
+def render_preflight(p: Preflight, *, run: bool = False) -> list[str]:
+    """The preview as console lines: ``op06d plan``'s, or with ``run`` the run
+    brief's (the same lines; only the first and the closing ones differ)."""
     eng = p.engagement
     i = p.intensity
     lines = []
-    if p.planner == "fixed":
-        lines.append(f"preflight: {clean(eng.engagement, 64)}, fixed planner; nothing is sent to the "
+    name = clean(eng.engagement, 64)
+    if run:
+        lines.append(f"brief: {name}, {p.planner} planner; nothing has been sent to the targets yet"
+                     + ("" if p.planner == "fixed" else " and the model has not been called"))
+    elif p.planner == "fixed":
+        lines.append(f"preflight: {name}, fixed planner; nothing is sent to the "
                      "targets and nothing is written")
     else:
-        lines.append(f"preflight: {clean(eng.engagement, 64)}, llm planner; the model is not called, "
+        lines.append(f"preflight: {name}, llm planner; the model is not called, "
                      "nothing is sent to the targets and nothing is written")
     lines.append(f"window: {p.window_text}")
     lines.append(f"intensity: max_rps={i['max_rps']} approve_ports_over={i['approve_ports_over']} "
@@ -288,6 +323,10 @@ def render_preflight(p: Preflight) -> list[str]:
     total = len(p.actions)
     lines.extend(_action_line(n, total, a, p.resolved) for n, a in enumerate(p.actions, start=1))
     lines.append(_summary(p))
+    if run:
+        lines.append("RUN NOW runs these actions in this order; each is decided again when it runs, "
+                     "with the rate cap, and the approvals listed are asked for.")
+        return lines
     if p.window == WINDOW_NOT_OPEN:
         lines.append("Run op06d plan again inside the window to see the addresses and how entries "
                      "are grouped.")

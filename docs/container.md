@@ -24,7 +24,8 @@ Tags: `<version>` and `<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`. Pin by digest
 
 - **Entrypoint `op06d`, under tini.** `docker run IMAGE version` prints OP-06D's
   version and the tool pins; `docker run IMAGE plan ...` previews an engagement
-  without sending traffic or writing anything; `docker run IMAGE run ...` runs it. The
+  without sending traffic or writing anything; `docker run -it IMAGE run ...` shows the
+  same preview, asks EXIT / RUN NOW and, on RUN NOW, runs it. The
   entrypoint is `/usr/bin/tini -- op06d`: tini is PID 1, passes SIGINT (Ctrl+C on an
   attached `docker run`) and SIGTERM (`docker stop`) on to op06d, and reaps the tool
   processes. op06d handles both signals the same way: it stops the running nmap or
@@ -58,10 +59,13 @@ Secrets are passed only at run time, never baked into the image: put
 `ANTHROPIC_API_KEY=...` in a file readable only by you and add
 `--env-file <that file>` for `--planner llm --llm-provider anthropic`.
 
-A `--planner llm` run can stop for operator approval, and the prompt needs a
-terminal on both stdin and stdout: add `-it` to `docker run`. Without it, every
-action that needs approval is declined without a prompt. The full commands are in
-the [operator runbook](operator-runbook.md#5-run-and-monitor).
+`op06d run` prints the run brief (the same preview as `op06d plan`) and asks EXIT /
+RUN NOW before its first action, and a `--planner llm` run can also stop for operator
+approval. Both prompts need a terminal on both stdin and stdout: add `-it` to
+`docker run`. Without it, the run prints the brief and ends with EXIT (status
+`exited`, exit status 3), and every action that needs approval is declined without a
+prompt. For an unattended run, add `--run-now` to answer RUN NOW in advance. The full
+commands are in the [operator runbook](operator-runbook.md#5-run-and-monitor).
 
 ## Linux (engagements)
 
@@ -76,12 +80,12 @@ bash (Linux):
 mkdir -p out
 ```
 
-Run the engagement:
+Run the engagement (`-it`, so you can answer EXIT / RUN NOW):
 
 bash (Linux):
 
 ```bash
-docker run --rm \
+docker run --rm -it \
   --network host \
   --cap-add NET_RAW --cap-add NET_ADMIN \
   --user "$(id -u):$(id -g)" \
@@ -128,12 +132,12 @@ PowerShell 7:
 New-Item -ItemType Directory -Force out | Out-Null
 ```
 
-Run the engagement:
+Run the engagement (`-it`, so you can answer EXIT / RUN NOW):
 
 PowerShell 7:
 
 ```powershell
-docker run --rm `
+docker run --rm -it `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
   ghcr.io/mastodonsec/op06d@sha256:<digest> `
@@ -148,12 +152,12 @@ bash / zsh (macOS):
 mkdir -p out
 ```
 
-Run the engagement:
+Run the engagement (`-it`, so you can answer EXIT / RUN NOW):
 
 bash / zsh (macOS):
 
 ```bash
-docker run --rm \
+docker run --rm -it \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
   ghcr.io/mastodonsec/op06d@sha256:<digest> \

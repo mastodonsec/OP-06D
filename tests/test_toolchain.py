@@ -117,7 +117,7 @@ class _nothing:
 
 def test_run_refuses_a_contradicting_flag_before_anything_is_written(baked, tmp_path, capsys):
     out = tmp_path / "out"
-    code = cli.main(["run", "--engagement", str(EXAMPLE), "--out", str(out), "--nmap-version", "7.94"])
+    code = cli.main(["run", "--run-now", "--engagement", str(EXAMPLE), "--out", str(out), "--nmap-version", "7.94"])
     assert code == 2
     assert "--nmap-version '7.94'" in capsys.readouterr().err
     assert not out.exists()
@@ -131,7 +131,7 @@ def test_run_in_the_image_records_the_baked_versions(baked, tmp_path, monkeypatc
         raise cli.PlannerPolicyError("stop here")
 
     monkeypatch.setattr(cli, "run_engagement", fake_run)
-    assert cli.main(["run", "--engagement", str(EXAMPLE), "--out", str(tmp_path)]) == 2
+    assert cli.main(["run", "--run-now", "--engagement", str(EXAMPLE), "--out", str(tmp_path)]) == 2
     assert seen["tool_versions"] == {"nmap": "7.93", "nuclei": "3.11.1"}
     assert seen["template_dir"] == "/opt/nuclei-templates" and seen["templates_pin"] == "v10.5.1"
     assert seen["require_output_volume"] is True

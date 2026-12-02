@@ -250,7 +250,8 @@ outbound scanning.
 
 OP-06D is driven by a single declarative **engagement file** and two commands:
 `op06d plan` shows what the engagement would do and sends nothing, and `op06d run`
-does it. The engagement file *is* the authorization boundary — it names the authorized
+does it. `op06d run` always shows the same preview first and sends nothing until you
+answer RUN NOW. The engagement file *is* the authorization boundary — it names the authorized
 targets, the rate cap, and the window, and the gate enforces exactly what it says. For a
 live engagement, follow the [operator runbook](docs/operator-runbook.md) from start to end.
 
@@ -285,12 +286,12 @@ docker run --rm \
   plan --engagement engagement.yaml
 ```
 
-Run the engagement:
+Run the engagement (`-it`, so you can answer EXIT / RUN NOW):
 
 bash (Linux):
 
 ```bash
-docker run --rm \
+docker run --rm -it \
   --network host \
   --cap-add NET_RAW --cap-add NET_ADMIN \
   --user "$(id -u):$(id -g)" \
@@ -338,12 +339,12 @@ docker run --rm \
   plan --engagement engagement.yaml
 ```
 
-Run the engagement.
+Run the engagement (`-it`, so you can answer EXIT / RUN NOW).
 
 PowerShell 7:
 
 ```powershell
-docker run --rm `
+docker run --rm -it `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
   ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
@@ -353,7 +354,7 @@ docker run --rm `
 bash / zsh (macOS):
 
 ```bash
-docker run --rm \
+docker run --rm -it \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
   ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
@@ -396,44 +397,74 @@ entries that resolve to the same address are scanned as one (see `name_and_ip` u
 While it runs, it prints a live activity stream: one time-stamped line per event, built
 from the audit log as each entry is written (gate decisions, approvals, each action's
 start and end with its duration and findings, a line every minute while a tool runs,
-stops), then a summary. The first line carries the `run_id`, before any action. The
-example's window (2026-11-10, 02:00 to 06:00 UTC) has passed, so this command scans
-nothing: every action is refused at the gate and the report records that. For a real
-engagement, write your own engagement file.
+stops), then a summary. The first line carries the `run_id`, before any action.
+
+Before the first action, `op06d run` always prints the **run brief**: the same preview
+as `op06d plan`, built from the run's own plan and the addresses the run pinned, so
+what you read is what runs. Then it asks **EXIT / RUN NOW**. Only typing `run` and
+pressing Enter starts the actions. Enter, any other answer, no answer within
+`--approval-timeout` seconds (default 120), or no terminal is EXIT: nothing is sent,
+the run is closed with status `exited` (shown by `op06d runs` and in the report), and
+op06d exits with status 3. Either answer is written to the audit log. The
+example's window (2026-11-10, 02:00 to 06:00 UTC) has passed, so even after RUN NOW
+this command scans nothing: every action is refused at the gate and the report records
+that. For a real engagement, write your own engagement file.
 
 ```
-04:07:26Z  run      44adaf1e-20a0-4b88-8522-117876cf6624 engagement=acme-saas-external-2026-11 planner=fixed window-end=2026-11-10T06:00:00+00:00 max_rps=20
-04:07:26Z  plan     2 nmap + 1 nuclei
-04:07:26Z  gate     [1/3] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-04:07:26Z  gate     [2/3] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-04:07:26Z  gate     [3/3] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-04:07:27Z  report   html /out/acme-saas-external-2026-11-44adaf1e-20a0-4b88-8522-117876cf6624.html
-run_id: 44adaf1e-20a0-4b88-8522-117876cf6624
+04:50:36Z  run      e8914a7f-dedc-4f45-b557-b019fee89f61 engagement=acme-saas-external-2026-11 planner=fixed window-end=2026-11-10T06:00:00+00:00 max_rps=20
+04:50:36Z  plan     2 nmap + 1 nuclei
+brief: acme-saas-external-2026-11, fixed planner; nothing has been sent to the targets yet
+window: closed, ended 21d22h ago (at 2026-11-10T06:00:00+00:00)
+intensity: max_rps=20 approve_ports_over=1000 name_and_ip=once destructive=false
+dns: not resolved: the window is not open, so no name was resolved and entries are not grouped by address
+plan: 2 nmap + 1 nuclei
+[1/3] nmap app.acme.com (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[2/3] nuclei app.acme.com (not resolved) defaults risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[3/3] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+3 actions: 0 allowed, 0 need approval, 0 refused, 3 denied at the gate
+RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
+EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
+04:50:38Z  brief    RUN NOW from prompt (answer: "run"): 3 action(s), plan sha256 f4945eec5d51
+04:50:38Z  gate     [1/3] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [2/3] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [3/3] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  report   html /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
+run_id: e8914a7f-dedc-4f45-b557-b019fee89f61
 status: completed
 actions: executed=0 denied=3 declined=0 tool_errors=0
 findings: none
-report (html): /out/acme-saas-external-2026-11-44adaf1e-20a0-4b88-8522-117876cf6624.html
+report (html): /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/acme-saas-external-2026-11.audit.jsonl
 ```
 
+For an unattended run (a script, CI, or `docker run` without `-it`), add `--run-now`:
+it answers RUN NOW in advance, and the brief is still printed. Without a terminal and
+without `--run-now`, the run prints the brief, says that nothing was run and that an
+unattended run needs `--run-now`, and exits with status 3. `--run-now` does not touch
+approvals: `--non-interactive` still declines every action that needs approval.
+
 `--quiet` turns the stream off (the run prints `run_id:`, the `scope:` and `plan:` lines,
-and the summary), and `--activity jsonl` prints the same events as JSON lines for a
-program to read. The line types are in the operator runbook's
+the brief and its answer, and the summary), and `--activity jsonl` prints the same
+events as JSON lines for a program to read, the brief included, one object per line;
+the EXIT / RUN NOW prompt then goes to stderr. The line types are in the operator runbook's
 [What the console shows](docs/operator-runbook.md#what-the-console-shows).
 
 To stop a run, press Ctrl+C or run `docker stop <container>`. op06d stops the running
 nmap or nuclei process, starts nothing more, closes the run as `interrupted` in the
 evidence store, writes a partial report that says the run was stopped, and exits with
-status 130 (Ctrl+C) or 143 (`docker stop`). The image runs op06d under tini, so both
+status 130 (Ctrl+C) or 143 (`docker stop`). Ctrl+C at the EXIT / RUN NOW prompt does
+the same before any action: nothing runs, and the run is closed as `interrupted` with
+every action of the plan listed as not run. The image runs op06d under tini, so both
 signals reach it. `op06d runs --db /out/evidence.db` lists the runs in an evidence store
 with their status and counts, and `op06d report` renders any of them again. See
 [Stopping a run](docs/operator-runbook.md#stopping-a-run) in the operator runbook.
 
 To let a model propose the actions instead (through the same gate), add
 `--planner llm --llm-provider local` (or `anthropic`); see
-[docs/llm-planner.md](docs/llm-planner.md). In the container, add `-it` to
-`docker run` so the run can prompt for approvals (without a terminal every action that
+[docs/llm-planner.md](docs/llm-planner.md). The brief then shows the window, scope,
+limits and the tools offered to the model, and RUN NOW starts the planner loop. Keep
+`-it` on `docker run` so the run can also prompt for approvals (without a terminal every action that
 needs approval is declined; intrusive actions and nmap scans of more than
 `intensity.approve_ports_over` ports per host need it), pass the Anthropic API key with `--env-file`, and reach a
 local model as described in [docs/container.md](docs/container.md). The operator

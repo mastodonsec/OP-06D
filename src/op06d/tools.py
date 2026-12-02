@@ -84,6 +84,7 @@ from enum import Enum, IntEnum
 from typing import Any, Iterable, Mapping, Protocol
 
 from op06d import interrupt
+from op06d.activity import clip_answer
 from op06d.audit import (
     EVENT_ACTION_INTERRUPTED,
     EVENT_APPROVAL,
@@ -172,6 +173,9 @@ class ApprovalHook(Protocol):
     must enforce its own timeout and return False on timeout; any exception is treated as a decline."""
 
     def approve(self, request: "ApprovalRequest") -> bool: ...
+
+
+_NOT_ASKED = object()  # an approver without a prompt keeps no answer
 
 
 class DenyAllApprover:
@@ -568,7 +572,7 @@ class GatedToolbox:
         if refusal:
             return self.__refuse(action, sink, refusal)
         assert tool is not None and risk is not None
-        gate_sink =self.__sink(action, iteration, approval=needs) if needs else sink
+        gate_sink = self.__sink(action, iteration, approval=needs) if needs else sink
         decision = self.__gate.check(action.target, audit=gate_sink)  # <- the gate
         if not decision.allowed:
             outcome = Outcome.RATE_LIMITED if decision.stage == DENIED_RATE else Outcome.DENIED
@@ -733,11 +737,16 @@ class GatedToolbox:
             granted = False
         reason = (f"operator {'approved' if granted else 'declined'} {Risk(risk).name} action "
                   f"({approval_text(needs)})")
+        parameters: dict[str, Any] = {"iteration": iteration, "params": safe, "approval": list(needs)}
+        # A prompting approver keeps the answer as read (after Backspace/Delete): it is said back
+        # on the console line and kept here, clipped; None when nothing was answered.
+        answer = getattr(self.__approver, "last_answer", _NOT_ASKED)
+        if answer is not _NOT_ASKED:
+            parameters["answer_read"] = clip_answer(answer) if isinstance(answer, str) else None
         try:  # an approval that cannot be recorded does not count
             self.__log.record(
                 EVENT_APPROVAL, target=action.target, tool=action.tool,
-                parameters={"iteration": iteration, "params": safe, "approval": list(needs)},
-                allowed=granted, reason=reason,
+                parameters=parameters, allowed=granted, reason=reason,
             )
         except AuditError:
             return False

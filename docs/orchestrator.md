@@ -59,7 +59,11 @@ refused, denied at the gate, needs approval, or allowed, with the reason. It
 writes no audit entry, takes no rate slot, never asks the operator and never runs
 a tool; it returns data only. `op06d plan`, the preflight, is built on it
 (`op06d.preflight`; see the
-[operator runbook's preflight](operator-runbook.md#4-preflight)).
+[operator runbook's preflight](operator-runbook.md#4-preflight)), and so is the run
+brief: `op06d run` builds the `Orchestrator` (so a refused setting still stops the run
+first), prints the same preview, and calls `run()` only after the operator answers
+RUN NOW. On EXIT the loop never starts and the model is never called
+([The run brief](operator-runbook.md#the-run-brief)).
 
 Python cannot make this absolute, so it is also asserted by tests: for ten kinds
 of denied action (out of scope, out of window, unknown tool, smuggled parameter,

@@ -117,7 +117,7 @@ def _fixed(tmp_path, actions, *, tool=None, stream=None, **kw):
     stream = stream or ActivityStream(io.StringIO())
     summary = run_engagement(_engagement(tmp_path), tmp_path / "out", tools=[tool or FakeTool()],
                              non_interactive=True, resolver=lambda h: [IP],
-                             planner=lambda eng: actions, activity=stream, **kw)
+                             planner=lambda eng: actions, activity=stream, **kw, run_now=True)
     stream.close()
     return summary, stream
 
@@ -126,7 +126,7 @@ def _llm(tmp_path, replies, *, tool=None, stream=None, **kw):
     stream = stream or ActivityStream(io.StringIO())
     summary = run_engagement(_engagement(tmp_path), tmp_path / "out", tools=[tool or FakeTool()],
                              non_interactive=True, resolver=lambda h: [IP], planner_mode="llm",
-                             llm_settings=LLMSettings("local"), llm=ScriptLLM(replies), activity=stream, **kw)
+                             llm_settings=LLMSettings("local"), llm=ScriptLLM(replies), activity=stream, **kw, run_now=True)
     stream.close()
     return summary, stream
 
@@ -155,6 +155,25 @@ def _text(stream):
     return stream.out.getvalue()
 
 
+def _brief(stream):
+    return [ev.text for ev in stream.events if ev.kind == "brief" and ev.source == "console"]
+
+
+def _kinds(stream):
+    """(kind, outcome) of every event but the run brief's own lines."""
+    return [(ev.kind, ev.outcome) for ev in stream.events
+            if not (ev.kind == "brief" and ev.source == "console")]
+
+
+def _lines(stream):
+    """The stream's text lines without the run brief, which is one plain block."""
+    brief = _brief(stream)
+    lines = _text(stream).splitlines()
+    i = lines.index(brief[0])
+    assert lines[i:i + len(brief)] == brief
+    return lines[:i] + lines[i + len(brief):]
+
+
 # --- both planners, in order, matching the audit log ------------------------------------------
 
 def test_fixed_planner_stream_has_every_event_in_order(tmp_path):
@@ -162,9 +181,9 @@ def test_fixed_planner_stream_has_every_event_in_order(tmp_path):
                ToolAction("nmap", IP, {"ports": "fail"})]
     summary, stream = _fixed(tmp_path, actions, tool=FakeTool(fail_ports="fail"))
     _check_against_audit(summary, stream)
-    kinds = [(ev.kind, ev.outcome) for ev in stream.events]
+    kinds = _kinds(stream)
     assert kinds == [
-        ("run", None), ("plan", None),
+        ("run", None), ("plan", None), ("brief", "run_now"),
         ("gate", "allowed"), ("start", "started"), ("done", "executed"),
         ("gate", "denied"),
         # the hostile error text trips the sanitizer: its injection_flag entry is a line too
@@ -172,25 +191,29 @@ def test_fixed_planner_stream_has_every_event_in_order(tmp_path):
         ("report", None),
     ]
     assert "\x1b" not in _text(stream)
-    lines = _text(stream).splitlines()
+    brief = _brief(stream)
+    assert brief[0] == "brief: stream-test, fixed planner; nothing has been sent to the targets yet"
+    assert brief[-2] == "3 actions: 2 allowed, 0 need approval, 0 refused, 1 denied at the gate"
+    lines = _lines(stream)
     assert all(LINE.match(ln) for ln in lines), lines
     assert f"run      {summary.run_id} engagement=stream-test planner=fixed" in lines[0]
     assert "max_rps=50" in lines[0] and "window-end=" in lines[0]
     assert lines[1].endswith("plan     3 nmap + 0 nuclei")
-    assert "[1/3] nmap 203.0.113.5 ports=22 risk=ACTIVE_RECON" in lines[3]
-    assert re.search(r"done     \[1/3\] nmap ok \d+s findings: info=1$", lines[4])
-    assert f"[2/3] DENIED nmap {OUT}:" in lines[5]
-    assert re.search(r"error    \[3/3\] nmap timeout \d+s$", lines[9])
-    assert lines[10].endswith(str(summary.report_html_path))
+    assert re.search(r"brief    RUN NOW from --run-now: 3 action\(s\), plan sha256 [0-9a-f]{12}$", lines[2])
+    assert "[1/3] nmap 203.0.113.5 ports=22 risk=ACTIVE_RECON" in lines[4]
+    assert re.search(r"done     \[1/3\] nmap ok \d+s findings: info=1$", lines[5])
+    assert f"[2/3] DENIED nmap {OUT}:" in lines[6]
+    assert re.search(r"error    \[3/3\] nmap timeout \d+s$", lines[10])
+    assert lines[11].endswith(str(summary.report_html_path))
 
 
 def test_llm_planner_stream_has_every_event_in_order(tmp_path):
     replies = ["not json", _act(ports="22", reason="map ssh"), _act(OUT), _act(OUT), DONE]
     summary, stream = _llm(tmp_path, replies)
     _check_against_audit(summary, stream)
-    kinds = [(ev.kind, ev.outcome) for ev in stream.events]
+    kinds = _kinds(stream)
     assert kinds == [
-        ("run", None), ("planner", None),
+        ("run", None), ("planner", None), ("brief", "run_now"),
         ("invalid", "invalid_reply"),
         ("propose", "proposed"), ("gate", "allowed"), ("start", "started"), ("done", "executed"),
         ("propose", "proposed"), ("gate", "denied"),
@@ -302,7 +325,7 @@ def test_colour_only_on_a_terminal_without_no_color():
 def test_colour_codes_only_wrap_the_kind(tmp_path):
     stream = ActivityStream(TTY(), environ={})
     _fixed(tmp_path, [ToolAction("nmap", IP, {})], stream=stream)
-    gate = next(ln for ln in _text(stream).splitlines() if "gate" in ln)
+    gate = next(ln for ln in _lines(stream) if "gate" in ln)
     assert "\x1b[1;94mgate    \x1b[0m" in gate and gate.count("\x1b[") == 2
     piped = ActivityStream(io.StringIO(), environ={})
     (tmp_path / "p").mkdir()
@@ -416,7 +439,7 @@ def test_stop_line_on_stderr_uses_the_stream_colour(monkeypatch, tty, environ, c
 def _cli(tmp_path, monkeypatch, capsys, *extra):
     tools = [FakeTool("nmap"), FakeTool("nuclei")]
     monkeypatch.setattr(cli, "default_tools", lambda eng, **kw: tools)
-    rc = main(["run", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
+    rc = main(["run", "--run-now", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
                "--non-interactive", *extra])
     return rc, capsys.readouterr().out.splitlines()
 
@@ -424,22 +447,39 @@ def _cli(tmp_path, monkeypatch, capsys, *extra):
 SUMMARY_START = re.compile(r"^run_id: [0-9a-f-]{36}$")
 
 
-def test_quiet_prints_only_the_startup_lines_and_the_summary(tmp_path, monkeypatch, capsys):
+BRIEF_FIRST = "brief: stream-test, fixed planner; nothing has been sent to the targets yet"
+BRIEF_LAST = ("RUN NOW runs these actions in this order; each is decided again when it runs, with the "
+              "rate cap, and the approvals listed are asked for.")
+
+
+def _without_brief(lines):
+    """The lines without the run brief, asserted to be one plain block."""
+    start, end = lines.index(BRIEF_FIRST), lines.index(BRIEF_LAST)
+    assert start < end and "2 actions: 2 allowed, 0 need approval, 0 refused, 0 denied at the gate"         in lines[start:end]
+    return lines[:start] + lines[end + 1:]
+
+
+def test_quiet_prints_only_the_startup_lines_the_brief_and_the_summary(tmp_path, monkeypatch, capsys):
     rc, lines = _cli(tmp_path, monkeypatch, capsys, "--quiet")
     assert rc == 0
+    assert lines[2] == BRIEF_FIRST
+    lines = _without_brief(lines)
     assert SUMMARY_START.match(lines[0]) and lines[1] == "plan: 1 nmap + 1 nuclei"
-    assert lines[2] == lines[0] and lines[3] == "status: completed"
-    assert lines[4] == "actions: executed=2 denied=0 declined=0 tool_errors=0"
+    assert lines[2] == "brief: RUN NOW from --run-now"
+    assert lines[3] == lines[0] and lines[4] == "status: completed"
+    assert lines[5] == "actions: executed=2 denied=0 declined=0 tool_errors=0"
     assert lines[-1].startswith("audit log:") and not any(LINE.match(ln) for ln in lines)
 
 
 def test_default_run_streams_then_prints_the_same_summary(tmp_path, monkeypatch, capsys):
     rc, lines = _cli(tmp_path, monkeypatch, capsys)
     assert rc == 0
+    lines = _without_brief(lines)
     first_summary = next(i for i, ln in enumerate(lines) if SUMMARY_START.match(ln))
     stream, summary = lines[:first_summary], lines[first_summary:]
     assert stream and all(LINE.match(ln) for ln in stream)
     assert stream[0].split()[1] == "run" and stream[-1].split()[1] == "report"
+    assert [ln.split()[1] for ln in stream[:3]] == ["run", "plan", "brief"]
     assert summary[1] == "status: completed" and summary[-1].startswith("audit log:")
 
 
@@ -447,15 +487,20 @@ def test_jsonl_prints_one_json_object_per_event(tmp_path, monkeypatch, capsys):
     rc, lines = _cli(tmp_path, monkeypatch, capsys, "--activity", "jsonl")
     assert rc == 0
     first_summary = next(i for i, ln in enumerate(lines) if SUMMARY_START.match(ln))
-    events = [json.loads(ln) for ln in lines[:first_summary]]
-    assert [e["kind"] for e in events] == ["run", "plan", "gate", "start", "done", "gate", "start",
+    every = [json.loads(ln) for ln in lines[:first_summary]]
+    brief = [e for e in every if e["kind"] == "brief" and e["source"] == "console"]
+    assert brief[0]["text"] == BRIEF_FIRST and brief[-1]["text"] == BRIEF_LAST
+    assert [e["line_no"] for e in brief] == list(range(1, len(brief) + 1))
+    events = [e for e in every if e not in brief]
+    assert [e["kind"] for e in events] == ["run", "plan", "brief", "gate", "start", "done", "gate", "start",
                                            "done", "report"]
+    assert events[2]["outcome"] == "run_now" and events[2]["answered_by"] == "--run-now"
     for e in events:
         assert {"ts", "kind", "source", "audit_seq", "audit_event", "outcome", "text"} <= set(e)
         assert (e["source"] == "audit") == (e["audit_seq"] is not None)
     seqs = [e["audit_seq"] for e in events if e["audit_seq"] is not None]
     assert seqs == sorted(seqs)
-    assert events[4]["severity_counts"] == {"info": 1}
+    assert events[5]["severity_counts"] == {"info": 1}
 
 
 # --- an interrupted run ------------------------------------------------------------------------

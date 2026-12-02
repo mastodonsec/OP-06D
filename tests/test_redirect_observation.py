@@ -245,7 +245,7 @@ def _run(tmp_path, **kw):
     nmap = NmapTool(50, runner=runner, which=lambda n: NMAP_PATH)
     summary = run_engagement(
         _engagement(tmp_path), tmp_path / "out", tools=[nmap], non_interactive=True,
-        resolver=lambda host: resolved.append(host) or [IP], **kw,
+        resolver=lambda host: resolved.append(host) or [IP], **kw, run_now=True,
     )
     return summary, runner, resolved
 

@@ -417,7 +417,7 @@ def test_acceptance_command_points_local_at_the_relay_and_never_carries_the_key(
     assert local[local.index("--llm-allow-private") + 1] == relay.RELAY_IP
     hosted = relay.op06d_run_argv("anthropic", "/x/e.yaml", "/x/run", model="m", limits=relay.ACCEPTANCE_LIMITS)
     assert "--llm-endpoint" not in hosted and "--llm-allow-private" not in hosted
-    assert "--non-interactive" in hosted and hosted[hosted.index("--planner") + 1] == "llm"
+    assert "--non-interactive" in hosted and "--run-now" in hosted and hosted[hosted.index("--planner") + 1] == "llm"
 
 
 def test_anthropic_acceptance_without_key_is_refused_before_docker():

@@ -351,6 +351,20 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
                 issues.append(IssueView(kind="planned_action_not_run", detail=(
                     f"{planned.get('tool')} on {planned.get('target')} was planned and did not run.")))
         return lead, issues
+    if status == "exited":
+        brief = run.interruption or {}
+        at = str(brief.get("at") or run.run.ended_at or "an unrecorded time")
+        why = str(brief.get("why") or "the operator chose EXIT")
+        lead = (f"This run was not started: at the run brief, before any action, {why} ({at}). "
+                "Nothing was sent to the targets, so this report has no results.")
+        issues = [IssueView(kind="run_exited", detail=(
+            f"The operator was shown the plan and the run ended with EXIT at {at}: {why}. "
+            "No action ran."))]
+        for planned in brief.get("not_run") or []:
+            if isinstance(planned, dict):
+                issues.append(IssueView(kind="planned_action_not_run", detail=(
+                    f"{planned.get('tool')} on {planned.get('target')} was planned and did not run.")))
+        return lead, issues
     if status == "running":
         detail = ("The evidence store records this run as running, with no end time: it did not "
                   "finish. It was stopped before it could close the run (or was still running when "

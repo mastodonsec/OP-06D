@@ -224,45 +224,76 @@ plan: 2 nmap + 2 nuclei
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
 
-Then run it. Before any action it prints which entries share an address and what it
-plans; the four actions are the four the preview listed, in the same order.
+Then run it, attached to your terminal (no `-T`), so it can ask you. Before any action
+it prints which entries share an address, then the run brief: the same preview, built
+from the addresses the run pinned, so its four actions are the ones the run takes, in
+that order. It then asks EXIT / RUN NOW: type `run` and press Enter. Enter, anything
+else, or no answer within 120 seconds is EXIT: nothing is scanned, the run is closed as
+`exited`, and the command exits with status 3.
 
 PowerShell 7 or bash / zsh:
 
 ```bash
-docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/quickstart
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/quickstart
 ```
 
-**Expected output** (it takes a minute or two; your run id, times and durations
-differ). The run prints its activity stream, one line per event, then a summary:
+**Expected output** (it takes a minute or two after `run`; your run id, times and
+durations differ). The run prints its activity stream, one line per event, with the
+brief and the prompt before the first action, then a summary:
 
 ```
-00:32:13Z  run      d89cbded-b767-4b10-afe2-b90771d193d5 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-02T04:32:12+00:00 max_rps=50
-00:32:13Z  dns      juice-shop.lab pinned to 172.31.77.10
-00:32:13Z  dns      dvwa.lab pinned to 172.31.77.11
-00:32:13Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-00:32:13Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-00:32:13Z  plan     2 nmap + 2 nuclei
-00:32:13Z  gate     [1/4] allowed nmap juice-shop.lab
-00:32:13Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-00:32:44Z  done     [1/4] nmap ok 32s findings: info=2
-00:32:44Z  gate     [2/4] allowed nuclei juice-shop.lab
-00:32:44Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
-00:32:48Z  done     [2/4] nuclei ok 3s findings: none
-00:32:48Z  gate     [3/4] allowed nmap dvwa.lab
-00:32:48Z  start    [3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
-00:33:14Z  done     [3/4] nmap ok 26s findings: info=3
-00:33:14Z  gate     [4/4] allowed nuclei dvwa.lab
-00:33:14Z  start    [4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
-00:34:04Z  done     [4/4] nuclei ok 49s findings: info=3
-00:34:04Z  report   html /captures/quickstart/rc-lab-2026-11-d89cbded-b767-4b10-afe2-b90771d193d5.html
-run_id: d89cbded-b767-4b10-afe2-b90771d193d5
+05:02:07Z  run      21688add-9f8a-4e0f-a071-0826b048dcad engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-02T09:02:06+00:00 max_rps=50
+05:02:07Z  dns      juice-shop.lab pinned to 172.31.77.10
+05:02:07Z  dns      dvwa.lab pinned to 172.31.77.11
+05:02:07Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+05:02:07Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+05:02:07Z  plan     2 nmap + 2 nuclei
+brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
+window: open, closes in 3h59m (at 2026-12-02T09:02:06+00:00)
+intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
+dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 nuclei
+[1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
+RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
+EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
+05:02:10Z  brief    RUN NOW from prompt (answer: "run"): 4 action(s), plan sha256 d115ed4bfb9d
+05:02:10Z  gate     [1/4] allowed nmap juice-shop.lab
+05:02:10Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+05:02:42Z  done     [1/4] nmap ok 32s findings: info=2
+05:02:42Z  gate     [2/4] allowed nuclei juice-shop.lab
+05:02:42Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+05:02:53Z  done     [2/4] nuclei ok 11s findings: none
+05:02:53Z  gate     [3/4] allowed nmap dvwa.lab
+05:02:53Z  start    [3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
+05:03:20Z  done     [3/4] nmap ok 26s findings: info=3
+05:03:20Z  gate     [4/4] allowed nuclei dvwa.lab
+05:03:20Z  start    [4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
+05:04:09Z  done     [4/4] nuclei ok 49s findings: info=3
+05:04:09Z  report   html /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
+run_id: 21688add-9f8a-4e0f-a071-0826b048dcad
 status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
 findings by severity: info=8
-report (html): /captures/quickstart/rc-lab-2026-11-d89cbded-b767-4b10-afe2-b90771d193d5.html
+report (html): /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl
+```
+
+From a script, or with `exec -T` (no terminal), add `--run-now`: it answers RUN NOW in
+advance and the brief is still printed. Without it, an `exec -T` run prints the brief,
+`nothing was run: EXIT / RUN NOW needs a terminal on stdin and stdout; add --run-now to run unattended`,
+and exits with status 3.
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/quickstart --run-now
 ```
 
 ## 7. Read the report and the audit log

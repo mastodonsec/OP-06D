@@ -98,7 +98,7 @@ def _three(eng):
 def _fixed(tmp_path, tool, lines=None, **kw):
     return run_engagement(_engagement(tmp_path), tmp_path / "out", tools=[tool], non_interactive=True,
                           resolver=lambda h: [IP], planner=_three,
-                          notice=(lines.append if lines is not None else lambda line: None), **kw)
+                          notice=(lines.append if lines is not None else lambda line: None), **kw, run_now=True)
 
 
 def _act(ports):
@@ -124,7 +124,7 @@ class ScriptLLM:
 def _llm(tmp_path, tool, llm):
     return run_engagement(_engagement(tmp_path), tmp_path / "out", tools=[tool], non_interactive=True,
                           resolver=lambda h: [IP], planner_mode="llm", llm_settings=LLMSettings("local"),
-                          llm=llm, notice=lambda line: None)
+                          llm=llm, notice=lambda line: None, run_now=True)
 
 
 def _rows(db: Path, sql: str):
@@ -208,7 +208,7 @@ def test_stop_while_waiting_for_approval_does_not_run_the_action(tmp_path):
     summary = run_engagement(
         _engagement(tmp_path), tmp_path / "out", tools=[tool], approver=Approver(),
         resolver=lambda h: [IP], notice=lambda line: None,
-        planner=lambda eng: [ToolAction("nmap", IP, {"profile": "aggressive"})],
+        planner=lambda eng: [ToolAction("nmap", IP, {"profile": "aggressive"})], run_now=True,
     )
     assert time.monotonic() - started < 4
     assert summary.status == "interrupted" and tool.calls == []
@@ -325,7 +325,7 @@ def test_op06d_run_exits_130_or_143_and_prints_the_partial_report(tmp_path, monk
                                                                      signum, name, code):
     tools = [FakeTool("nmap", on_call=1, signal_on=signum), FakeTool("nuclei")]
     monkeypatch.setattr(cli, "default_tools", lambda eng, **kw: tools)
-    rc = main(["run", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
+    rc = main(["run", "--run-now", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
                "--non-interactive", "--quiet"])
     out = capsys.readouterr().out
     assert rc == code
@@ -339,7 +339,7 @@ def test_completed_run_is_unchanged(tmp_path, monkeypatch, capsys):
     tools = [FakeTool("nmap"), FakeTool("nuclei")]
     monkeypatch.setattr(cli, "default_tools", lambda eng, **kw: tools)
     handlers = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
-    rc = main(["run", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
+    rc = main(["run", "--run-now", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
                "--non-interactive"])
     out = capsys.readouterr().out
     assert rc == 0 and "status: completed" in out
@@ -385,10 +385,10 @@ def test_llm_run_id_is_audited_before_the_planner_starts(tmp_path):
                              non_interactive=True, resolver=lambda h: [IP], planner_mode="llm",
                              llm_settings=LLMSettings("local"),
                              llm=ScriptLLM([json.dumps({"type": "done", "summary": "ok"})]),
-                             notice=lines.append)
-    assert lines == [f"run_id: {summary.run_id}"]
+                             notice=lines.append, run_now=True)
+    assert lines[0] == f"run_id: {summary.run_id}" and lines[1].startswith("brief: stop-test, llm planner")
     kinds = [e.event for e in _events(summary)]
-    assert kinds.index("run_started") < kinds.index("planner_config")
+    assert kinds.index("run_started") < kinds.index("planner_config") < kinds.index("run_brief")
 
 
 # --- op06d runs -------------------------------------------------------------------------------

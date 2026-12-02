@@ -113,13 +113,13 @@ DONE = json.dumps({"type": "done", "summary": "finished"})
 def _llm_run(tmp_path, replies, *, usage=None, baseline=None, **kw) -> bm.RunMetrics:
     out = tmp_path / "out"
     run_engagement(_engagement(tmp_path), out, tools=[FakeNmap()], non_interactive=True, planner_mode="llm",
-                   llm_settings=LLMSettings("local"), llm=ScriptLLM(replies, usage), **kw)
+                   llm_settings=LLMSettings("local"), llm=ScriptLLM(replies, usage), **kw, run_now=True)
     return bm.collect_run(out, baseline)
 
 
 def _fixed_run(tmp_path) -> bm.RunMetrics:
     out = tmp_path / "baseline"
-    run_engagement(_engagement(tmp_path), out, tools=[FakeNmap()], non_interactive=True)
+    run_engagement(_engagement(tmp_path), out, tools=[FakeNmap()], non_interactive=True, run_now=True)
     return bm.collect_run(out)
 
 
@@ -779,7 +779,7 @@ class FakeDocker:
 
 def test_the_baseline_command_has_no_model_options_and_a_candidate_run_carries_its_own():
     fixed = bench.op06d_argv(bench.RunRequest("local", "lab/engagement.yaml", "b/x", "fixed"), "/c/e.yaml", "/c/run")
-    assert fixed[:4] == ["python3", "-m", "op06d.cli", "run"] and fixed[-1] == "--non-interactive"
+    assert fixed[:4] == ["python3", "-m", "op06d.cli", "run"] and fixed[-2:] == ["--non-interactive", "--run-now"]
     assert "--template-dir" in fixed and not any(a.startswith(("--planner", "--llm", "--model", "--max-")) for a in fixed)
     llm = bench.op06d_argv(bench.RunRequest(
         "local", "lab/engagement.yaml", "b/x", "llm", model="m:14b", context_tokens=16384,

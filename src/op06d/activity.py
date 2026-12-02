@@ -11,6 +11,8 @@ event behind them are console-only and say so (``source: "console"`` in JSONL):
 * the run start's extra context (engagement, planner, window end, limits),
   enriching the ``run_started`` entry;
 * the plan line;
+* the run brief (the preview ``op06d run`` shows before the first action);
+  in ``text`` mode its lines are printed as they are, without time or kind;
 * an approval request (before the prompt; the answer is the ``approval`` entry);
 * an action start (step label, tool, selection, target and pinned IP, risk);
 * a heartbeat every ``heartbeat_s`` while a tool process runs;
@@ -44,7 +46,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
 from op06d.audit import AuditEntry
 from op06d.redaction import scrub_text
 
-__all__ = ["MODES", "ActivityEvent", "ActivityStream", "clean", "format_line", "paint", "use_colour"]
+__all__ = ["ANSWER_CHARS", "clip_answer", "say_answer", "MODES", "ActivityEvent", "ActivityStream", "clean", "format_line", "paint", "use_colour"]
 
 MODES = ("text", "jsonl")
 HEARTBEAT_S = 60.0
@@ -76,6 +78,22 @@ def clean(value: object, limit: int = FIELD_CHARS) -> str:
             out.append(ch)
     text = _SPACE.sub(" ", "".join(out)).strip()
     return text if len(text) <= limit else text[: max(limit - 3, 1)] + "..."
+
+
+ANSWER_CHARS = 40  # an operator's answer as shown and recorded
+
+
+def clip_answer(text: str) -> str:
+    """An operator's answer as it may be shown or recorded: printable, one line,
+    secrets redacted, at most ``ANSWER_CHARS`` characters."""
+    return clean(scrub_text(text), ANSWER_CHARS)
+
+
+def say_answer(text: str | None) -> str:
+    """`` (answer: "...")`` for an answer that was read, ``""`` for none."""
+    if text is None:
+        return ""
+    return f" (answer: {json.dumps(clip_answer(text), ensure_ascii=False)})"
 
 
 def _utcnow() -> datetime:
@@ -221,6 +239,8 @@ class ActivityStream:
         self.events.append(event)
         if self.mode == "jsonl":
             line = json.dumps(event.as_json(), default=str, ensure_ascii=True)
+        elif event.kind == "brief" and event.source == "console":
+            line = event.text  # the run brief reads as op06d plan prints it
         else:
             kind = event.kind
             if self.colour and event.colour:
@@ -268,6 +288,11 @@ class ActivityStream:
     def plan(self, text: str) -> None:
         text = clean(text)
         self._console("plan", text[len("plan: "):] if text.startswith("plan: ") else text)
+
+    def brief(self, lines: Sequence[str]) -> None:
+        """The run brief's lines (``op06d.preflight.render_preflight``)."""
+        for n, line in enumerate(lines, start=1):
+            self._console("brief", clean(line, 2000), line_no=n)
 
     def approval_requested(self, *, iteration: int, tool: str, target: str, parameters: dict,
                            risk: str, reason: str, needs: Sequence[str] = ()) -> None:
@@ -430,8 +455,9 @@ class ActivityStream:
                             **common)
         elif ev == "approval":
             asked = _needs(p.get("approval"))
+            read = p.get("answer_read")
             self._audit(e, "approve", f"{label} {'approved' if e.allowed else 'declined'} {tool} {target}"
-                        + (f" {asked}" if asked else ""),
+                        + (f" {asked}" if asked else "") + say_answer(read if isinstance(read, str) else None),
                         outcome="approved" if e.allowed else "declined",
                         colour="magenta", **common)
         elif ev == "injection_flag":
@@ -450,6 +476,22 @@ class ActivityStream:
             stats = " ".join(f"{k}={p[k]}" for k in ("actions", "input_tokens", "output_tokens") if k in p)
             self._audit(e, "end", f"planner stopped: {reason} (iterations={it}{' ' + stats if stats else ''})",
                         outcome=reason)
+        elif ev == "run_brief":
+            source = clean(p.get("source"), 20)
+            read = p.get("answer_read")
+            said = say_answer(read if isinstance(read, str) else None)
+            if e.allowed:
+                n = p.get("actions")
+                if n is None:
+                    what = "the planner loop starts"
+                else:
+                    what = f"{n} action(s), plan sha256 {clean(p.get('plan_sha256'), 64)[:12]}"
+                self._audit(e, "brief", f"RUN NOW from {source}{said}: {what}", outcome="run_now", colour="green",
+                            answered_by=source, actions=n, plan_sha256=p.get("plan_sha256"))
+            else:
+                why = reason[len("EXIT: "):] if reason.startswith("EXIT: ") else reason
+                self._audit(e, "brief", f"EXIT from {source}: {why}", outcome="exit",
+                            colour="red", answered_by=source, answer=p.get("answer"))
         elif ev == "run_interrupted":
             flight = p.get("in_flight")
             not_run = p.get("not_run") or []

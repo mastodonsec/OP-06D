@@ -175,7 +175,9 @@ uv run python lab/model_relay.py check local
 
 Continue only if it printed `RESULT: PASS`.
 
-`run` re-checks isolation, then runs op06d and verifies the report:
+`run` re-checks isolation, then runs op06d unattended (`--non-interactive --run-now`:
+the run brief is printed and answered RUN NOW in advance, and any action that needs
+approval is declined) and verifies the report:
 
 PowerShell 7 or bash / zsh:
 
