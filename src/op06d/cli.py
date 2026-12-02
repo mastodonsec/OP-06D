@@ -47,8 +47,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream
-from op06d.approval import ConsoleApprover, read_line
+from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
+from op06d.approval import ConsoleApprover, enable_line_editing, read_line
 from op06d.audit import (
     EVENT_PLANNER_CONFIG,
     EVENT_RUN_BRIEF,
@@ -254,10 +254,12 @@ def _planner_settings(eng: Engagement, planner_mode: str,
 class BriefAnswer:
     """The answer at the run brief. ``source``: ``prompt``, ``--run-now`` or
     ``no terminal``; ``answer``: ``run``, ``exit``, ``empty`` (Enter), ``other``,
-    ``eof``, ``timeout``, or ``-`` when nothing was asked."""
+    ``eof``, ``timeout``, or ``-`` when nothing was asked. ``read``: the answer
+    as read, after Backspace/Delete (None when nothing was read)."""
     run_now: bool
     source: str
     answer: str
+    read: str | None = None
 
     def why(self, timeout: float) -> str:
         """Why the run ended with EXIT, as the audit entry and the report say it."""
@@ -279,25 +281,28 @@ def _classify(line: str | None, timed_out: bool) -> str:
     return {"": "empty", "exit": "exit"}.get(answer, "other")
 
 
-def ask_run_now(*, timeout: float, input_fn: Callable[[], str] = input,
-                prompt: Callable[[str], None] | None = None) -> BriefAnswer:
+def ask_run_now(*, timeout: float, input_fn: Callable[..., str] = input,
+                prompt: Callable[[str], None] | None = None, prompt_in_input: bool = False) -> BriefAnswer:
     """Ask EXIT / RUN NOW once, with the approval prompt's timed read. Only
-    ``run`` answers RUN NOW; everything else, including no answer, is EXIT."""
-    write = prompt or (lambda text: print(text, end="", flush=True))
-    write(f"EXIT / RUN NOW? Type {RUN_NOW_ANSWER} and press Enter to RUN NOW. Enter, any other answer, "
-          f"or no answer within {timeout:.0f}s EXITs, and nothing is run. [EXIT]: ")
+    ``run`` answers RUN NOW; everything else, including no answer, is EXIT.
+    With ``prompt_in_input`` the prompt is passed to ``input_fn`` (``input``),
+    so that line editing (``readline``) knows where the answer starts."""
+    text = (f"EXIT / RUN NOW? Type {RUN_NOW_ANSWER} and press Enter to RUN NOW. Enter, any other answer, "
+            f"or no answer within {timeout:.0f}s EXITs, and nothing is run. [EXIT]: ")
+    if not prompt_in_input:
+        (prompt or (lambda message: print(message, end="", flush=True)))(text)
     ended: list[bool] = []
 
     def read() -> str:
         try:
-            return input_fn()
+            return input_fn(text) if prompt_in_input else input_fn()
         except Exception:
             ended.append(True)  # EOF, or the input failed: no answer
             raise
 
     line = read_line(read, timeout)
     answer = _classify(line, timed_out=not ended)
-    return BriefAnswer(answer == "run", "prompt", answer)
+    return BriefAnswer(answer == "run", "prompt", answer, line)
 
 
 def _brief_plan(brief: Preflight) -> list[dict]:
@@ -465,6 +470,9 @@ def run_engagement(
 
     is_tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
     is_tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
+    line_editing = False
+    if is_tty_in and is_tty_out and brief_input is None:
+        line_editing = enable_line_editing()  # visible Backspace, Delete and cursor keys at both prompts
     hook = approver if approver is not None else _select_approver(
         non_interactive=non_interactive, stdin_isatty=is_tty_in, stdout_isatty=is_tty_out,
         timeout=approval_timeout,
@@ -543,14 +551,21 @@ def run_engagement(
         write = brief_prompt or (lambda text: print(text, end="", flush=True,
                                                      file=sys.stderr if to_stderr else sys.stdout))
         held = activity.prompting() if activity is not None else contextlib.nullcontext()
+        # With line editing on stdout, readline writes the prompt itself, so it knows
+        # where the answer starts and redraws it correctly (not in jsonl mode: there
+        # the prompt goes to stderr).
+        prompt_in_input = line_editing and not to_stderr and brief_prompt is None
         # An operator stop (Ctrl+C, SIGTERM) ends the wait at once: the run is
         # closed as interrupted, with every planned action listed as not run.
         with held, stop.interruptible():
-            return ask_run_now(timeout=approval_timeout, input_fn=brief_input or input, prompt=write)
+            return ask_run_now(timeout=approval_timeout, input_fn=brief_input or input, prompt=write,
+                               prompt_in_input=prompt_in_input)
 
     def record_brief(answer: BriefAnswer, preview: Preflight) -> dict:
         entry = {"run_id": run_id, "decision": "run_now" if answer.run_now else "exit",
                  "source": answer.source, "answer": answer.answer, "planner": planner_mode}
+        if answer.source == "prompt":
+            entry["answer_read"] = clip_answer(answer.read) if answer.read is not None else None
         if preview.planner == "fixed":
             plan = _brief_plan(preview)
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"),
@@ -558,8 +573,9 @@ def run_engagement(
             entry.update(actions=len(plan), plan_sha256=digest, plan=plan)
         else:
             entry.update(actions=None, llm=preview.llm)
-        why = (f"RUN NOW from {answer.source}" if answer.run_now
-               else f"EXIT: {answer.why(approval_timeout)}; nothing was run")
+        said = say_answer(answer.read)
+        why = (f"RUN NOW from {answer.source}{said}" if answer.run_now
+               else f"EXIT: {answer.why(approval_timeout)}; nothing was run{said}")
         try:
             log.record(EVENT_RUN_BRIEF, tool="operator", parameters=entry, allowed=answer.run_now,
                        reason=why)
@@ -572,6 +588,7 @@ def run_engagement(
     def exited(answer: BriefAnswer, not_run: Sequence[ToolAction]) -> None:
         store.record_interruption(run_id, {
             "brief": "exit", "source": answer.source, "answer": answer.answer,
+            "answer_read": clip_answer(answer.read) if answer.read is not None else None,
             "why": answer.why(approval_timeout), "at": datetime.now(timezone.utc).isoformat(),
             "planner": planner_mode,
             "not_run": [{"tool": a.tool, "target": a.target, "parameters": redact_parameters(a.parameters)}

@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import signal
 import threading
 from datetime import datetime, timedelta, timezone
@@ -130,7 +131,12 @@ def _assert_exited(summary, answer, source="prompt"):
     assert entry.allowed is False and entry.tool == "operator"
     assert entry.parameters["decision"] == "exit"
     assert entry.parameters["source"] == source and entry.parameters["answer"] == answer
-    assert entry.reason.startswith("EXIT: ") and entry.reason.endswith("; nothing was run")
+    assert entry.reason.startswith("EXIT: ") and "; nothing was run" in entry.reason
+    read = entry.parameters.get("answer_read")
+    if read is None:
+        assert entry.reason.endswith("; nothing was run")
+    else:
+        assert entry.reason.endswith(f"; nothing was run (answer: {json.dumps(read)})")
     assert summary.brief == entry.parameters
     verify_log(summary.audit_log_path)
     with EvidenceStore.open(summary.evidence_db_path) as store:
@@ -154,7 +160,8 @@ def _assert_exited(summary, answer, source="prompt"):
 def test_anything_but_run_exits_and_nothing_runs(tmp_path, typed, answer):
     prompts: list[str] = []
     summary = _run(tmp_path, answer=typed, prompts=prompts)
-    _assert_exited(summary, answer)
+    entry = _assert_exited(summary, answer)
+    assert entry.parameters["answer_read"] == typed.strip()
     assert len(prompts) == 1 and prompts[0].startswith("EXIT / RUN NOW? Type run and press Enter to RUN NOW.")
     assert prompts[0].endswith("[EXIT]: ")
 
@@ -224,6 +231,49 @@ def test_backspace_and_delete_are_applied_before_the_answer_is_read(typed, run_n
     answer = ask_run_now(timeout=1, input_fn=lambda: typed, prompt=lambda t: None)
     assert answer.run_now is run_now
     assert answer.answer == ("run" if run_now else ("empty" if typed in ("run\b\b\b",) else "other"))
+
+
+def test_the_answer_as_read_is_said_back_and_recorded(tmp_path):
+    lines: list[str] = []
+    summary = _run(tmp_path, answer="rnuxy", lines=lines)
+    entry = _assert_exited(summary, "other")
+    assert entry.parameters["answer_read"] == "rny"
+    assert lines[-1] == ('brief: EXIT: the operator answered something other than run; nothing was run '
+                         '(answer: "rny")')
+    with EvidenceStore.open(summary.evidence_db_path) as store:
+        assert store.reconstruct_run(summary.run_id).interruption["answer_read"] == "rny"
+
+
+def test_a_long_or_unprintable_answer_is_clipped_and_cleaned(tmp_path):
+    summary = _run(tmp_path, answer="[31m" + "x" * 100 + "")
+    read = _brief_entry(summary).parameters["answer_read"]
+    assert len(read) == 40 and read.endswith("...") and "" not in read and "" not in read
+
+
+def test_no_answer_records_none_and_says_nothing_back(tmp_path):
+    entry = _assert_exited(_run(tmp_path, answer=EOFError()), "eof")
+    assert entry.parameters["answer_read"] is None and "(answer:" not in entry.reason
+
+
+def test_run_now_says_back_the_answer_in_the_stream_and_the_quiet_line(tmp_path):
+    calls: list = []
+    lines: list[str] = []
+    summary = _run(tmp_path, tools=[Recording("nmap", calls), Recording("nuclei", calls)],
+                   answer="rnuRun", lines=lines)
+    assert summary.executed == 4
+    entry = _brief_entry(summary)
+    assert entry.parameters["answer_read"] == "Run" and entry.reason == 'RUN NOW from prompt (answer: "Run")'
+    assert lines[-1] == 'brief: RUN NOW from prompt (answer: "Run")'
+    stream = ActivityStream(io.StringIO())
+    stream.on_audit(entry)
+    assert re.search(r'brief +RUN NOW from prompt \(answer: "Run"\): 4 action\(s\), plan sha256 [0-9a-f]{12}$',
+                     stream.out.getvalue().strip())
+
+
+def test_run_now_option_records_no_answer_read(tmp_path):
+    summary = _run(tmp_path, tools=[Recording("nmap", []), Recording("nuclei", [])], run_now=True)
+    entry = _brief_entry(summary)
+    assert "answer_read" not in entry.parameters and entry.reason == "RUN NOW from --run-now"
 
 
 def test_a_corrected_answer_at_the_brief_runs_the_plan(tmp_path):
@@ -395,3 +445,15 @@ def test_cli_run_now_option_is_separate_from_non_interactive(tmp_path, monkeypat
     assert "brief: RUN NOW from --run-now" in out and "status: completed" in out
     args = cli.build_parser().parse_args(["run", "--engagement", "e", "--out", "o"])
     assert args.run_now is False and args.non_interactive is False
+
+
+@pytest.mark.parametrize("tty, brief_input, enabled", [
+    (True, None, True), (False, None, False), (True, lambda: "run", False),
+])
+def test_line_editing_is_enabled_only_for_a_real_terminal_prompt(tmp_path, monkeypatch, tty, brief_input, enabled):
+    calls: list = []
+    monkeypatch.setattr(cli, "enable_line_editing", lambda: calls.append(True) or True)
+    run_engagement(_lab(tmp_path), tmp_path / "out", tools=[Recording("nmap", []), Recording("nuclei", [])],
+                   resolver=_resolver, stdin_isatty=tty, stdout_isatty=tty, brief_input=brief_input,
+                   brief_prompt=lambda text: None, notice=lambda line: None, run_now=True)
+    assert bool(calls) is enabled

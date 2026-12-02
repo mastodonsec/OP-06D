@@ -19,24 +19,82 @@ Anything else - "n", an empty line, EOF, a timeout, or any exception raised
 while prompting - denies.
 
 ``read_line`` is that timed read on its own; the run brief's EXIT / RUN NOW
-prompt (``op06d.cli``) uses it too. It applies Backspace and Delete characters
-that reach it as text (``apply_erase``) before either prompt reads the answer.
+prompt (``op06d.cli``) uses it too.
+
+**Line editing.** On a terminal, ``op06d run`` calls ``enable_line_editing``
+before either prompt: Python's ``readline`` module (where it imports; not on
+Windows) then gives ``input()`` visible Backspace, Delete and cursor keys. Its
+history is off, so the Up key cannot recall an earlier ``run`` or ``y``. Where
+the keys still reach the program as characters (no ``readline``, or a terminal
+whose erase character differs from the keyboard's), ``read_line`` applies them
+(``apply_erase``). After every read the terminal settings from before it are
+put back, so a read that timed out or was stopped inside ``readline`` does not
+leave the terminal without echo.
+
+**Say back.** ``ConsoleApprover.last_answer`` holds the answer as read (after
+those edits; None for no answer), and ``say_answer`` formats an answer for a
+console line or an audit reason: printable, quoted, at most ``ANSWER_CHARS``
+characters.
 """
 
 from __future__ import annotations
 
+import os
 import queue
+import sys
 import threading
 import time
-from typing import Callable
+from typing import Any, Callable
 
-from op06d.activity import clean
+from op06d.activity import ANSWER_CHARS, clean, clip_answer, say_answer
 from op06d.redaction import scrub_text
 from op06d.tools import ApprovalHook, ApprovalRequest
 
-__all__ = ["ConsoleApprover", "apply_erase", "read_line"]
+__all__ = ["ANSWER_CHARS", "ConsoleApprover", "apply_erase", "clip_answer", "enable_line_editing",
+           "read_line", "say_answer"]
 
 _YES = {"y", "yes"}
+_line_editing: bool | None = None
+
+
+def enable_line_editing() -> bool:
+    """Import ``readline`` once, if it imports, with its history off. True if
+    ``input()`` now edits lines itself."""
+    global _line_editing
+    if _line_editing is None:
+        try:
+            import readline  # noqa: F401  (importing it is what enables line editing)
+
+            readline.set_auto_history(False)
+            readline.clear_history()
+            _line_editing = True
+        except Exception:
+            _line_editing = False
+    return _line_editing
+
+
+def _terminal_state() -> Any:
+    """stdin's terminal settings, or None (not a terminal, or no termios)."""
+    try:
+        import termios
+
+        fd = sys.stdin.fileno()
+        if os.isatty(fd):
+            return fd, termios.tcgetattr(fd)
+    except Exception:
+        pass
+    return None
+
+
+def _restore_terminal(state: Any) -> None:
+    if state is None:
+        return
+    try:
+        import termios
+
+        termios.tcsetattr(state[0], termios.TCSADRAIN, state[1])
+    except Exception:
+        pass
 
 
 def read_line(input_fn: Callable[[], str], timeout: float) -> str | None:
@@ -49,23 +107,30 @@ def read_line(input_fn: Callable[[], str], timeout: float) -> str | None:
     def reader() -> None:
         try:
             line = input_fn()
-        except Exception:
+        except BaseException:  # EOF, an error, or readline giving up on a signal
             line = None
         try:
             result.put_nowait(line)
         except queue.Full:
             pass
 
+    state = _terminal_state()
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()
     # Short slices, so a signal handler (an operator stop) runs during the wait on
     # every platform, not only when the wait ends.
     deadline = time.monotonic() + float(timeout)
-    while thread.is_alive():
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        thread.join(min(remaining, 0.25))
+    try:
+        while thread.is_alive():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            thread.join(min(remaining, 0.25))
+    finally:
+        # Put the terminal settings from before the read back. After an answer this
+        # changes nothing; after a timeout or a stop, readline may have left the
+        # terminal in its raw mode (no echo), with the reader abandoned or ended.
+        _restore_terminal(state)
     if thread.is_alive():
         return None  # timed out; the daemon reader thread is abandoned
     try:
@@ -105,14 +170,19 @@ class ConsoleApprover(ApprovalHook):
         self._timeout = float(timeout)
         self._input = input_fn
         self._print = print_fn
+        self.last_answer: str | None = None  # the last answer as read; None for no answer
 
     def approve(self, request: ApprovalRequest) -> bool:
+        self.last_answer = None
         try:
             self._print(self._render(request))
             answer = self._read_with_timeout()
         except Exception:
             return False
-        return isinstance(answer, str) and answer.strip().lower() in _YES
+        if not isinstance(answer, str):
+            return False
+        self.last_answer = answer
+        return answer.strip().lower() in _YES
 
     def _render(self, request: ApprovalRequest) -> str:
         # request.parameters is already redacted by GatedToolbox before this

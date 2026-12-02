@@ -519,15 +519,19 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or
 ```
 
 Read the brief, check it against your preflight and the authorization, and type `run`
-to start the actions. Backspace and Delete correct a typo before Enter, also where the
-terminal shows them as `^H` or `^?` (for example under `docker compose exec`): each
-removes the character before it. EXIT is the default: Enter, any other answer, no answer within
+to start the actions. On Linux and macOS the answer can be edited as in a shell:
+Backspace, Delete and the arrow keys work and show what they do (there is no history,
+so the Up key does not bring back an earlier answer). Where line editing is not
+available (Windows), Backspace and Delete still correct the answer, even when the
+terminal shows them as `^H` or `^?`. The decision line repeats your answer as it was
+read, quoted and cut to 40 characters, for example
+`RUN NOW from prompt (answer: "run")`. EXIT is the default: Enter, any other answer, no answer within
 `--approval-timeout` seconds (120 by default), or no terminal on stdin or stdout ends
 the run with nothing sent to the targets and no model called. On EXIT:
 
 - the audit log gets a `run_brief` entry with `"allowed":false`, why the run ended
-  (for example `EXIT: the operator pressed Enter (EXIT is the default); nothing was
-  run`) and the plan the brief showed;
+  and your answer as read (for example `EXIT: the operator answered something other
+  than run; nothing was run (answer: "rnux")`), and the plan the brief showed;
 - the run is closed in the evidence store with status `exited`, which `op06d runs` and
   the summary (`status: exited (EXIT at the run brief; nothing was run)`) show;
 - the report is written: its Executive Summary says the run was not started, and its
@@ -535,7 +539,8 @@ the run with nothing sent to the targets and no model called. On EXIT:
 - op06d exits with status 3.
 
 RUN NOW is a `run_brief` entry with `"allowed":true`, where the answer came from
-(`prompt` or `--run-now`) and the plan it covered: the action count, each previewed
+(`prompt` or `--run-now`), the answer as read (`answer_read`, for an answer at the
+prompt) and the plan it covered: the action count, each previewed
 action (tool, target, pinned addresses, parameters, decision) and the SHA-256 of that
 list (`plan_sha256`). The run then goes on as it would have; each action is still
 decided by the gate when it runs, and approvals are still asked for.
@@ -573,14 +578,14 @@ the UTC time and the kind of event. This is how you monitor a run. The run brief
 printed as it is, without time or kind. A fixed-planner run in the lab, answered `run`:
 
 ```
-03:45:49Z  run      7516c5df-157b-40eb-bbea-0cf1e4599d78 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-02T07:45:48+00:00 max_rps=50
-03:45:49Z  dns      juice-shop.lab pinned to 172.31.77.10
-03:45:49Z  dns      dvwa.lab pinned to 172.31.77.11
-03:45:49Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-03:45:49Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-03:45:49Z  plan     2 nmap + 2 nuclei
+05:02:07Z  run      21688add-9f8a-4e0f-a071-0826b048dcad engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-02T09:02:06+00:00 max_rps=50
+05:02:07Z  dns      juice-shop.lab pinned to 172.31.77.10
+05:02:07Z  dns      dvwa.lab pinned to 172.31.77.11
+05:02:07Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+05:02:07Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+05:02:07Z  plan     2 nmap + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
-window: open, closes in 3h59m (at 2026-12-02T07:45:48+00:00)
+window: open, closes in 3h59m (at 2026-12-02T09:02:06+00:00)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
 scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
@@ -593,15 +598,15 @@ plan: 2 nmap + 2 nuclei
 4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-03:45:49Z  brief    RUN NOW from prompt: 4 action(s), plan sha256 d115ed4bfb9d
-03:45:49Z  gate     [1/4] allowed nmap juice-shop.lab
-03:45:49Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-03:46:21Z  done     [1/4] nmap ok 32s findings: info=2
-03:46:21Z  gate     [2/4] allowed nuclei juice-shop.lab
-03:46:21Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
-03:47:08Z  done     [2/4] nuclei ok 47s findings: none
+05:02:10Z  brief    RUN NOW from prompt (answer: "run"): 4 action(s), plan sha256 d115ed4bfb9d
+05:02:10Z  gate     [1/4] allowed nmap juice-shop.lab
+05:02:10Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+05:02:42Z  done     [1/4] nmap ok 32s findings: info=2
+05:02:42Z  gate     [2/4] allowed nuclei juice-shop.lab
+05:02:42Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+05:02:53Z  done     [2/4] nuclei ok 11s findings: none
 ...
-03:48:25Z  report   html /captures/quickstart/rc-lab-2026-11-7516c5df-157b-40eb-bbea-0cf1e4599d78.html
+05:04:09Z  report   html /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
 ```
 
 The first line carries the `run_id`, before any action: note it, it names the run in the
@@ -615,11 +620,11 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `dns` | a hostname resolved and pinned for the run |
 | `scope` | fixed planner: entries that share an address, and how they are scanned |
 | `plan` | fixed planner: the action totals |
-| `brief` | your answer at the run brief: `RUN NOW from prompt` (or `from --run-now`) with the action count and the first 12 characters of the plan's SHA-256, or `EXIT from ...` with why nothing was run |
+| `brief` | your answer at the run brief: `RUN NOW from prompt (answer: "run")` (or `from --run-now`) with the action count and the first 12 characters of the plan's SHA-256, or `EXIT from ...` with why nothing was run |
 | `propose` | LLM planner: the proposed action (tool, target, parameters) and the model's reason |
 | `invalid`, `repeat` | LLM planner: a reply that was not a valid action; a refused action proposed again |
 | `gate` | the gate's decision: `allowed` (with `(needs approval: ...)` when the action waits for you), `DENIED` with the reason, or `rate limited` |
-| `approve` | an approval request (what, its risk, why it needs approval and the planner's reason), then your answer |
+| `approve` | an approval request (what, its risk, why it needs approval and the planner's reason), then your answer: `approved` or `declined`, with the answer as read |
 | `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none) and risk |
 | `running` | every 60 seconds while a tool runs: how long it has been running |
 | `done` | an action finished: `ok`, how long it took and its findings by severity |
@@ -698,9 +703,8 @@ these is refused without a prompt.
 
 An action can need approval for both reasons; all of them are shown. The prompt
 looks like this, with the action's values; only `y` or `yes` approves, and anything
-else, or no answer within `--approval-timeout` (120 s by default), declines. As at the
-run brief, Backspace and Delete are applied to the answer even when the terminal shows
-them as `^H` or `^?`:
+else, or no answer within `--approval-timeout` (120 s by default), declines. The answer
+is edited as at the run brief ([The run brief](#the-run-brief)):
 
 ```
 --- OP-06D: operator approval required ---
@@ -721,26 +725,32 @@ target ([llm-planner.md](llm-planner.md#approvals-and-declines)). Declining does
 end the run. To end it, press Ctrl+C ([Stopping a run](#stopping-a-run)): the run
 closes as `interrupted` with a report of what finished.
 
-A declined full port scan, with its prompt:
+A declined nmap service scan in the lab, with the engagement's `approve_ports_over` set
+to 100, and its prompt:
 
 ```
-06:04:05Z  gate     step 2 allowed nmap 172.31.77.10 (needs approval: 65535 ports > 1000)
-06:04:05Z  approve  step 2 nmap 172.31.77.10 profile=full risk=ACTIVE_RECON (needs approval: 65535 ports > 1000): Run a full port scan to gather information about the target - waiting for the operator
+05:14:48Z  gate     [1/4] allowed nmap juice-shop.lab (needs approval: 1000 ports > 100)
+05:14:48Z  approve  [1/4] nmap juice-shop.lab profile=service risk=ACTIVE_RECON (needs approval: 1000 ports > 100): recon: service scan - waiting for the operator
 
 --- OP-06D: operator approval required ---
-iteration : 2
+iteration : 1
 tool      : nmap
-target    : 172.31.77.10
-parameters: {'profile': 'full'}
+target    : juice-shop.lab
+parameters: {'profile': 'service'}
 risk      : ACTIVE_RECON
-asked for : 65535 ports > 1000
-reason    : Run a full port scan to gather information about the target
-Approve? [y/N] (times out after 120s and denies): n
-06:04:07Z  approve  step 2 declined nmap 172.31.77.10 (needs approval: 65535 ports > 1000)
+asked for : 1000 ports > 100
+reason    : recon: service scan
+Approve? [y/N] (times out after 120s and denies):
+n
+05:14:51Z  approve  [1/4] declined nmap juice-shop.lab (needs approval: 1000 ports > 100) (answer: "n")
 ```
 
-The report's Assessment Activity lists it as `declined` with the gate reason
-`deny: operator approval not granted (needs approval: 65535 ports > 1000)`; an
+The answer is typed on the line after the prompt. The `approve` line that follows says
+whether it was approved or declined and repeats your answer as it was read, after any
+Backspace or Delete, quoted and cut to 40 characters; it is also the `answer_read` of the
+`approval` entry in the audit log (null when nothing was answered, for example on a
+timeout). The report's Assessment Activity lists the action as `declined` with the gate reason
+`deny: operator approval not granted (needs approval: 1000 ports > 100)`; an
 approved one shows `...; operator approved (needs approval: ...)`.
 
 ### Follow the audit log
@@ -776,10 +786,10 @@ The events, in the order a run writes them:
 | `dns_pinned` | a hostname is resolved, once per hostname: `resolved_ips` |
 | `address_group` | fixed planner: one per `scope` line |
 | `planner_config` | LLM planner: provider, model and limits |
-| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer` and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
+| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`, prompt only) and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
 | `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
 | `gate_decision` | the gate decides an action: `allowed` and `reason` |
-| `approval` | you approve or decline an action |
+| `approval` | you approve or decline an action; `parameters.answer_read` is your answer as read |
 | `action_executed` | an allowed action has finished: `reason` starts with `ok` or the tool's error code |
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `action_interrupted` | a stop ended the action that was running or waiting for approval |

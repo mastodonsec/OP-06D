@@ -369,3 +369,38 @@ def test_decline_text_has_no_secret_parameters(tmp_path):
     assert "hunter2-SECRET" not in text and "[REDACTED]" in text
     assert orch._declined_text(5, ToolAction("nmap", IP, {})).startswith(
         f"Step 5 was NOT run: the operator declined nmap on {IP} with its default parameters.")
+
+
+# --- the answer as read is said back ----------------------------------------------------------
+
+@pytest.mark.parametrize("typed, approved, read", [
+    ("n\by", True, "y"), ("y\b", False, ""), ("nope\b\b\b\byes", True, "yes"), ("rnux", False, "rnux"),
+])
+def test_the_approval_answer_as_read_is_said_back_and_recorded(tmp_path, typed, approved, read):
+    approver = ConsoleApprover(timeout=5, input_fn=lambda: typed, print_fn=lambda s: None)
+    summary, stream, _, runner = _llm_run(
+        tmp_path, [_act("all ports", profile="full"), DONE], approver=approver)
+    assert approver.last_answer == read
+    assert len(runner.calls) == (1 if approved else 0)
+    [approval] = [e for e in read_log(summary.audit_log_path) if e.event == "approval"]
+    assert approval.allowed is approved and approval.parameters["answer_read"] == read
+    word = "approved" if approved else "declined"
+    assert f'step 1 {word} nmap {IP} (needs approval: {VOLUME}) (answer: "{read}")' in stream.out.getvalue()
+
+
+def test_no_approval_answer_records_none_and_says_nothing_back(tmp_path):
+    def eof():
+        raise EOFError
+
+    approver = ConsoleApprover(timeout=5, input_fn=eof, print_fn=lambda s: None)
+    summary, stream, _, _ = _llm_run(tmp_path, [_act("all ports", profile="full"), DONE], approver=approver)
+    [approval] = [e for e in read_log(summary.audit_log_path) if e.event == "approval"]
+    assert approval.parameters["answer_read"] is None
+    assert f"step 1 declined nmap {IP} (needs approval: {VOLUME})" in stream.out.getvalue()
+    assert "(answer:" not in stream.out.getvalue()
+
+
+def test_an_approver_without_a_prompt_records_no_answer(tmp_path):
+    summary, _, _, _ = _llm_run(tmp_path, [_act("all ports", profile="full"), DONE])
+    [approval] = [e for e in read_log(summary.audit_log_path) if e.event == "approval"]
+    assert "answer_read" not in approval.parameters

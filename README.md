@@ -411,10 +411,10 @@ this command scans nothing: every action is refused at the gate and the report r
 that. For a real engagement, write your own engagement file.
 
 ```
-03:43:39Z  run      3ba1c065-5d76-4ff1-9b86-a400b267ca9d engagement=acme-saas-external-2026-11 planner=fixed window-end=2026-11-10T06:00:00+00:00 max_rps=20
-03:43:39Z  plan     2 nmap + 1 nuclei
+04:50:36Z  run      e8914a7f-dedc-4f45-b557-b019fee89f61 engagement=acme-saas-external-2026-11 planner=fixed window-end=2026-11-10T06:00:00+00:00 max_rps=20
+04:50:36Z  plan     2 nmap + 1 nuclei
 brief: acme-saas-external-2026-11, fixed planner; nothing has been sent to the targets yet
-window: closed, ended 21d21h ago (at 2026-11-10T06:00:00+00:00)
+window: closed, ended 21d22h ago (at 2026-11-10T06:00:00+00:00)
 intensity: max_rps=20 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: not resolved: the window is not open, so no name was resolved and entries are not grouped by address
 plan: 2 nmap + 1 nuclei
@@ -424,16 +424,16 @@ plan: 2 nmap + 1 nuclei
 3 actions: 0 allowed, 0 need approval, 0 refused, 3 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-03:43:39Z  brief    RUN NOW from prompt: 3 action(s), plan sha256 f4945eec5d51
-03:43:39Z  gate     [1/3] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-03:43:39Z  gate     [2/3] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-03:43:39Z  gate     [3/3] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-03:43:40Z  report   html /out/acme-saas-external-2026-11-3ba1c065-5d76-4ff1-9b86-a400b267ca9d.html
-run_id: 3ba1c065-5d76-4ff1-9b86-a400b267ca9d
+04:50:38Z  brief    RUN NOW from prompt (answer: "run"): 3 action(s), plan sha256 f4945eec5d51
+04:50:38Z  gate     [1/3] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [2/3] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [3/3] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  report   html /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
+run_id: e8914a7f-dedc-4f45-b557-b019fee89f61
 status: completed
 actions: executed=0 denied=3 declined=0 tool_errors=0
 findings: none
-report (html): /out/acme-saas-external-2026-11-3ba1c065-5d76-4ff1-9b86-a400b267ca9d.html
+report (html): /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/acme-saas-external-2026-11.audit.jsonl
 ```

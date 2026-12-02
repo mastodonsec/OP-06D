@@ -46,7 +46,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
 from op06d.audit import AuditEntry
 from op06d.redaction import scrub_text
 
-__all__ = ["MODES", "ActivityEvent", "ActivityStream", "clean", "format_line", "paint", "use_colour"]
+__all__ = ["ANSWER_CHARS", "clip_answer", "say_answer", "MODES", "ActivityEvent", "ActivityStream", "clean", "format_line", "paint", "use_colour"]
 
 MODES = ("text", "jsonl")
 HEARTBEAT_S = 60.0
@@ -78,6 +78,22 @@ def clean(value: object, limit: int = FIELD_CHARS) -> str:
             out.append(ch)
     text = _SPACE.sub(" ", "".join(out)).strip()
     return text if len(text) <= limit else text[: max(limit - 3, 1)] + "..."
+
+
+ANSWER_CHARS = 40  # an operator's answer as shown and recorded
+
+
+def clip_answer(text: str) -> str:
+    """An operator's answer as it may be shown or recorded: printable, one line,
+    secrets redacted, at most ``ANSWER_CHARS`` characters."""
+    return clean(scrub_text(text), ANSWER_CHARS)
+
+
+def say_answer(text: str | None) -> str:
+    """`` (answer: "...")`` for an answer that was read, ``""`` for none."""
+    if text is None:
+        return ""
+    return f" (answer: {json.dumps(clip_answer(text), ensure_ascii=False)})"
 
 
 def _utcnow() -> datetime:
@@ -439,8 +455,9 @@ class ActivityStream:
                             **common)
         elif ev == "approval":
             asked = _needs(p.get("approval"))
+            read = p.get("answer_read")
             self._audit(e, "approve", f"{label} {'approved' if e.allowed else 'declined'} {tool} {target}"
-                        + (f" {asked}" if asked else ""),
+                        + (f" {asked}" if asked else "") + say_answer(read if isinstance(read, str) else None),
                         outcome="approved" if e.allowed else "declined",
                         colour="magenta", **common)
         elif ev == "injection_flag":
@@ -461,13 +478,15 @@ class ActivityStream:
                         outcome=reason)
         elif ev == "run_brief":
             source = clean(p.get("source"), 20)
+            read = p.get("answer_read")
+            said = say_answer(read if isinstance(read, str) else None)
             if e.allowed:
                 n = p.get("actions")
                 if n is None:
                     what = "the planner loop starts"
                 else:
                     what = f"{n} action(s), plan sha256 {clean(p.get('plan_sha256'), 64)[:12]}"
-                self._audit(e, "brief", f"RUN NOW from {source}: {what}", outcome="run_now", colour="green",
+                self._audit(e, "brief", f"RUN NOW from {source}{said}: {what}", outcome="run_now", colour="green",
                             answered_by=source, actions=n, plan_sha256=p.get("plan_sha256"))
             else:
                 why = reason[len("EXIT: "):] if reason.startswith("EXIT: ") else reason
