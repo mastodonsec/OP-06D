@@ -8,6 +8,11 @@ resolve-once DNS), the nmap and nuclei wrappers (via ``GatedToolbox`` only -
 this module imports no concrete tool class), the audit log, the normalizer,
 the evidence store, and the report renderer.
 
+``op06d plan --engagement <file>`` is the preflight: what ``run`` would do
+with the same engagement and planner options, computed by ``preflight_engagement``
+(``op06d.preflight``) without running a tool, calling a model, taking a rate
+slot or writing anything.
+
 The console entry point (``pyproject.toml``: ``op06d = "op06d.cli:main"``)
 is ``main()`` below.
 
@@ -52,9 +57,11 @@ from op06d.llm import (
     LLMConfigError,
     LLMSettings,
     build_llm,
+    validate_local_endpoint,
 )
 from op06d.normalize import normalize_execution_result
 from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN
+from op06d.preflight import Preflight, compute_preflight, render_preflight
 from op06d.redaction import scrub_text
 from op06d.report import SEVERITY_ORDER, build_report
 from op06d.resolve import Resolver, system_resolver
@@ -73,7 +80,8 @@ from op06d.tools import (
 )
 
 __all__ = [
-    "plan_recon", "RunSummary", "run_engagement", "build_parser", "main", "PlannerPolicyError",
+    "plan_recon", "RunSummary", "run_engagement", "preflight_engagement", "build_parser", "main",
+    "PlannerPolicyError",
     "PLANNERS", "DEFAULT_LLM_LIMITS",
 ]
 
@@ -194,6 +202,85 @@ def _select_approver(
     return ConsoleApprover(timeout=timeout)
 
 
+def _planner_settings(eng: Engagement, planner_mode: str,
+                      llm_settings: LLMSettings | None) -> LLMSettings | None:
+    """The resolved LLM settings for ``--planner llm`` (None for the fixed
+    planner), refused when the engagement does not allow the provider. Shared
+    by ``run`` and ``plan`` so both refuse the same settings the same way."""
+    if planner_mode != "llm":
+        return None
+    if llm_settings is None:
+        raise PlannerPolicyError("--planner llm needs an LLM provider (--llm-provider)")
+    if not eng.provider_allowed(llm_settings.provider):
+        allowed = (
+            f"planner.allowed_providers: {list(eng.planner.allowed_providers)}" if eng.planner
+            else "no planner block, so only 'local' is allowed; add it to "
+                 "planner.allowed_providers in the engagement file"
+        )
+        raise PlannerPolicyError(
+            f"the engagement does not allow the {llm_settings.provider!r} LLM provider ({allowed})"
+        )
+    try:
+        return llm_settings.resolved()
+    except LLMConfigError as exc:
+        raise PlannerPolicyError(str(exc)) from None
+
+
+def preflight_engagement(
+    engagement_path: str | Path,
+    *,
+    planner_mode: str = "fixed",
+    template_dir: str | None = None,
+    templates_pin: str = "",
+    tools: Iterable[Tool] | None = None,
+    llm_settings: LLMSettings | None = None,
+    limits: RunLimits | None = None,
+    max_iterations: int = DEFAULT_LLM_LIMITS["max_iterations"],
+    resolver: Resolver | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> Preflight:
+    """What ``run_engagement`` would do with these arguments, without doing it:
+    the same engagement validation, planner settings, tools, gate and plan, and
+    for each planned action the decision the run would make before its tool
+    runs (``op06d.preflight``). No tool runs, no model is built or called, no
+    rate slot is taken and nothing is written. ``tools``, ``resolver`` and
+    ``clock`` are injection points for tests."""
+    if planner_mode not in PLANNERS:
+        raise PlannerPolicyError(f"planner must be one of {PLANNERS}")
+    eng = load_engagement(engagement_path)
+    settings = _planner_settings(eng, planner_mode, llm_settings)
+    if settings is not None and settings.provider == "local":
+        try:  # the check the run's local model adapter makes; it sends nothing
+            validate_local_endpoint(settings.endpoint or "", settings.allowed_private)
+        except LLMConfigError as exc:
+            raise PlannerPolicyError(scrub_text(str(exc))) from None
+    toolset = list(tools) if tools is not None else default_tools(
+        eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin,
+    )
+    run_limits = None
+    if settings is not None:
+        run_limits = limits or RunLimits(
+            max_actions=DEFAULT_LLM_LIMITS["max_actions"],
+            max_wall_clock_seconds=DEFAULT_LLM_LIMITS["max_wall_clock_seconds"],
+            max_tokens=DEFAULT_LLM_LIMITS["max_tokens"],
+            max_output_tokens=settings.max_output_tokens,
+        )
+    kwargs: dict = {}
+    if clock is not None:
+        kwargs["now"] = clock
+    try:
+        return compute_preflight(
+            eng,
+            # The toolbox the run builds, on the preview's gate and a log that refuses every
+            # write; its approver never says yes, and only preview/describe are called on it.
+            lambda gate, log: GatedToolbox(eng, gate, log, toolset, approver=DenyAllApprover()),
+            resolver=resolver or system_resolver, planner=planner_mode, llm_settings=settings,
+            limits=run_limits, max_iterations=max_iterations, **kwargs,
+        )
+    except ValueError as exc:  # the run's own settings checks (e.g. context too small)
+        raise PlannerPolicyError(str(exc)) from None
+
+
 def run_engagement(
     engagement_path: str | Path,
     out_dir: str | Path,
@@ -263,23 +350,7 @@ def run_engagement(
         prepare_output_dir(out_dir, require_volume=require_output_volume)
     eng = load_engagement(engagement_path)
 
-    settings: LLMSettings | None = None
-    if planner_mode == "llm":
-        if llm_settings is None:
-            raise PlannerPolicyError("--planner llm needs an LLM provider (--llm-provider)")
-        if not eng.provider_allowed(llm_settings.provider):
-            allowed = (
-                f"planner.allowed_providers: {list(eng.planner.allowed_providers)}" if eng.planner
-                else "no planner block, so only 'local' is allowed; add it to "
-                     "planner.allowed_providers in the engagement file"
-            )
-            raise PlannerPolicyError(
-                f"the engagement does not allow the {llm_settings.provider!r} LLM provider ({allowed})"
-            )
-        try:
-            settings = llm_settings.resolved()
-        except LLMConfigError as exc:
-            raise PlannerPolicyError(str(exc)) from None
+    settings = _planner_settings(eng, planner_mode, llm_settings)
 
     toolset = list(tools) if tools is not None else default_tools(
         eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin,
@@ -563,6 +634,30 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return summary.interrupted.exit_code if summary.interrupted else 0
 
 
+def _cmd_plan(args: argparse.Namespace) -> int:
+    """The preflight: what ``run`` would do, printed; nothing is sent or written."""
+    llm_kwargs: dict = {}
+    try:
+        chain = resolve_run_toolchain(
+            load_toolchain(), template_dir=args.template_dir, templates_pin=args.templates_pin,
+            nmap_version=None, nuclei_version=None,
+        )
+        if args.planner == "llm":
+            llm_kwargs = _llm_options(args)
+        elif any(getattr(args, a) is not None for a in _LLM_ONLY_ARGS):
+            raise PlannerPolicyError("LLM options need --planner llm")
+        preflight = preflight_engagement(
+            args.engagement, planner_mode=args.planner,
+            template_dir=chain.template_dir, templates_pin=chain.templates_pin, **llm_kwargs,
+        )
+    except (EngagementError, PlannerPolicyError, ToolchainError, OSError) as exc:
+        print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
+        return 2
+    for line in render_preflight(preflight):
+        print(line)
+    return 0
+
+
 _LLM_ONLY_ARGS = (
     "llm_provider", "model", "llm_endpoint", "llm_runtime", "llm_allow_private", "context_tokens",
     "max_output_tokens", "llm_timeout", "max_iterations", "max_actions", "max_wall_clock",
@@ -651,6 +746,41 @@ def _cmd_runs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_planner_options(p: argparse.ArgumentParser) -> None:
+    """The planner and LLM limit options, shared by ``run`` and ``plan``."""
+    plan = p.add_argument_group("planner (see docs/llm-planner.md)")
+    plan.add_argument("--planner", choices=PLANNERS, default="fixed",
+                      help="fixed: deterministic recon plan (default); llm: model-driven orchestrator")
+    plan.add_argument("--llm-provider", choices=PROVIDERS, default=None,
+                      help="anthropic (hosted; key from ANTHROPIC_API_KEY) or local")
+    plan.add_argument("--model", default=None, help="model name (provider default if omitted)")
+    plan.add_argument("--llm-endpoint", default=None,
+                      help="local provider base URL; loopback unless --llm-allow-private lists the IP")
+    plan.add_argument("--llm-runtime", choices=LOCAL_RUNTIMES, default=None,
+                      help="local server type for constrained output (default: ollama)")
+    plan.add_argument("--llm-allow-private", action="append", default=None, metavar="IP",
+                      help="private IP address the local endpoint may use (repeatable)")
+    plan.add_argument("--context-tokens", type=int, default=None,
+                      help="context size of the model in tokens (provider default if omitted)")
+    plan.add_argument("--max-output-tokens", type=int, default=None,
+                      help="per-reply output token cap")
+    plan.add_argument("--llm-timeout", type=float, default=None, help="per-request timeout, seconds")
+    limits_g = p.add_argument_group("llm run limits")
+    limits_g.add_argument("--max-iterations", type=int, default=None,
+                          help=f"default {DEFAULT_LLM_LIMITS['max_iterations']}")
+    limits_g.add_argument("--max-actions", type=int, default=None,
+                          help=f"tool invocations per run, default {DEFAULT_LLM_LIMITS['max_actions']}")
+    limits_g.add_argument("--max-wall-clock", type=float, default=None,
+                          help=f"seconds, default {DEFAULT_LLM_LIMITS['max_wall_clock_seconds']:.0f}")
+    limits_g.add_argument("--max-tokens", type=int, default=None,
+                          help=f"input+output tokens per run, default {DEFAULT_LLM_LIMITS['max_tokens']}")
+    limits_g.add_argument("--max-cost-usd", type=float, default=None, help="cost cap per run (USD)")
+    limits_g.add_argument("--price-input-per-mtok", type=float, default=None,
+                          help="USD per million input tokens (built in for known Anthropic models)")
+    limits_g.add_argument("--price-output-per-mtok", type=float, default=None,
+                          help="USD per million output tokens")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="op06d", description="OP-06D: the model proposes, the gate disposes.",
@@ -690,38 +820,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="live activity stream format: text (one line per event, default) or jsonl "
              "(one JSON object per event); the final summary follows either way",
     )
-    plan = run_p.add_argument_group("planner (see docs/llm-planner.md)")
-    plan.add_argument("--planner", choices=PLANNERS, default="fixed",
-                      help="fixed: deterministic recon plan (default); llm: model-driven orchestrator")
-    plan.add_argument("--llm-provider", choices=PROVIDERS, default=None,
-                      help="anthropic (hosted; key from ANTHROPIC_API_KEY) or local")
-    plan.add_argument("--model", default=None, help="model name (provider default if omitted)")
-    plan.add_argument("--llm-endpoint", default=None,
-                      help="local provider base URL; loopback unless --llm-allow-private lists the IP")
-    plan.add_argument("--llm-runtime", choices=LOCAL_RUNTIMES, default=None,
-                      help="local server type for constrained output (default: ollama)")
-    plan.add_argument("--llm-allow-private", action="append", default=None, metavar="IP",
-                      help="private IP address the local endpoint may use (repeatable)")
-    plan.add_argument("--context-tokens", type=int, default=None,
-                      help="context size of the model in tokens (provider default if omitted)")
-    plan.add_argument("--max-output-tokens", type=int, default=None,
-                      help="per-reply output token cap")
-    plan.add_argument("--llm-timeout", type=float, default=None, help="per-request timeout, seconds")
-    limits_g = run_p.add_argument_group("llm run limits")
-    limits_g.add_argument("--max-iterations", type=int, default=None,
-                          help=f"default {DEFAULT_LLM_LIMITS['max_iterations']}")
-    limits_g.add_argument("--max-actions", type=int, default=None,
-                          help=f"tool invocations per run, default {DEFAULT_LLM_LIMITS['max_actions']}")
-    limits_g.add_argument("--max-wall-clock", type=float, default=None,
-                          help=f"seconds, default {DEFAULT_LLM_LIMITS['max_wall_clock_seconds']:.0f}")
-    limits_g.add_argument("--max-tokens", type=int, default=None,
-                          help=f"input+output tokens per run, default {DEFAULT_LLM_LIMITS['max_tokens']}")
-    limits_g.add_argument("--max-cost-usd", type=float, default=None, help="cost cap per run (USD)")
-    limits_g.add_argument("--price-input-per-mtok", type=float, default=None,
-                          help="USD per million input tokens (built in for known Anthropic models)")
-    limits_g.add_argument("--price-output-per-mtok", type=float, default=None,
-                          help="USD per million output tokens")
+    _add_planner_options(run_p)
     run_p.set_defaults(func=_cmd_run)
+
+    plan_p = sub.add_parser(
+        "plan",
+        help="preflight: show what run would do with an engagement, without sending traffic "
+             "or writing anything",
+        description="Show what `op06d run` would do with this engagement now: the window, the "
+                    "intensity in force, and for the fixed planner every action in run order with "
+                    "the decision the run would make before the tool runs. No tool runs, no model "
+                    "is called, and nothing is written. Inside the window, names are resolved as "
+                    "the run resolves them; outside it, nothing is resolved.",
+    )
+    plan_p.add_argument("--engagement", required=True, help="path to the engagement YAML file")
+    plan_p.add_argument("--template-dir", default=None,
+                        help="pinned nuclei template directory, as for run (the image sets it)")
+    plan_p.add_argument("--templates-pin", default=None,
+                        help="label of the nuclei template set, as for run (the image sets it)")
+    _add_planner_options(plan_p)
+    plan_p.set_defaults(func=_cmd_plan)
 
     report_p = sub.add_parser(
         "report", help="render an already-stored run to a report (reuses op06d.report_render)",

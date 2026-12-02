@@ -47,9 +47,19 @@ traceability, tests with a stub LLM.
 
 The loop holds a `GatedToolbox` and nothing else that can run a tool. The
 toolbox keeps its tools in a private (name-mangled) attribute and its public API
-is exactly `describe()` (names and metadata, no callables) and `execute()`,
-which always calls `Gate.check` before `tool.run`. There is no accessor that
-returns a tool.
+is exactly `describe()` (names and metadata, no callables), `redact()`
+(parameters as written to the audit log), `preview()` and `execute()`.
+`execute()` always calls `Gate.check` before `tool.run`. There is no accessor
+that returns a tool.
+
+`preview(action)` answers what `execute` would decide for the action before its
+tool runs, by the same checks in the same order (the table below, then the
+approval reasons, then the gate's window and scope by `Gate.preview_decision`):
+refused, denied at the gate, needs approval, or allowed, with the reason. It
+writes no audit entry, takes no rate slot, never asks the operator and never runs
+a tool; it returns data only. `op06d plan`, the preflight, is built on it
+(`op06d.preflight`; see the
+[operator runbook's preflight](operator-runbook.md#4-preflight)).
 
 Python cannot make this absolute, so it is also asserted by tests: for ten kinds
 of denied action (out of scope, out of window, unknown tool, smuggled parameter,

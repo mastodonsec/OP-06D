@@ -10,6 +10,10 @@ There is no accessor that returns a tool, and the tools live in a name-mangled
 private attribute, so code holding a toolbox (the orchestrator loop) cannot
 invoke a tool without passing the gate. Python cannot make this absolute, so
 the property is also asserted by tests (a denied action's tool is never run).
+
+``preview(action)`` answers what ``execute`` would decide, by the same checks in
+the same order, without auditing, a rate slot, a prompt or the tool. It returns
+data (``ActionPreview``) and cannot run anything; ``op06d plan`` is built on it.
 Concrete tools (e.g. ``op06d.nmap_tool``) are constructed only by
 ``default_tools`` below; nothing else imports them.
 
@@ -224,6 +228,28 @@ class ExecutionResult:
     risk: Risk | None = None  # the invocation's risk
 
 
+PREVIEW_REFUSED = "refused"  # refused before the gate (validation, destructive, refusal_for)
+PREVIEW_DENIED = "denied"  # the gate would deny it (window, scope)
+PREVIEW_APPROVAL = "needs approval"  # the gate would allow it; the operator is asked
+PREVIEW_ALLOWED = "allowed"  # the gate would allow it; no approval needed
+
+
+@dataclass(frozen=True)
+class ActionPreview:
+    """What ``execute`` would decide for an action before running its tool.
+    Data only: nothing in it can run a tool."""
+
+    tool: str
+    target: str
+    parameters: dict[str, Any]  # redacted, as in the audit log
+    decision: str  # one of the PREVIEW_* values
+    reason: str  # the deny reason, the approval text, or the gate's allow reason
+    risk: Risk | None = None
+    approval_reasons: tuple[str, ...] = ()
+    scan_addresses: tuple[str, ...] = ()  # the pinned addresses for a hostname; () otherwise
+    stage: str = ""  # STAGE_TOOL for a refusal, the gate stage for a gate decision
+
+
 def redact_parameters(
     parameters: object, sensitive: Iterable[str] = ()
 ) -> dict[str, Any]:
@@ -419,6 +445,40 @@ class GatedToolbox:
                 executed=False,
             )
 
+    # -- preview: the same decision, nothing done ---------------------------------
+    def preview(self, action: ToolAction) -> ActionPreview:
+        """What ``execute`` would decide for ``action`` now, before its tool
+        runs: the same checks in the same order (validation, destructive
+        check, ``refusal_for``, approval reasons, then the gate's window and
+        scope by ``Gate.preview_decision``). It writes no audit entry, takes no
+        rate slot, never asks the operator and never runs a tool. The rate and
+        the operator's answer are decided only when the action runs. Never
+        raises: an error refuses the action."""
+        try:
+            return self.__preview(action)
+        except Exception as exc:
+            return ActionPreview(
+                str(getattr(action, "tool", "")), str(getattr(action, "target", "")), {},
+                PREVIEW_REFUSED, f"deny: toolbox error ({type(exc).__name__})", stage=STAGE_TOOL,
+            )
+
+    def __preview(self, action: ToolAction) -> ActionPreview:
+        tool_name = action.tool if isinstance(action, ToolAction) and isinstance(action.tool, str) else ""
+        target = action.target if isinstance(action, ToolAction) and isinstance(action.target, str) else ""
+        params = self.redact(action) if isinstance(action, ToolAction) else {}
+        refusal, _tool, risk, needs = self.__before_gate(action)
+        if refusal:
+            return ActionPreview(tool_name, target, params, PREVIEW_REFUSED, refusal, risk, stage=STAGE_TOOL)
+        decision = self.__gate.preview_decision(action.target)  # no audit, no rate token
+        if not decision.allowed:
+            return ActionPreview(tool_name, target, params, PREVIEW_DENIED, decision.reason, risk, needs,
+                                 decision.resolved_ips, decision.stage)
+        if needs:
+            return ActionPreview(tool_name, target, params, PREVIEW_APPROVAL, approval_text(needs), risk,
+                                 needs, decision.resolved_ips, decision.stage)
+        return ActionPreview(tool_name, target, params, PREVIEW_ALLOWED, decision.reason, risk, (),
+                             decision.resolved_ips, decision.stage)
+
     def __sink(self, action: ToolAction, iteration: int, event: str | None = None,
                approval: tuple[str, ...] = ()):
         kwargs = {} if event is None else {"event": event}
@@ -481,26 +541,34 @@ class GatedToolbox:
         except Exception:
             return True
 
-    def __execute(self, action: ToolAction, iteration: int) -> ExecutionResult:
-        sink = self.__sink(action, iteration)
-
+    def __before_gate(self, action: ToolAction) -> tuple[str | None, Tool | None, Risk | None, tuple[str, ...]]:
+        """The checks before the gate, in order: validation, the destructive
+        check, the tool's ``refusal_for``, then the approval reasons. Returns
+        ``(refusal, tool, risk, needs)``; ``refusal`` is the ``deny: ...``
+        reason when the action is refused here. ``execute`` and ``preview``
+        both use it, so they cannot disagree on the order."""
         problem = self.__validate(action)
         if problem:
-            return self.__refuse(action, sink, f"deny: {problem}")
+            return f"deny: {problem}", None, None, ()
         tool = self.__tools[action.tool]
         risk = self.__invocation_risk(tool, action.parameters)
         if (self.__invocation_destructive(tool, action.parameters)
                 and not self.__destructive_ok):
-            return self.__refuse(
-                action, sink,
-                "deny: action is destructive and the engagement does not permit destructive actions",
-            )
+            return ("deny: action is destructive and the engagement does not permit destructive actions",
+                    tool, risk, ())
         refusal = self.__tool_refusal(tool, action.parameters)
         if refusal:  # before the gate: no rate slot, no approval prompt
-            return self.__refuse(action, sink, f"deny: {refusal}")
+            return f"deny: {refusal}", tool, risk, ()
+        return None, tool, risk, self.__approval_reasons(tool, action.parameters, risk)
 
-        needs = self.__approval_reasons(tool, action.parameters, risk)
-        gate_sink = self.__sink(action, iteration, approval=needs) if needs else sink
+    def __execute(self, action: ToolAction, iteration: int) -> ExecutionResult:
+        sink = self.__sink(action, iteration)
+
+        refusal, tool, risk, needs = self.__before_gate(action)
+        if refusal:
+            return self.__refuse(action, sink, refusal)
+        assert tool is not None and risk is not None
+        gate_sink =self.__sink(action, iteration, approval=needs) if needs else sink
         decision = self.__gate.check(action.target, audit=gate_sink)  # <- the gate
         if not decision.allowed:
             outcome = Outcome.RATE_LIMITED if decision.stage == DENIED_RATE else Outcome.DENIED

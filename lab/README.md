@@ -191,12 +191,41 @@ wrote /captures/engagement.now.yaml (window 2026-11-20T02:25:04Z .. 2026-11-20T0
 
 If a session outlasts the window, run it again.
 
-## 6. Run OP-06D
+## 6. Preview and run OP-06D
 
 The fixed planner runs, through the gate, an nmap service scan once per address and a
 nuclei default-tag scan per host. The lab scope lists each target by name and by IP, so
-each address gets one nmap scan, and nuclei scans the hostname: 4 actions. Before any
-action it prints which entries share an address and what it plans.
+each address gets one nmap scan, and nuclei scans the hostname: 4 actions.
+
+First preview it. `op06d plan` shows every action the run will take and what the run
+will decide for it, without scanning anything or writing any file:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d plan --engagement /captures/engagement.now.yaml
+```
+
+**Expected output** (your times differ):
+
+```
+preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
+window: open, closes in 3h59m (at 2026-12-02T06:33:54+00:00)
+intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
+dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 nuclei
+[1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
+op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
+```
+
+Then run it. Before any action it prints which entries share an address and what it
+plans; the four actions are the four the preview listed, in the same order.
 
 PowerShell 7 or bash / zsh:
 

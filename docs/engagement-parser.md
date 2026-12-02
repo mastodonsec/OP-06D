@@ -193,8 +193,9 @@ its own nmap and nuclei actions and the gate refuses them.
   Two hostnames on one address are two named virtual hosts and each gets its
   own nuclei scan.
 
-Before any action, `op06d run` shows one line per group and the action
-totals in its activity stream, for example:
+`op06d plan` (the preflight) prints the same group lines, the action totals and
+each action without running anything. Before any action, `op06d run` shows one
+line per group and the action totals in its activity stream, for example:
 
 ```
 04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)

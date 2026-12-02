@@ -23,7 +23,8 @@ Tags: `<version>` and `<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`. Pin by digest
 ## What the image does for you
 
 - **Entrypoint `op06d`, under tini.** `docker run IMAGE version` prints OP-06D's
-  version and the tool pins; `docker run IMAGE run ...` runs an engagement. The
+  version and the tool pins; `docker run IMAGE plan ...` previews an engagement
+  without sending traffic or writing anything; `docker run IMAGE run ...` runs it. The
   entrypoint is `/usr/bin/tini -- op06d`: tini is PID 1, passes SIGINT (Ctrl+C on an
   attached `docker run`) and SIGTERM (`docker stop`) on to op06d, and reaps the tool
   processes. op06d handles both signals the same way: it stops the running nmap or
@@ -32,8 +33,8 @@ Tags: `<version>` and `<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`. Pin by digest
   10 seconds; `docker stop -t <seconds>` allows longer, for a PDF report. A second
   signal makes it exit at once. See
   [Stopping a run](operator-runbook.md#stopping-a-run).
-- **Baked toolchain.** `op06d run` uses the image's template directory and
-  records the image's nmap, nuclei and template versions in the report, so you
+- **Baked toolchain.** `op06d run` (and `op06d plan`) uses the image's template
+  directory, and `run` records the image's nmap, nuclei and template versions in the report, so you
   pass none of `--template-dir`, `--templates-pin`, `--nmap-version`,
   `--nuclei-version`. A flag that names something else is refused (the report
   must not claim versions that did not run).
