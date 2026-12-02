@@ -1,0 +1,296 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Preflight: what an engagement would do, without sending traffic.
+
+``compute_preflight`` builds the same gate, toolbox and plan a run builds and
+asks, for each planned action, what the run would decide before the tool runs
+(``GatedToolbox.preview``): refused before the gate, denied at the gate, needs
+approval, or allowed. ``render_preflight`` turns that into console lines.
+``op06d plan`` prints them; the two are separate so another command can show
+the same preview.
+
+What it never does: run a tool, call a model, take a rate slot, ask the
+operator, or write a file. The caller builds the toolbox from the gate and the
+audit log this module hands it: a log that refuses every write. Only
+``preview`` and ``describe`` are called on that toolbox.
+
+DNS: inside the window, the fixed planner's names are resolved exactly as a
+run resolves them (``Gate.preview``, resolve-once), so the plan groups entries
+by address as the run will. Outside the window nothing is resolved and every
+entry is planned on its own, as a run started then would. The LLM planner's
+targets are chosen at run time, so nothing is resolved for it.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Sequence
+
+from op06d.activity import clean
+from op06d.audit import AuditError
+from op06d.engagement import Engagement
+from op06d.gate import Gate
+from op06d.limits import window_problem
+from op06d.orchestrator import CHARS_PER_TOKEN, Orchestrator, RunLimits
+from op06d.targets import TargetPlan, plan_targets
+from op06d.tools import (
+    PREVIEW_ALLOWED,
+    PREVIEW_APPROVAL,
+    PREVIEW_DENIED,
+    PREVIEW_REFUSED,
+    ActionPreview,
+    GatedToolbox,
+)
+
+__all__ = [
+    "WINDOW_OPEN", "WINDOW_NOT_OPEN", "WINDOW_CLOSED", "WINDOW_UNUSABLE",
+    "Preflight", "compute_preflight", "render_preflight", "window_state",
+]
+
+WINDOW_OPEN = "open"
+WINDOW_NOT_OPEN = "not open yet"
+WINDOW_CLOSED = "closed"
+WINDOW_UNUSABLE = "unusable"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class _NoAuditLog:
+    """Stands in for the audit log: a preview writes nothing, so every write fails."""
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise AuditError("a preflight writes no audit log")
+        return refuse
+
+
+class _NoModel:
+    """Stands in for the model: a preflight never calls it."""
+
+    last_usage = None
+
+    def complete(self, system: str, messages: list[dict]) -> str:
+        raise RuntimeError("a preflight never calls the model")
+
+
+def _span(seconds: float) -> str:
+    seconds = max(int(seconds), 0)
+    days, rest = divmod(seconds, 86_400)
+    hours, rest = divmod(rest, 3_600)
+    minutes = rest // 60
+    if days:
+        return f"{days}d{hours}h"
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    return f"{minutes}m" if minutes else f"{seconds}s"
+
+
+def window_state(engagement: Engagement, now: datetime) -> tuple[str, str]:
+    """``(state, text)`` for the engagement's authorized window at ``now``."""
+    window = engagement.authorization.window
+    problem = window_problem(window)
+    if problem:
+        return WINDOW_UNUSABLE, f"unusable ({problem}): every action is refused"
+    start, end = window
+    if now < start:
+        return WINDOW_NOT_OPEN, (f"not open yet, opens in {_span((start - now).total_seconds())} "
+                                 f"(at {start.isoformat()}, closes at {end.isoformat()})")
+    if now >= end:
+        return WINDOW_CLOSED, f"closed, ended {_span((now - end).total_seconds())} ago (at {end.isoformat()})"
+    return WINDOW_OPEN, f"open, closes in {_span((end - now).total_seconds())} (at {end.isoformat()})"
+
+
+@dataclass(frozen=True)
+class Preflight:
+    engagement: Engagement
+    now: datetime
+    planner: str  # "fixed" or "llm"
+    window: str  # one of the WINDOW_* states
+    window_text: str
+    intensity: dict[str, Any]
+    resolved: bool  # names were resolved (fixed planner, window open)
+    pins: tuple[tuple[str, tuple[str, ...]], ...]  # hostname -> pinned addresses, in order
+    plan: TargetPlan | None  # fixed planner
+    actions: tuple[ActionPreview, ...]  # fixed planner, in run order
+    tools: tuple[dict[str, Any], ...]  # what the toolbox offers (the LLM planner's tools)
+    llm: dict[str, Any] | None = None  # LLM planner: provider, model, endpoint, context, limits
+
+    def counts(self) -> dict[str, int]:
+        out = {PREVIEW_ALLOWED: 0, PREVIEW_APPROVAL: 0, PREVIEW_REFUSED: 0, PREVIEW_DENIED: 0}
+        for a in self.actions:
+            out[a.decision] = out.get(a.decision, 0) + 1
+        return out
+
+
+def compute_preflight(
+    engagement: Engagement,
+    make_toolbox: Callable[[Gate, Any], GatedToolbox],
+    *,
+    resolver: Callable[[str], Sequence[str]],
+    planner: str = "fixed",
+    llm_settings: Any = None,
+    limits: RunLimits | None = None,
+    max_iterations: int = 25,
+    now: Callable[[], datetime] = _utcnow,
+) -> Preflight:
+    """The preview of ``engagement`` as a run would see it now.
+    ``make_toolbox(gate, log)`` builds the toolbox the run would build, on the
+    gate and the (write-refusing) audit log given. ``resolver`` is the run's
+    resolver; the gate calls it, once per name, only inside the window. For the
+    LLM planner pass the resolved ``llm_settings``, ``limits`` and
+    ``max_iterations`` the run would use; the same settings errors are raised
+    (``ValueError``), and the model is never built or called."""
+    if planner not in ("fixed", "llm"):
+        raise ValueError("planner must be 'fixed' or 'llm'")
+    at = now()
+    state, text = window_state(engagement, at)
+    pins: list[tuple[str, tuple[str, ...]]] = []
+    gate = Gate(engagement, resolver=resolver, now=lambda: at,
+                audit_pin=lambda host, ips: pins.append((host, tuple(ips))))
+    box = make_toolbox(gate, _NoAuditLog())
+    intensity = {
+        "max_rps": engagement.intensity.max_rps,
+        "approve_ports_over": engagement.intensity.approve_ports_over,
+        "name_and_ip": engagement.intensity.name_and_ip,
+        "destructive": bool(engagement.intensity.destructive),
+    }
+    described = tuple(box.describe())
+
+    if planner == "fixed":
+        plan = plan_targets(engagement, gate.preview)
+        actions = tuple(box.preview(a) for a in plan.actions)
+        return Preflight(engagement, at, planner, state, text, intensity, state == WINDOW_OPEN,
+                         tuple(pins), plan, actions, described)
+
+    if llm_settings is None:
+        raise ValueError("the LLM planner needs its settings")
+    run_limits = limits or RunLimits(max_output_tokens=llm_settings.max_output_tokens)
+    # The run's own settings checks (iterations, context size against the system
+    # prompt), with a model that is never called and a log that is never written.
+    Orchestrator(engagement, _NoModel(), box, _NoAuditLog(),  # type: ignore[arg-type]
+                 max_iterations=max_iterations, limits=run_limits,
+                 context_budget_chars=llm_settings.context_tokens * CHARS_PER_TOKEN)
+    llm = {
+        "provider": llm_settings.provider, "model": llm_settings.model,
+        "endpoint_class": llm_settings.endpoint_class,
+        "endpoint": llm_settings.endpoint if llm_settings.provider == "local" else None,
+        "context_tokens": llm_settings.context_tokens,
+        "limits": {"max_iterations": max_iterations, **run_limits.as_dict()},
+    }
+    return Preflight(engagement, at, planner, state, text, intensity, False, (), None, (), described, llm)
+
+
+# --- rendering -----------------------------------------------------------------------
+
+def _params(params: dict[str, Any]) -> str:
+    if not params:
+        return "defaults"
+    parts = []
+    for k, v in params.items():
+        if isinstance(v, (list, tuple)):
+            v = ",".join(str(x) for x in v)
+        parts.append(f"{k}={v}")
+    return clean(" ".join(parts), 160)
+
+
+def _is_address(target: str) -> bool:
+    try:
+        ipaddress.ip_network(target, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+def _deny(reason: str) -> str:
+    return clean(reason[len("deny: "):] if reason.startswith("deny: ") else reason, 300)
+
+
+def _decision(a: ActionPreview) -> str:
+    if a.decision == PREVIEW_ALLOWED:
+        return "allowed"
+    if a.decision == PREVIEW_APPROVAL:
+        return f"needs approval ({clean('; '.join(a.approval_reasons), 200)})"
+    if a.decision == PREVIEW_REFUSED:
+        return f"refused: {_deny(a.reason)}"
+    return f"denied at the gate: {_deny(a.reason)}"
+
+
+def _action_line(n: int, total: int, a: ActionPreview, resolved: bool) -> str:
+    target = clean(a.target, 100)
+    if a.scan_addresses:
+        where = f" ({', '.join(clean(ip, 45) for ip in a.scan_addresses)})"
+    elif not _is_address(a.target) and not resolved:
+        where = " (not resolved)"
+    else:
+        where = ""
+    risk = f" risk={a.risk.name}" if a.risk is not None else ""
+    return f"[{n}/{total}] {clean(a.tool, 40)} {target}{where} {_params(a.parameters)}{risk}: {_decision(a)}"
+
+
+def _summary(p: Preflight) -> str:
+    c = p.counts()
+    n = len(p.actions)
+    return (f"{n} action{'' if n == 1 else 's'}: {c[PREVIEW_ALLOWED]} allowed, "
+            f"{c[PREVIEW_APPROVAL]} need approval, {c[PREVIEW_REFUSED]} refused, "
+            f"{c[PREVIEW_DENIED]} denied at the gate")
+
+
+def render_preflight(p: Preflight) -> list[str]:
+    """The preview as console lines."""
+    eng = p.engagement
+    i = p.intensity
+    lines = []
+    if p.planner == "fixed":
+        lines.append(f"preflight: {clean(eng.engagement, 64)}, fixed planner; nothing is sent to the "
+                     "targets and nothing is written")
+    else:
+        lines.append(f"preflight: {clean(eng.engagement, 64)}, llm planner; the model is not called, "
+                     "nothing is sent to the targets and nothing is written")
+    lines.append(f"window: {p.window_text}")
+    lines.append(f"intensity: max_rps={i['max_rps']} approve_ports_over={i['approve_ports_over']} "
+                 f"name_and_ip={i['name_and_ip']} destructive={str(i['destructive']).lower()}")
+
+    if p.planner == "llm":
+        assert p.llm is not None
+        llm = p.llm
+        where = f"{llm['endpoint_class']} endpoint" + (f" {clean(llm['endpoint'], 100)}" if llm["endpoint"] else "")
+        lines.append(f"planner: {llm['provider']}/{clean(llm['model'], 60)} ({where}), "
+                     f"context {llm['context_tokens']} tokens")
+        lines.append("limits: " + " ".join(f"{k}={v}" for k, v in llm["limits"].items()))
+        lines.append("scope: in scope " + ", ".join(clean(e, 100) for e in eng.scope.in_scope)
+                     + ("; out of scope " + ", ".join(clean(e, 100) for e in eng.scope.out_of_scope)
+                        if eng.scope.out_of_scope else ""))
+        offered = "; ".join(
+            f"{clean(t['name'], 40)} (risk {t['risk']}; parameters: {', '.join(t['parameters']) or 'none'})"
+            for t in p.tools)
+        lines.append(f"tools offered to the model: {offered or 'none'}")
+        lines.append("dns: not resolved: the model chooses its targets at run time")
+        lines.append("actions: chosen by the model at run time; each goes through the same checks "
+                     "(refusal, gate, approval) when it is proposed")
+        return lines
+
+    assert p.plan is not None
+    if p.resolved:
+        if p.pins:
+            pinned = "; ".join(f"{clean(h, 100)} -> {', '.join(clean(ip, 45) for ip in ips)}"
+                               for h, ips in p.pins)
+            lines.append(f"dns: resolved as the run resolves them, once per name: {pinned}")
+        else:
+            lines.append("dns: no in-scope name needed resolving")
+    else:
+        lines.append("dns: not resolved: the window is not open, so no name was resolved and "
+                     "entries are not grouped by address")
+    lines.extend(clean(g.notice(), 400) for g in p.plan.groups)
+    lines.append(p.plan.plan_line())
+    total = len(p.actions)
+    lines.extend(_action_line(n, total, a, p.resolved) for n, a in enumerate(p.actions, start=1))
+    lines.append(_summary(p))
+    if p.window == WINDOW_NOT_OPEN:
+        lines.append("Run op06d plan again inside the window to see the addresses and how entries "
+                     "are grouped.")
+    lines.append("op06d run decides each action again when it runs it, and also applies the rate "
+                 "cap and asks for the approvals listed.")
+    return lines

@@ -16,6 +16,23 @@ The model proposes one action at a time, and every proposal goes through
 `Gate.check`, operator approval, run, sanitize, record). The model has no other way to reach a tool. Nothing it emits
 can widen scope, extend the window, raise the rate or skip approval.
 
+To preview an LLM run, give `op06d plan` the same planner options as `run`. It
+checks them as `run` does, but builds no model adapter, calls no model and needs no
+API key; it shows what the model will be offered, and says the actions are chosen
+at run time. In the lab:
+
+```
+preflight: rc-lab-2026-11, llm planner; the model is not called, nothing is sent to the targets and nothing is written
+window: open, closes in 3h57m (at 2026-12-02T06:33:54+00:00)
+intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
+planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint http://127.0.0.1:11434), context 8192 tokens
+limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
+scope: in scope juice-shop.lab, dvwa.lab, 172.31.77.10, 172.31.77.11; out of scope 172.31.77.20
+tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
+dns: not resolved: the model chooses its targets at run time
+actions: chosen by the model at run time; each goes through the same checks (refusal, gate, approval) when it is proposed
+```
+
 On the console, each step shows as it happens: a `propose` line with the action and
 the model's stated reason (stripped of control characters and escape sequences, and
 cut short when long), then the gate's decision, the action's start and its end. A

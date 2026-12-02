@@ -235,19 +235,12 @@ public interactsh servers, IP addresses, wildcards, URLs and paths are refused
 
 ## 4. Preflight
 
-There is no dry run. The `op06d` command has four subcommands, `version`, `run`,
-`report` and `runs`, and `run` starts acting as soon as the window is open: the first
-action is decided right after the `plan` line is printed.
+The `op06d` command has five subcommands: `version`, `plan`, `run`, `report` and
+`runs`. `run` starts acting as soon as the window is open: the first action is decided
+right after its `plan` line is printed. `op06d plan` is the preflight: it shows what
+`run` would do with the same engagement file and options, and does none of it.
 
-Starting a run before the window opens does not preview it. Before the window the
-gate resolves nothing, so the fixed planner plans every entry on its own (no address
-grouping, no `scope` lines) and every action is refused at the gate; the LLM planner
-ends at once with `window_not_open`. Either way the run writes an audit log, an
-evidence store and a report into `out`, none of which shows what the real run will do.
-
-The preflight is therefore a set of checks you make by eye.
-
-Before you start the run, against the signed authorization:
+First check the engagement file by eye, against the signed authorization:
 
 - `engagement`, `client`, `signed_scope_ref` and `authorized_by` are this engagement's.
 - `window` is the agreed window, in UTC, and the scanning host's clock is right.
@@ -260,35 +253,92 @@ Before you start the run, against the signed authorization:
 - You are on the agreed source IP, `out` is new, empty and yours, and the stop
   contact can reach you.
 
-As the run starts (fixed planner), read the lines its activity stream prints before any
-action:
+Then run `op06d plan` from the working directory, on the scanning host, inside the
+window and just before `run`. It needs no `out` directory and writes nothing.
 
-```
-04:08:39Z  run      84c678b2-869a-4a5c-a982-345b0ac36c67 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-01T08:08:39+00:00 max_rps=50
-04:08:39Z  dns      juice-shop.lab pinned to 172.31.77.10
-04:08:39Z  dns      dvwa.lab pinned to 172.31.77.11
-04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-04:08:39Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-04:08:39Z  plan     2 nmap + 2 nuclei
+bash (Linux):
+
+```bash
+docker run --rm   --network host   --user "$(id -u):$(id -g)"   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro"   ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478   plan --engagement engagement.yaml
 ```
 
-- The `run` line carries the engagement, the window end and `max_rps` in force. Each
-  `dns` line is a hostname and the address the gate pinned for it: check those
-  addresses are the client's.
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
+  plan --engagement engagement.yaml
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro"   ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478   plan --engagement engagement.yaml
+```
+
+It runs no tool, calls no model, takes no rate slot, asks for no approval and writes
+no audit log, evidence store or report. The only traffic it can cause is the DNS
+lookups the run itself makes: inside the window it resolves each in-scope name once,
+exactly as the run does, using the same network as the run (so use the same
+`docker run` network options). A fixed-planner preflight in the lab:
+
+```
+preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
+window: open, closes in 3h59m (at 2026-12-02T06:33:54+00:00)
+intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
+dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 nuclei
+[1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
+op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
+```
+
+- `window` says whether the window is open (and when it closes), not open yet (and
+  when it opens) or closed.
+- `intensity` is the engagement's `max_rps`, `approve_ports_over`, `name_and_ip` and
+  `destructive` in force.
+- `dns` lists each hostname and the address it resolved to: check those addresses are
+  the client's.
 - One `scope` line appears for each set of entries that share an address, and for
   each entry inside a listed range. A host you listed by name and by IP that has no
   `scope` line did not resolve to that IP from the scanning host.
 - `plan` counts the actions: one nmap per address or range, and nuclei per hostname
-  (and per IP, as `name_and_ip` decides). A count higher than you expect usually means
-  a hostname did not resolve or the window is not open; those actions are refused at
-  the gate.
-- The audit log's opening entries (step 5) show what the gate pinned:
-  `log_opened` carries the authorization, scope and intensity in force, and each
-  `dns_pinned` entry the address a hostname resolved to. Check those addresses are
-  the client's.
+  (and per IP, as `name_and_ip` decides).
+- Each numbered line is one action, in the order the run takes them: tool, target, the
+  address it would scan, its parameters (redacted as in the audit log), its risk, and
+  what the run would decide before the tool runs: `allowed`; `needs approval` with the
+  reasons (you will be asked during the run); `refused` with the reason (for example a
+  destructive action, or an nmap scan too slow for `max_rps`, `profile_too_slow`); or
+  `denied at the gate` with the reason (outside the window, or out of scope).
+- The last count line totals those decisions. The rate cap and your answers to the
+  approval prompts are decided only when the run reaches each action.
 
-If anything is wrong, stop the run at once (step 5) and tell the stop contact if any
-action had already been allowed.
+Before the window opens, `op06d plan` resolves nothing: it says
+`dns: not resolved: the window is not open, ...`, plans every entry on its own (no
+address grouping, no `scope` lines, each hostname `(not resolved)`) and shows every
+action `denied at the gate` with the window's start. Run it again inside the window to
+see the addresses and the grouping the run will use.
+
+With the LLM planner, pass the same planner options you will give `run` (for example
+`--planner llm --llm-provider local` and the endpoint options). The preflight checks
+them as `run` does, without calling the model or needing an API key, and shows the
+window, the intensity, the model and its context size, the run limits, the scope, and
+the tools the model will be offered; the actions are chosen by the model at run time.
+
+`op06d plan` exits with status 0 when it printed the plan, even if actions would be
+denied, and with status 2 and one `error: ...` line for an invalid engagement file or
+options, as `run` does.
+
+When you start the run (step 5), its activity stream prints the same `dns`, `scope` and
+`plan` lines before the first action. The run resolves the names again when it starts:
+check they match the preflight. If anything is wrong, stop the run at once (step 5) and
+tell the stop contact if any action had already been allowed.
 
 ## 5. Run and monitor
 

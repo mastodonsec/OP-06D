@@ -248,10 +248,11 @@ outbound scanning.
 
 ## Usage
 
-OP-06D is driven by a single declarative **engagement file** and one command. The
-engagement file *is* the authorization boundary — it names the authorized targets, the
-rate cap, and the window, and the gate enforces exactly what it says. For a live
-engagement, follow the [operator runbook](docs/operator-runbook.md) from start to end.
+OP-06D is driven by a single declarative **engagement file** and two commands:
+`op06d plan` shows what the engagement would do and sends nothing, and `op06d run`
+does it. The engagement file *is* the authorization boundary — it names the authorized
+targets, the rate cap, and the window, and the gate enforces exactly what it says. For a
+live engagement, follow the [operator runbook](docs/operator-runbook.md) from start to end.
 
 Run it from a directory holding your `engagement.yaml`. The engagement file is mounted
 read-only and a local `out` directory is mounted at `/out`. Create `out` before the run,
@@ -268,6 +269,20 @@ bash (Linux):
 
 ```bash
 mkdir -p out
+```
+
+Preview it (no traffic to the targets, nothing written; the same host networking, so
+names resolve as they will for the run):
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network host \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
+  plan --engagement engagement.yaml
 ```
 
 Run the engagement:
@@ -303,6 +318,26 @@ bash / zsh (macOS):
 mkdir -p out
 ```
 
+Preview it.
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
+  plan --engagement engagement.yaml
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
+  plan --engagement engagement.yaml
+```
+
 Run the engagement.
 
 PowerShell 7:
@@ -325,7 +360,33 @@ docker run --rm \
   run --engagement engagement.yaml --out /out
 ```
 
-`--out` (required) is the directory for the HTML report, the evidence store and the
+`op06d plan` is the preflight. It checks the engagement file as `run` does, then
+prints the window (open, not open yet or closed), the intensity in force and, for the
+fixed planner, every action in run order: tool, target, the address it would scan,
+parameters, risk and what the run would decide before the tool runs (allowed, needs
+approval, refused, or denied at the gate, with the reason), then a one-line count. It
+runs no tool, calls no model, takes no rate slot and writes no file. Inside the window
+it resolves names exactly as the run will; outside the window it resolves nothing and
+plans every entry on its own, and says so. With `--planner llm` it shows the window,
+scope, limits and the tools the model would be offered, and says the actions are chosen
+at run time; it needs no API key. It exits 0 when it printed the plan, even if actions
+would be denied, and 2 for an invalid engagement file or options. For the example,
+whose window has passed:
+
+```
+preflight: acme-saas-external-2026-11, fixed planner; nothing is sent to the targets and nothing is written
+window: closed, ended 21d20h ago (at 2026-11-10T06:00:00+00:00)
+intensity: max_rps=20 approve_ports_over=1000 name_and_ip=once destructive=false
+dns: not resolved: the window is not open, so no name was resolved and entries are not grouped by address
+plan: 2 nmap + 1 nuclei
+[1/3] nmap app.acme.com (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[2/3] nuclei app.acme.com (not resolved) defaults risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[3/3] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+3 actions: 0 allowed, 0 need approval, 0 refused, 3 denied at the gate
+op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
+```
+
+`--out` (required for `run`) is the directory for the HTML report, the evidence store and the
 audit log; in the container it must be the mounted `/out`, so the files land in your
 local `out` directory. The default **fixed planner** runs an nmap service scan once per
 in-scope address or CIDR, and a nuclei default-tag scan per in-scope host or IP;
@@ -526,10 +587,22 @@ bash / zsh:
 uv sync
 ```
 
-Run an engagement from source. Without the image, nuclei runs only when
+Preview and run an engagement from source. Without the image, nuclei runs only when
 `--template-dir` points at a pinned nuclei template directory, and is otherwise refused
-as an unknown tool; `--templates-pin`, `--nmap-version` and `--nuclei-version` record
-the versions in the report.
+as an unknown tool (`op06d plan` shows it as refused); `--templates-pin`,
+`--nmap-version` and `--nuclei-version` record the versions in the report.
+
+PowerShell 7:
+
+```powershell
+uv run op06d plan --engagement examples/engagement.yaml
+```
+
+bash / zsh:
+
+```bash
+uv run op06d plan --engagement examples/engagement.yaml
+```
 
 PowerShell 7:
 

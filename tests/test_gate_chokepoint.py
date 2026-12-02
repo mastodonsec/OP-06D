@@ -64,6 +64,8 @@ TOOL_REGISTRY_READERS = frozenset({
     "__init__",  # stores the tools
     "describe",  # name/description/risk/parameters for the system prompt
     "redact",    # sensitive-parameter names for audit redaction
+    "__validate",      # looks a tool up to check the action's shape and parameters
+    "__before_gate",   # the checks before the gate (hooks only), shared by execute and preview
 })
 
 # The public surface of GatedToolbox. A new public name fails
@@ -72,6 +74,7 @@ TOOLBOX_EXECUTE = "execute"
 TOOLBOX_READ_ONLY = frozenset({
     "describe",  # read-only: builds the planner's tool list
     "redact",    # read-only: parameters as safe to log
+    "preview",   # read-only: what execute would decide; no audit, rate slot, prompt or run
 })
 TOOLBOX_SURFACE = frozenset({TOOLBOX_EXECUTE}) | TOOLBOX_READ_ONLY
 TOOLBOX_DUNDERS = frozenset({"__init__"})

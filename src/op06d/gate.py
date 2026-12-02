@@ -17,6 +17,10 @@ If the audit write fails, the result is a deny.
 Fail closed: if the engagement's window or rate is missing or malformed, every
 check is denied with the reason. ``check`` never raises.
 
+Previews: ``preview_decision`` (and ``preview``, its addresses) answer what
+``check`` would decide now by the same window and scope logic and the same
+pin, without a rate token or an audit entry. They allow nothing.
+
 Resolve-once DNS: a ``Gate`` owns one ``DnsPinner`` for its whole life
 (one ``Gate`` per engagement run), so each hostname is resolved **once** -
 the first scope check pins it, and every later check of that hostname, no
@@ -129,21 +133,23 @@ class Gate:
         here is the one every later check sees. It writes no gate decision,
         takes no rate token and allows nothing: every action still goes
         through ``check``. Never raises."""
-        try:
-            if self._config_error is not None or self._limiter is None:
-                return None
-            in_window, _ = evaluate_window(self._window, self._now())
-            if not in_window:
-                return None
-            scope = check_scope(
-                target, self._engagement.scope,
-                resolver=self._pinner.resolve, audit=lambda t, a, r: None,
-            )
-        except Exception:
-            return None
-        return scope.resolved_ips if scope.allowed else None
+        decision = self.preview_decision(target)
+        return decision.resolved_ips if decision.allowed else None
 
-    def _decide(self, target: object) -> GateDecision:
+    def preview_decision(self, target: object) -> GateDecision:
+        """For previews only: the decision ``check`` would make for ``target``
+        now, by the same window and scope logic and the same resolve-once pin,
+        with the reason. It takes no rate token (the rate is not evaluated) and
+        writes no audit entry. The result allows nothing: only ``check``'s
+        decision lets ``GatedToolbox`` run a tool. Never raises."""
+        try:
+            return self._decide(target, take_rate=False)
+        except Exception as exc:
+            return GateDecision(
+                _label(target), False, f"deny: gate error ({type(exc).__name__})", DENIED_ERROR,
+            )
+
+    def _decide(self, target: object, *, take_rate: bool = True) -> GateDecision:
         label = _label(target)
         if self._config_error is not None or self._limiter is None:
             return GateDecision(
@@ -170,6 +176,8 @@ class Gate:
         )
         if not scope.allowed:
             return GateDecision(label, False, scope.reason, DENIED_SCOPE, scope.resolved_ips)
+        if not take_rate:  # a preview: the rate is decided when the action runs
+            return GateDecision(label, True, f"{scope.reason}; {why}", ALLOWED, scope.resolved_ips)
 
         admitted, retry_after = self._limiter.try_acquire()
         if not admitted:
