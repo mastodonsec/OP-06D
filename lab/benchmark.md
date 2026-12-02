@@ -5,7 +5,8 @@ The opt-in benchmark that compares planner models through the
 prepared as in [hosts.md](hosts.md).
 
 `lab/benchmark.py` runs `op06d run --planner llm` N times per candidate model
-through the [model relay](model-relay.md) and scores every run from its audit log and
+through the [model relay](model-relay.md), unattended with the relay's
+`--non-interactive --run-now`, and scores every run from its audit log and
 evidence store. It is long, it tears the `rc-lab` stack down and up, and
 hosted candidates cost money, so nothing runs it for you.
 

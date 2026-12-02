@@ -33,6 +33,35 @@ dns: not resolved: the model chooses its targets at run time
 actions: chosen by the model at run time; each goes through the same checks (refusal, gate, approval) when it is proposed
 ```
 
+`op06d run --planner llm` prints the same preview as its run brief, after its
+`planner` line and before the first model call, and asks EXIT / RUN NOW. The model is
+called only after RUN NOW: typing `run` at the prompt, or `--run-now` given in advance.
+EXIT (the default; also no answer, or no terminal) ends the run as `exited` without
+calling the model ([The run brief](operator-runbook.md#the-run-brief)). The lab run
+above, started without a terminal and without `--run-now` (`--quiet`):
+
+```
+run_id: a42c3ef4-aff2-46e0-9016-71979065690a
+brief: rc-lab-2026-11, llm planner; nothing has been sent to the targets yet and the model has not been called
+window: open, closes in 3h57m (at 2026-12-02T07:45:48+00:00)
+intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
+planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint http://127.0.0.1:11434), context 8192 tokens
+limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
+scope: in scope juice-shop.lab, dvwa.lab, 172.31.77.10, 172.31.77.11; out of scope 172.31.77.20
+tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
+dns: not resolved: the model chooses its targets at run time
+actions: chosen by the model at run time; each goes through the same checks (refusal, gate, approval) when it is proposed
+nothing was run: EXIT / RUN NOW needs a terminal on stdin and stdout; add --run-now to run unattended
+brief: EXIT: there was no terminal to answer and --run-now was not given; nothing was run
+run_id: a42c3ef4-aff2-46e0-9016-71979065690a
+status: exited (EXIT at the run brief; nothing was run)
+actions: executed=0 denied=0 declined=0 tool_errors=0
+findings: none
+report (html): /captures/brief-llm/rc-lab-2026-11-a42c3ef4-aff2-46e0-9016-71979065690a.html
+evidence store: /captures/brief-llm/evidence.db
+audit log:      /captures/brief-llm/audit/rc-lab-2026-11.audit.jsonl
+```
+
 On the console, each step shows as it happens: a `propose` line with the action and
 the model's stated reason (stripped of control characters and escape sequences, and
 cut short when long), then the gate's decision, the action's start and its end. A
@@ -62,7 +91,9 @@ These commands run OP-06D from a source checkout (see the README's
 [For contributors](../README.md#for-contributors)) with its virtual environment
 active. The container image already includes the hosted provider; the `docker run`
 commands for both providers are in the
-[operator runbook](operator-runbook.md#5-run-and-monitor).
+[operator runbook](operator-runbook.md#5-run-and-monitor). Each run prints its brief
+and waits for you to type `run` (RUN NOW) before the first model call; add `--run-now`
+to a run without a terminal.
 
 Hosted (Anthropic). The engagement file must allow it explicitly (see
 [Engagement policy](#engagement-policy)). Install the extra and put the key in
@@ -260,7 +291,8 @@ audit log, no evidence.
   in the container image on the operator's host (or, from a source checkout,
   directly on it). The modes behave as described above; from the image, the
   local endpoint must be reachable from the container (see
-  [container.md](container.md)), and approval prompts need `docker run -it`.
+  [container.md](container.md)), and the EXIT / RUN NOW and approval prompts need
+  `docker run -it`.
 - **The sealed lab:** op06d and the tools run *inside* the scanner container on
   `labnet`. That network is `internal: true`, with no route to the host or the
   internet, so on its own a lab LLM run can reach neither host Ollama nor

@@ -148,6 +148,7 @@ STATUS_RUNNING = "running"
 STATUS_COMPLETED = "completed"
 STATUS_INTERRUPTED = "interrupted"
 STATUS_REFUSED = "refused"
+STATUS_EXITED = "exited"  # the operator chose EXIT at the run brief; no action ran
 
 
 class EvidenceError(Exception):
@@ -543,7 +544,8 @@ class EvidenceStore:
         return value if isinstance(value, dict) else None
 
     def record_interruption(self, run_id: str, interruption: dict[str, Any]) -> None:
-        """Store (or replace) how an operator stop ended a run."""
+        """Store (or replace) how the operator ended a run: a stop (SIGINT or
+        SIGTERM, status ``interrupted``) or EXIT at the run brief (status ``exited``)."""
         payload = json.dumps(scrub(interruption), default=repr, sort_keys=True)
         with self._write() as conn:
             conn.execute(

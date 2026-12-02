@@ -295,7 +295,7 @@ def _llm_run(tmp_path, replies, *, approver=None, intensity=None):
     summary = run_engagement(_write(tmp_path, intensity), tmp_path / "out", tools=[_nmap(runner)],
                              non_interactive=approver is None, approver=approver,
                              resolver=lambda h: [IP], planner_mode="llm", llm_settings=LLMSettings("local"),
-                             llm=llm, activity=stream)
+                             llm=llm, activity=stream, run_now=True)
     stream.close()
     return summary, stream, llm, runner
 
@@ -318,14 +318,14 @@ def test_fixed_planner_declines_over_n_and_goes_on(tmp_path):
     runner = Runner()
     actions = [ToolAction("nmap", IP, {"profile": "full"}), ToolAction("nmap", IP, {"profile": "service"})]
     summary = run_engagement(_write(tmp_path), tmp_path / "out", tools=[_nmap(runner)], non_interactive=True,
-                             resolver=lambda h: [IP], planner=lambda eng: actions)
+                             resolver=lambda h: [IP], planner=lambda eng: actions, run_now=True)
     assert summary.declined == 1 and summary.executed == 1 and len(runner.calls) == 1
 
 
 def test_fixed_planner_lab_plan_does_not_prompt(tmp_path):
     approver = Approver(False)
     summary = run_engagement(_write(tmp_path), tmp_path / "out", tools=[_nmap()], approver=approver,
-                             resolver=lambda h: [IP])
+                             resolver=lambda h: [IP], run_now=True)
     assert summary.executed >= 1 and summary.declined == 0 and approver.requests == []
 
 

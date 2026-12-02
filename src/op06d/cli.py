@@ -8,6 +8,14 @@ resolve-once DNS), the nmap and nuclei wrappers (via ``GatedToolbox`` only -
 this module imports no concrete tool class), the audit log, the normalizer,
 the evidence store, and the report renderer.
 
+**The run brief.** Before the first action, ``op06d run`` always prints the
+same preview ``op06d plan`` prints (``op06d.preflight``), built on the run's
+own gate (its resolve-once pins) and its own plan, then asks EXIT / RUN NOW.
+EXIT is the default: only the answer ``run`` starts the actions; Enter, any
+other answer, EOF, the timeout (``--approval-timeout``) or no terminal ends the
+run as ``exited`` with nothing run (exit status 3). ``--run-now`` answers RUN NOW
+in advance. Either answer is an audit entry (``run_brief``).
+
 ``op06d plan --engagement <file>`` is the preflight: what ``run`` would do
 with the same engagement and planner options, computed by ``preflight_engagement``
 (``op06d.preflight``) without running a tool, calling a model, taking a rate
@@ -28,21 +36,31 @@ See docs/llm-planner.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import json
 import os
 import posixpath
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream
-from op06d.approval import ConsoleApprover
-from op06d.audit import EVENT_PLANNER_CONFIG, EVENT_RUN_INTERRUPTED, EVENT_RUN_STARTED, AuditError, AuditLog
+from op06d.approval import ConsoleApprover, read_line
+from op06d.audit import (
+    EVENT_PLANNER_CONFIG,
+    EVENT_RUN_BRIEF,
+    EVENT_RUN_INTERRUPTED,
+    EVENT_RUN_STARTED,
+    AuditError,
+    AuditLog,
+)
 from op06d.engagement import Engagement, EngagementError, load_engagement
 from op06d.evidence import (
     STATUS_COMPLETED,
+    STATUS_EXITED,
     STATUS_INTERRUPTED,
     STATUS_REFUSED,
     EvidenceError,
@@ -61,7 +79,7 @@ from op06d.llm import (
 )
 from op06d.normalize import normalize_execution_result
 from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN
-from op06d.preflight import Preflight, compute_preflight, render_preflight
+from op06d.preflight import Preflight, compute_preflight, llm_summary, preflight_for, render_preflight
 from op06d.redaction import scrub_text
 from op06d.report import SEVERITY_ORDER, build_report
 from op06d.resolve import Resolver, system_resolver
@@ -82,13 +100,18 @@ from op06d.tools import (
 __all__ = [
     "plan_recon", "RunSummary", "run_engagement", "preflight_engagement", "build_parser", "main",
     "PlannerPolicyError",
-    "PLANNERS", "DEFAULT_LLM_LIMITS",
+    "PLANNERS", "DEFAULT_LLM_LIMITS", "EXIT_CODE_EXITED", "RUN_NOW_ANSWER", "BriefAnswer", "ask_run_now",
 ]
 
 PLANNERS = ("fixed", "llm")
 DEFAULT_LLM_LIMITS = dict(
     max_iterations=25, max_actions=20, max_wall_clock_seconds=3_600.0, max_tokens=1_000_000,
 )
+# The exit status of a run that ended with EXIT at the run brief (0 is a run that
+# finished, 2 an error, 130/143 an operator stop).
+EXIT_CODE_EXITED = 3
+# The one answer at the run brief that starts the actions (case-insensitive).
+RUN_NOW_ANSWER = "run"
 
 
 class PlannerPolicyError(Exception):
@@ -187,6 +210,7 @@ class RunSummary:
     termination: str | None = None
     status: str = STATUS_COMPLETED
     interrupted: Stop | None = None  # the operator stop that ended the run, if any
+    brief: dict | None = None  # the run brief's answer (the run_brief audit entry's parameters)
 
 
 def _select_approver(
@@ -224,6 +248,62 @@ def _planner_settings(eng: Engagement, planner_mode: str,
         return llm_settings.resolved()
     except LLMConfigError as exc:
         raise PlannerPolicyError(str(exc)) from None
+
+
+@dataclass(frozen=True)
+class BriefAnswer:
+    """The answer at the run brief. ``source``: ``prompt``, ``--run-now`` or
+    ``no terminal``; ``answer``: ``run``, ``exit``, ``empty`` (Enter), ``other``,
+    ``eof``, ``timeout``, or ``-`` when nothing was asked."""
+    run_now: bool
+    source: str
+    answer: str
+
+    def why(self, timeout: float) -> str:
+        """Why the run ended with EXIT, as the audit entry and the report say it."""
+        return {
+            "exit": "the operator answered exit",
+            "empty": "the operator pressed Enter (EXIT is the default)",
+            "other": f"the operator answered something other than {RUN_NOW_ANSWER}",
+            "eof": "the prompt's input ended (EOF)",
+            "timeout": f"no answer within {timeout:.0f}s",
+        }.get(self.answer, "there was no terminal to answer and --run-now was not given")
+
+
+def _classify(line: str | None, timed_out: bool) -> str:
+    if line is None:
+        return "timeout" if timed_out else "eof"
+    answer = line.strip().lower()
+    if answer == RUN_NOW_ANSWER:
+        return "run"
+    return {"": "empty", "exit": "exit"}.get(answer, "other")
+
+
+def ask_run_now(*, timeout: float, input_fn: Callable[[], str] = input,
+                prompt: Callable[[str], None] | None = None) -> BriefAnswer:
+    """Ask EXIT / RUN NOW once, with the approval prompt's timed read. Only
+    ``run`` answers RUN NOW; everything else, including no answer, is EXIT."""
+    write = prompt or (lambda text: print(text, end="", flush=True))
+    write(f"EXIT / RUN NOW? Type {RUN_NOW_ANSWER} and press Enter to RUN NOW. Enter, any other answer, "
+          f"or no answer within {timeout:.0f}s EXITs, and nothing is run. [EXIT]: ")
+    ended: list[bool] = []
+
+    def read() -> str:
+        try:
+            return input_fn()
+        except Exception:
+            ended.append(True)  # EOF, or the input failed: no answer
+            raise
+
+    line = read_line(read, timeout)
+    answer = _classify(line, timed_out=not ended)
+    return BriefAnswer(answer == "run", "prompt", answer)
+
+
+def _brief_plan(brief: Preflight) -> list[dict]:
+    """The previewed actions, in run order, as the run_brief audit entry records them."""
+    return [{"tool": a.tool, "target": a.target, "scan_addresses": list(a.scan_addresses),
+             "parameters": a.parameters, "decision": a.decision} for a in brief.actions]
 
 
 def preflight_engagement(
@@ -308,6 +388,9 @@ def run_engagement(
     notice: Callable[[str], None] | None = None,
     stop_controller: StopController | None = None,
     activity: ActivityStream | None = None,
+    run_now: bool = False,
+    brief_input: Callable[[], str] | None = None,
+    brief_prompt: Callable[[str], None] | None = None,
 ) -> RunSummary:
     """One engagement file to a client report.
 
@@ -340,6 +423,14 @@ def run_engagement(
     the start-up lines are stream lines instead of plain ones. The caller
     closes it.
 
+    The run brief: after those lines and before the first action, the run
+    prints the same preview as ``op06d plan`` (on this run's gate and plan) and
+    asks EXIT / RUN NOW, waiting ``approval_timeout`` seconds. ``run_now``
+    answers RUN NOW in advance. Without it, a run with no terminal on stdin and
+    stdout ends with EXIT. On EXIT nothing runs and the run is closed as
+    ``exited``. ``brief_input`` and ``brief_prompt`` (tests) replace ``input``
+    and the prompt's output.
+
     The output directory must be writable (and, with ``require_output_volume``,
     on a mounted volume), or nothing runs (``OutputDirectoryError``).
     """
@@ -363,8 +454,14 @@ def run_engagement(
 
     prepare_output_dir(out_dir, require_volume=require_output_volume)
     log = AuditLog.for_engagement(eng, out_dir / "audit", clock=clock)
-    # Resolve-once DNS, wired in via audit_pin.
-    gate = Gate(eng, resolver=resolver or system_resolver, audit_pin=log.record_dns_pin)
+    # Resolve-once DNS, wired in via audit_pin. The run brief shows the pins taken so far.
+    pins: list[tuple[str, tuple[str, ...]]] = []
+
+    def pin(hostname: str, resolved_ips) -> None:
+        pins.append((hostname, tuple(resolved_ips)))
+        log.record_dns_pin(hostname, resolved_ips)
+
+    gate = Gate(eng, resolver=resolver or system_resolver, audit_pin=pin)
 
     is_tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
     is_tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
@@ -423,6 +520,64 @@ def run_engagement(
 
     say(f"run_id: {run_id}")
 
+    def show(lines: Sequence[str]) -> None:
+        """The run brief's lines: stream events with the activity stream (JSON
+        objects in jsonl mode), plain lines otherwise (also with --quiet)."""
+        if activity is not None:
+            activity.brief(lines)
+        else:
+            for line in lines:
+                print_line(line)
+
+    def brief_answer(preview: Preflight) -> BriefAnswer:
+        """Show the brief and get the answer. The prompt goes to stdout, or to
+        stderr in jsonl mode, so stdout stays one JSON object per line."""
+        show(render_preflight(preview, run=True))
+        if run_now:
+            return BriefAnswer(True, "--run-now", "-")
+        if not (is_tty_in and is_tty_out):
+            show(["nothing was run: EXIT / RUN NOW needs a terminal on stdin and stdout; "
+                  "add --run-now to run unattended"])
+            return BriefAnswer(False, "no terminal", "-")
+        to_stderr = activity is not None and activity.mode == "jsonl"
+        write = brief_prompt or (lambda text: print(text, end="", flush=True,
+                                                     file=sys.stderr if to_stderr else sys.stdout))
+        held = activity.prompting() if activity is not None else contextlib.nullcontext()
+        # An operator stop (Ctrl+C, SIGTERM) ends the wait at once: the run is
+        # closed as interrupted, with every planned action listed as not run.
+        with held, stop.interruptible():
+            return ask_run_now(timeout=approval_timeout, input_fn=brief_input or input, prompt=write)
+
+    def record_brief(answer: BriefAnswer, preview: Preflight) -> dict:
+        entry = {"run_id": run_id, "decision": "run_now" if answer.run_now else "exit",
+                 "source": answer.source, "answer": answer.answer, "planner": planner_mode}
+        if preview.planner == "fixed":
+            plan = _brief_plan(preview)
+            digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"),
+                                               default=str).encode("utf-8")).hexdigest()
+            entry.update(actions=len(plan), plan_sha256=digest, plan=plan)
+        else:
+            entry.update(actions=None, llm=preview.llm)
+        why = (f"RUN NOW from {answer.source}" if answer.run_now
+               else f"EXIT: {answer.why(approval_timeout)}; nothing was run")
+        try:
+            log.record(EVENT_RUN_BRIEF, tool="operator", parameters=entry, allowed=answer.run_now,
+                       reason=why)
+        except AuditError:
+            pass  # the log is now unusable, so the gate refuses every action below
+        if activity is None:
+            print_line(f"brief: {why}")
+        return entry
+
+    def exited(answer: BriefAnswer, not_run: Sequence[ToolAction]) -> None:
+        store.record_interruption(run_id, {
+            "brief": "exit", "source": answer.source, "answer": answer.answer,
+            "why": answer.why(approval_timeout), "at": datetime.now(timezone.utc).isoformat(),
+            "planner": planner_mode,
+            "not_run": [{"tool": a.tool, "target": a.target, "parameters": redact_parameters(a.parameters)}
+                        for a in not_run],
+        })
+
     executed = denied = declined = tool_errors = 0
 
     def record(result, i: int) -> None:
@@ -459,6 +614,7 @@ def run_engagement(
         }
 
     termination: str | None = None
+    brief_record: dict | None = None
     planner_info: dict = {}
     planned: tuple[ToolAction, ...] = ()
     done = 0  # fixed planner: actions that finished
@@ -484,7 +640,15 @@ def run_engagement(
                     target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), ())
                 say(target_plan.plan_line(), "plan")
                 planned = target_plan.actions
-                if activity is not None:
+                # The run brief: this plan, on this gate's pins, decided as box.execute will decide it.
+                preview = preflight_for(eng, box, at=datetime.now(timezone.utc), pins=pins, plan=target_plan)
+                answer = brief_answer(preview)
+                brief_record = record_brief(answer, preview)
+                if not answer.run_now:
+                    status = STATUS_EXITED
+                    exited(answer, planned)
+                    planned = ()
+                if activity is not None and planned:
                     activity.set_total(len(planned))
                 for i, action in enumerate(planned, start=1):
                     stop.check()
@@ -511,10 +675,19 @@ def run_engagement(
                 except ValueError as exc:
                     store.finish_run(run_id, status=STATUS_REFUSED)
                     raise PlannerPolicyError(str(exc)) from None
-                outcome = orch.run()
-                termination = outcome.termination.value
-                store.record_planner(run_id, planner_row(outcome))
-            stop.check()  # a stop that came after the last action still closes the run as stopped
+                preview = preflight_for(eng, box, at=datetime.now(timezone.utc),
+                                        llm=llm_summary(settings, run_limits, max_iterations))
+                answer = brief_answer(preview)
+                brief_record = record_brief(answer, preview)
+                if answer.run_now:
+                    outcome = orch.run()
+                    termination = outcome.termination.value
+                    store.record_planner(run_id, planner_row(outcome))
+                else:
+                    status = STATUS_EXITED
+                    exited(answer, ())
+            if status != STATUS_EXITED:
+                stop.check()  # a stop that came after the last action still closes the run as stopped
         except RunInterrupted as exc:
             interrupted = exc
             status = STATUS_INTERRUPTED
@@ -568,7 +741,7 @@ def run_engagement(
         executed=executed, denied=denied, declined=declined, tool_errors=tool_errors,
         severity_counts=severity_counts, pdf_warning=pdf_warning,
         planner=planner_mode, termination=termination, status=status,
-        interrupted=interrupted.stop if interrupted else None,
+        interrupted=interrupted.stop if interrupted else None, brief=brief_record,
     )
 
 
@@ -579,6 +752,8 @@ def _print_summary(summary: RunSummary, *, out=None) -> None:
         stop = summary.interrupted.as_dict()
         print(f"status: {summary.status} (stopped by {stop['signal']} at {stop['at']}; "
               "partial report)", file=out)
+    elif summary.status == STATUS_EXITED:
+        print(f"status: {summary.status} (EXIT at the run brief; nothing was run)", file=out)
     else:
         print(f"status: {summary.status}", file=out)
     if summary.termination:
@@ -622,7 +797,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 template_dir=chain.template_dir, templates_pin=chain.templates_pin,
                 tool_versions=chain.tool_versions, formats=formats, non_interactive=args.non_interactive,
                 approval_timeout=args.approval_timeout, planner_mode=args.planner,
-                require_output_volume=baked is not None, activity=activity, **llm_kwargs,
+                require_output_volume=baked is not None, activity=activity, run_now=args.run_now,
+                **llm_kwargs,
             )
         finally:
             if activity is not None:
@@ -631,7 +807,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
     _print_summary(summary)
-    return summary.interrupted.exit_code if summary.interrupted else 0
+    if summary.interrupted:
+        return summary.interrupted.exit_code
+    return EXIT_CODE_EXITED if summary.status == STATUS_EXITED else 0
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
@@ -791,7 +969,14 @@ def build_parser() -> argparse.ArgumentParser:
     version_p = sub.add_parser("version", help="print the OP-06D version and the tool pins")
     version_p.set_defaults(func=_cmd_version)
 
-    run_p = sub.add_parser("run", help="run an engagement end-to-end and produce a client report")
+    run_p = sub.add_parser(
+        "run", help="run an engagement end-to-end and produce a client report",
+        description="Run an engagement and write the report, evidence store and audit log to --out. "
+                    "Before the first action it prints the run brief (the same preview as op06d plan) "
+                    f"and asks EXIT / RUN NOW: only the answer '{RUN_NOW_ANSWER}' starts the actions. "
+                    "Enter, any other answer, EOF, the --approval-timeout or no terminal EXITs: "
+                    f"nothing is run, the run is closed as exited and the exit status is {EXIT_CODE_EXITED}.",
+    )
     run_p.add_argument("--engagement", required=True, help="path to the engagement YAML file")
     run_p.add_argument("--out", required=True, help="output directory for the report, evidence store and audit log")
     run_p.add_argument("--template-dir", default=None,
@@ -805,20 +990,28 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--format", choices=["html", "pdf", "both"], default="html")
     run_p.add_argument(
         "--non-interactive", action="store_true",
-        help="never prompt for operator approval; equivalent to a non-TTY run",
+        help="never prompt for operator approval (actions that need it are declined); "
+             "the run brief still asks EXIT / RUN NOW unless --run-now is given",
+    )
+    run_p.add_argument(
+        "--run-now", action="store_true",
+        help="answer RUN NOW at the run brief in advance (unattended runs); the brief is still printed",
     )
     run_p.add_argument(
         "--approval-timeout", type=float, default=120.0,
-        help="seconds to wait for an operator approval before denying",
+        help="seconds to wait for an operator approval before denying, and for the EXIT / RUN NOW "
+             "answer before EXIT",
     )
     run_p.add_argument(
         "--quiet", action="store_true",
-        help="no live activity stream: print only the start-up lines and the final summary",
+        help="no live activity stream: print only the start-up lines, the run brief and the "
+             "final summary",
     )
     run_p.add_argument(
         "--activity", choices=ACTIVITY_MODES, default="text",
         help="live activity stream format: text (one line per event, default) or jsonl "
-             "(one JSON object per event); the final summary follows either way",
+             "(one JSON object per event, the run brief's lines included; the EXIT / RUN NOW "
+             "prompt goes to stderr); the final summary follows either way",
     )
     _add_planner_options(run_p)
     run_p.set_defaults(func=_cmd_run)

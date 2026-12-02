@@ -135,7 +135,7 @@ def test_run_engagement_end_to_end_produces_report_evidence_and_valid_audit_log(
         eng_path, out_dir,
         tools=[FakeNmapTool(), FakeNucleiTool()],
         resolver=_fake_resolver,
-        non_interactive=True,
+        non_interactive=True, run_now=True,
     )
 
     assert isinstance(summary, RunSummary)
@@ -192,7 +192,7 @@ def test_the_same_finding_from_two_actions_counts_once(tmp_path):
 
     summary = run_engagement(
         eng_path, tmp_path / "out", tools=[FakeNmapTool(), FakeNucleiTool()],
-        resolver=_fake_resolver, non_interactive=True, planner=_every_entry_twice,
+        resolver=_fake_resolver, non_interactive=True, planner=_every_entry_twice, run_now=True,
     )
 
     assert summary.executed == 4
@@ -205,7 +205,7 @@ def test_summary_severity_counts_match_the_report(tmp_path):
 
     summary = run_engagement(
         eng_path, tmp_path / "out", tools=[FakeNmapTool(), MixedSeverityNucleiTool()],
-        resolver=_fake_resolver, non_interactive=True,
+        resolver=_fake_resolver, non_interactive=True, run_now=True,
     )
 
     with EvidenceStore.open(summary.evidence_db_path) as store:
@@ -228,9 +228,16 @@ def _name_and_ip_run(tmp_path, mode=None):
 
     summary = run_engagement(
         eng_path, tmp_path / "out", tools=[nmap, nuclei], resolver=_fake_resolver,
-        non_interactive=True, notice=notice,
+        non_interactive=True, notice=notice, run_now=True,
     )
-    return summary, nmap, nuclei, lines
+    return summary, nmap, nuclei, _startup(lines)
+
+
+def _startup(lines):
+    """The start-up lines: everything before the run brief, which follows them."""
+    first = next(i for i, ln in enumerate(lines) if ln.startswith("brief: "))
+    assert lines[-1] == "brief: RUN NOW from --run-now"
+    return lines[:first]
 
 
 def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path):
@@ -287,8 +294,8 @@ def test_a_scope_without_shared_addresses_prints_only_the_plan(tmp_path):
     eng_path = _write_engagement(tmp_path / "engagement.yaml", in_scope=["app.example.test"])
     lines: list[str] = []
     summary = run_engagement(eng_path, tmp_path / "out", tools=[FakeNmapTool(), FakeNucleiTool()],
-                             resolver=_fake_resolver, non_interactive=True, notice=lines.append)
-    assert lines == [f"run_id: {summary.run_id}", "plan: 1 nmap + 1 nuclei"]
+                             resolver=_fake_resolver, non_interactive=True, notice=lines.append, run_now=True)
+    assert _startup(lines) == [f"run_id: {summary.run_id}", "plan: 1 nmap + 1 nuclei"]
     assert not [e for e in read_log(summary.audit_log_path) if e.event == "address_group"]
 
 
@@ -298,7 +305,7 @@ def test_audit_pin_fires_for_a_hostname_in_scope(tmp_path):
 
     summary = run_engagement(
         eng_path, out_dir, tools=[FakeNmapTool(), FakeNucleiTool()],
-        resolver=_fake_resolver, non_interactive=True,
+        resolver=_fake_resolver, non_interactive=True, run_now=True,
     )
 
     entries = read_log(summary.audit_log_path)
@@ -319,7 +326,7 @@ def test_non_interactive_declines_an_intrusive_action_without_executing_it(tmp_p
 
     summary = run_engagement(
         eng_path, out_dir, tools=[nmap], planner=intrusive_planner,
-        non_interactive=True,  # the acceptance criterion: unattended = deny
+        non_interactive=True, run_now=True,  # the acceptance criterion: unattended = deny
     )
 
     assert summary.executed == 0
@@ -344,7 +351,7 @@ def test_non_tty_also_declines_intrusive_action_even_without_non_interactive_fla
 
     summary = run_engagement(
         eng_path, out_dir, tools=[FakeNmapTool()], planner=intrusive_planner,
-        non_interactive=False, stdin_isatty=False, stdout_isatty=False,
+        non_interactive=False, stdin_isatty=False, stdout_isatty=False, run_now=True,
     )
     assert summary.declined == 1
     assert summary.executed == 0
@@ -365,7 +372,7 @@ def test_out_of_scope_action_is_denied_and_recorded_in_store_and_audit(tmp_path)
         ]
 
     summary = run_engagement(
-        eng_path, out_dir, tools=[FakeNmapTool()], planner=mixed_planner, non_interactive=True,
+        eng_path, out_dir, tools=[FakeNmapTool()], planner=mixed_planner, non_interactive=True, run_now=True,
     )
 
     assert summary.executed == 1
@@ -398,7 +405,7 @@ def test_cli_exits_zero_on_success(tmp_path, monkeypatch, capsys):
     empty_scope_path = tmp_path / "engagement_minimal.yaml"
     _write_engagement(empty_scope_path, in_scope=["*.example.test"])  # wildcard only -> no actions planned
 
-    rc = main(["run", "--engagement", str(empty_scope_path), "--out", str(out_dir), "--non-interactive"])
+    rc = main(["run", "--run-now", "--engagement", str(empty_scope_path), "--out", str(out_dir), "--non-interactive"])
     assert rc == 0
     out = capsys.readouterr().out
     assert "run_id:" in out
@@ -407,7 +414,7 @@ def test_cli_exits_zero_on_success(tmp_path, monkeypatch, capsys):
 
 def test_cli_exits_nonzero_with_clear_message_on_bad_engagement_path(tmp_path, capsys):
     missing = tmp_path / "does-not-exist.yaml"
-    rc = main(["run", "--engagement", str(missing), "--out", str(tmp_path / "out"), "--non-interactive"])
+    rc = main(["run", "--run-now", "--engagement", str(missing), "--out", str(tmp_path / "out"), "--non-interactive"])
     assert rc != 0
     err = capsys.readouterr().err
     assert "error" in err.lower()

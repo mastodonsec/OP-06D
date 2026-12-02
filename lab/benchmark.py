@@ -370,7 +370,7 @@ def op06d_argv(request: RunRequest, engagement_in_scanner: str, out_in_scanner: 
     llm_mode = request.mode
     argv = relay.op06d_run_argv(llm_mode, engagement_in_scanner, out_in_scanner, model=request.model, limits=limits)
     if request.planner == "fixed":
-        return argv[:argv.index("--planner")]  # engagement, output, tool pins, --non-interactive
+        return argv[:argv.index("--planner")]  # engagement, output, tool pins, --non-interactive, --run-now
     if request.context_tokens is not None:
         argv += ["--context-tokens", str(request.context_tokens)]
     if request.max_cost_usd is not None:

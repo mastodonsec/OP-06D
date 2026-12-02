@@ -519,7 +519,7 @@ def op06d_run_argv(mode: str, engagement_in_scanner: str, out_in_scanner: str, *
         "--engagement", engagement_in_scanner, "--out", out_in_scanner,
         "--template-dir", "/opt/nuclei-templates", "--templates-pin", "v10.5.1",
         "--nmap-version", "7.93", "--nuclei-version", "3.11.1",
-        "--non-interactive", "--planner", "llm", "--llm-provider", mode,
+        "--non-interactive", "--run-now", "--planner", "llm", "--llm-provider", mode,
         "--max-iterations", str(limits["max_iterations"]), "--max-actions", str(limits["max_actions"]),
         "--max-wall-clock", str(limits["max_wall_clock"]), "--max-tokens", str(limits["max_tokens"]),
     ]

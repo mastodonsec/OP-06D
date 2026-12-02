@@ -10,26 +10,67 @@ one happened to be watching.
 
 **Cross-platform timeout.** ``select()`` on stdin does not work on Windows,
 so this reads the operator's line on a daemon thread and waits for it with
-``Thread.join(timeout)`` instead of trying to poll the file descriptor.
+``Thread.join`` (in short slices) instead of trying to poll the file descriptor.
 Timing out leaves that reader thread to die on its own (it is a daemon, so
 it never blocks interpreter exit); the action is declined either way.
 
 **Default-deny.** Only an explicit "y"/"yes" (case-insensitive) approves.
 Anything else - "n", an empty line, EOF, a timeout, or any exception raised
 while prompting - denies.
+
+``read_line`` is that timed read on its own; the run brief's EXIT / RUN NOW
+prompt (``op06d.cli``) uses it too.
 """
 
 from __future__ import annotations
 
 import queue
 import threading
+import time
 from typing import Callable
 
 from op06d.activity import clean
 from op06d.redaction import scrub_text
 from op06d.tools import ApprovalHook, ApprovalRequest
 
+__all__ = ["ConsoleApprover", "read_line"]
+
 _YES = {"y", "yes"}
+
+
+def read_line(input_fn: Callable[[], str], timeout: float) -> str | None:
+    """One line from ``input_fn``, or None on a timeout, EOF or any error.
+    The read runs on a daemon thread and is waited for with ``Thread.join``
+    in short slices, which works on Windows as well as POSIX; a
+    timed-out reader thread is abandoned (it never blocks interpreter exit)."""
+    result: "queue.Queue[str | None]" = queue.Queue(maxsize=1)
+
+    def reader() -> None:
+        try:
+            line = input_fn()
+        except Exception:
+            line = None
+        try:
+            result.put_nowait(line)
+        except queue.Full:
+            pass
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    # Short slices, so a signal handler (an operator stop) runs during the wait on
+    # every platform, not only when the wait ends.
+    deadline = time.monotonic() + float(timeout)
+    while thread.is_alive():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        thread.join(min(remaining, 0.25))
+    if thread.is_alive():
+        return None  # timed out; the daemon reader thread is abandoned
+    try:
+        return result.get_nowait()
+    except queue.Empty:
+        return None
 
 
 class ConsoleApprover(ApprovalHook):
@@ -70,24 +111,4 @@ class ConsoleApprover(ApprovalHook):
         )
 
     def _read_with_timeout(self) -> str | None:
-        result: "queue.Queue[str | None]" = queue.Queue(maxsize=1)
-
-        def reader() -> None:
-            try:
-                line = self._input()
-            except Exception:
-                line = None
-            try:
-                result.put_nowait(line)
-            except queue.Full:
-                pass
-
-        thread = threading.Thread(target=reader, daemon=True)
-        thread.start()
-        thread.join(self._timeout)
-        if thread.is_alive():
-            return None  # timed out: deny; the daemon reader thread is abandoned
-        try:
-            return result.get_nowait()
-        except queue.Empty:
-            return None
+        return read_line(self._input, self._timeout)

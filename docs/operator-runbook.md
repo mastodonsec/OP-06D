@@ -236,9 +236,9 @@ public interactsh servers, IP addresses, wildcards, URLs and paths are refused
 ## 4. Preflight
 
 The `op06d` command has five subcommands: `version`, `plan`, `run`, `report` and
-`runs`. `run` starts acting as soon as the window is open: the first action is decided
-right after its `plan` line is printed. `op06d plan` is the preflight: it shows what
-`run` would do with the same engagement file and options, and does none of it.
+`runs`. `op06d plan` is the preflight: it shows what `run` would do with the same
+engagement file and options, and does none of it. `run` shows the same preview again
+as its run brief and sends nothing until you answer RUN NOW (step 5).
 
 First check the engagement file by eye, against the signed authorization:
 
@@ -335,22 +335,23 @@ the tools the model will be offered; the actions are chosen by the model at run 
 denied, and with status 2 and one `error: ...` line for an invalid engagement file or
 options, as `run` does.
 
-When you start the run (step 5), its activity stream prints the same `dns`, `scope` and
-`plan` lines before the first action. The run resolves the names again when it starts:
-check they match the preflight. If anything is wrong, stop the run at once (step 5) and
-tell the stop contact if any action had already been allowed.
+When you start the run (step 5), it resolves the names again and prints the same
+preview as its run brief, from the addresses it pinned. Check the brief against this
+preflight before you answer RUN NOW; if anything differs or is wrong, answer EXIT.
 
 ## 5. Run and monitor
 
 Run from the working directory holding `engagement.yaml` and `out`. These are the
-commands from the README's [Usage](../README.md#usage).
+commands from the README's [Usage](../README.md#usage). Every command here uses `-it`:
+the run asks you EXIT / RUN NOW before its first action ([The run
+brief](#the-run-brief)), and a prompt needs a terminal on both stdin and stdout.
 
 **Fixed planner** (the default).
 
 bash (Linux):
 
 ```bash
-docker run --rm \
+docker run --rm -it \
   --network host \
   --cap-add NET_RAW --cap-add NET_ADMIN \
   --user "$(id -u):$(id -g)" \
@@ -363,7 +364,7 @@ docker run --rm \
 PowerShell 7:
 
 ```powershell
-docker run --rm `
+docker run --rm -it `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
   ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
@@ -373,7 +374,7 @@ docker run --rm `
 bash / zsh (macOS):
 
 ```bash
-docker run --rm \
+docker run --rm -it \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
   ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
@@ -383,9 +384,9 @@ docker run --rm \
 **LLM planner.** The model may propose actions that wait for your approval: those at
 or above the approval threshold (for example nmap's `aggressive` profile or intrusive
 nuclei tags), and nmap scans of more ports per host than `intensity.approve_ports_over`
-(1000 by default, so `full` and `ports: 1-65535` ask). The prompt appears only when the
-run's stdin and stdout are both terminals, so these commands use `-it`. Without `-it`,
-or with `--non-interactive`, every such action is declined without a prompt. The fixed
+(1000 by default, so `full` and `ports: 1-65535` ask). The approval prompt, like the
+run brief's, appears only when the run's stdin and stdout are both terminals. Without
+`-it`, or with `--non-interactive`, every such action is declined without a prompt. The fixed
 planner's scans need no approval with the default.
 
 For the hosted provider, pass the API key with `--env-file`: a file readable only by
@@ -503,27 +504,102 @@ docker run --rm -it \
 Models, context size and the run limits (`--max-actions`, `--max-wall-clock`,
 `--max-cost-usd` and the rest) are in [llm-planner.md](llm-planner.md#flags).
 
+### The run brief
+
+After its start-up lines (`run`, `dns`, `scope`, `plan`) and before the first action,
+`op06d run` always prints the run brief: the same preview `op06d plan` prints (step 4),
+built from the run's own plan and the addresses the run pinned. The previewed actions
+are the actions the run takes, in that order, with those targets, addresses and
+parameters. With the LLM planner the brief shows the window, the model, the limits,
+the scope and the tools offered to the model, as `op06d plan` does. Nothing has been
+sent to the targets, and the model has not been called. Then it asks:
+
+```
+EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]:
+```
+
+Read the brief, check it against your preflight and the authorization, and type `run`
+to start the actions. EXIT is the default: Enter, any other answer, no answer within
+`--approval-timeout` seconds (120 by default), or no terminal on stdin or stdout ends
+the run with nothing sent to the targets and no model called. On EXIT:
+
+- the audit log gets a `run_brief` entry with `"allowed":false`, why the run ended
+  (for example `EXIT: the operator pressed Enter (EXIT is the default); nothing was
+  run`) and the plan the brief showed;
+- the run is closed in the evidence store with status `exited`, which `op06d runs` and
+  the summary (`status: exited (EXIT at the run brief; nothing was run)`) show;
+- the report is written: its Executive Summary says the run was not started, and its
+  Limitations list why and each action of the plan as not run;
+- op06d exits with status 3.
+
+RUN NOW is a `run_brief` entry with `"allowed":true`, where the answer came from
+(`prompt` or `--run-now`) and the plan it covered: the action count, each previewed
+action (tool, target, pinned addresses, parameters, decision) and the SHA-256 of that
+list (`plan_sha256`). The run then goes on as it would have; each action is still
+decided by the gate when it runs, and approvals are still asked for.
+
+Ctrl+C (or `docker stop`) at the prompt stops the run as at any other time
+([Stopping a run](#stopping-a-run)): nothing runs, the run is closed as `interrupted`
+with every action of the plan listed as not run, and op06d exits with status 130 (143).
+
+**Unattended runs.** A run started from a script, CI or `docker run` without `-it` has
+no terminal to answer on. Add `--run-now` to answer RUN NOW in advance; the brief is
+still printed and the `run_brief` entry records `"source":"--run-now"`. Without it the
+run prints the brief and
+`nothing was run: EXIT / RUN NOW needs a terminal on stdin and stdout; add --run-now to run unattended`,
+and exits with status 3. `--run-now` answers only the brief: approvals are still
+asked for on a terminal, and `--non-interactive` (or no terminal) still declines every
+action that needs approval.
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network host \
+  --cap-add NET_RAW --cap-add NET_ADMIN \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
+  run --engagement engagement.yaml --out /out --run-now
+```
+
 ### What the console shows
 
 A run prints its activity stream: one line per event as it happens, each starting with
-the UTC time and the kind of event. This is how you monitor a run. A fixed-planner run
-in the lab looks like this:
+the UTC time and the kind of event. This is how you monitor a run. The run brief is
+printed as it is, without time or kind. A fixed-planner run in the lab, answered `run`:
 
 ```
-04:08:39Z  run      84c678b2-869a-4a5c-a982-345b0ac36c67 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-01T08:08:39+00:00 max_rps=50
-04:08:39Z  dns      juice-shop.lab pinned to 172.31.77.10
-04:08:39Z  dns      dvwa.lab pinned to 172.31.77.11
-04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-04:08:39Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-04:08:39Z  plan     2 nmap + 2 nuclei
-04:08:39Z  gate     [1/4] allowed nmap juice-shop.lab
-04:08:39Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-04:09:11Z  done     [1/4] nmap ok 31s findings: info=2
-04:09:11Z  gate     [2/4] allowed nuclei juice-shop.lab
-04:09:11Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
-04:09:15Z  done     [2/4] nuclei ok 4s findings: none
+03:45:49Z  run      7516c5df-157b-40eb-bbea-0cf1e4599d78 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-02T07:45:48+00:00 max_rps=50
+03:45:49Z  dns      juice-shop.lab pinned to 172.31.77.10
+03:45:49Z  dns      dvwa.lab pinned to 172.31.77.11
+03:45:49Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+03:45:49Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+03:45:49Z  plan     2 nmap + 2 nuclei
+brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
+window: open, closes in 3h59m (at 2026-12-02T07:45:48+00:00)
+intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
+dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 nuclei
+[1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
+RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
+EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
+03:45:49Z  brief    RUN NOW from prompt: 4 action(s), plan sha256 d115ed4bfb9d
+03:45:49Z  gate     [1/4] allowed nmap juice-shop.lab
+03:45:49Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+03:46:21Z  done     [1/4] nmap ok 32s findings: info=2
+03:46:21Z  gate     [2/4] allowed nuclei juice-shop.lab
+03:46:21Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+03:47:08Z  done     [2/4] nuclei ok 47s findings: none
 ...
-04:10:30Z  report   html /out/rc-lab-2026-11-84c678b2-869a-4a5c-a982-345b0ac36c67.html
+03:48:25Z  report   html /captures/quickstart/rc-lab-2026-11-7516c5df-157b-40eb-bbea-0cf1e4599d78.html
 ```
 
 The first line carries the `run_id`, before any action: note it, it names the run in the
@@ -537,6 +613,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `dns` | a hostname resolved and pinned for the run |
 | `scope` | fixed planner: entries that share an address, and how they are scanned |
 | `plan` | fixed planner: the action totals |
+| `brief` | your answer at the run brief: `RUN NOW from prompt` (or `from --run-now`) with the action count and the first 12 characters of the plan's SHA-256, or `EXIT from ...` with why nothing was run |
 | `propose` | LLM planner: the proposed action (tool, target, parameters) and the model's reason |
 | `invalid`, `repeat` | LLM planner: a reply that was not a valid action; a refused action proposed again |
 | `gate` | the gate's decision: `allowed` (with `(needs approval: ...)` when the action waits for you), `DENIED` with the reason, or `rate limited` |
@@ -550,7 +627,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
 | `report` | the report written (HTML, and PDF if asked for) |
 
-Every line except `plan`, `start`, `running`, the approval request and `report` is an
+Every line except `plan`, the run brief, `start`, `running`, the approval request and `report` is an
 audit log entry as it is written, with that entry's time; the finding counts on a
 `done` line come from the normalized results. Text from targets and from the model
 is shown without control characters or terminal escape sequences, long values are
@@ -575,22 +652,30 @@ audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
 
 An LLM run adds `planner: llm (termination: <reason>)` after the `status:` line; the
 reasons are in [llm-planner.md](llm-planner.md#flags). A stopped run shows
-`status: interrupted` ([Stopping a run](#stopping-a-run)). `denied` counts refused
+`status: interrupted` ([Stopping a run](#stopping-a-run)), and a run that ended at the
+brief `status: exited (EXIT at the run brief; nothing was run)` ([The run
+brief](#the-run-brief)). `denied` counts refused
 actions (window, scope, rate, destructive or invalid), `declined` actions you did not
 approve, `tool_errors` actions that ran and failed. The paths are inside the container: `/out` is your `out` directory.
 
 Two options of `op06d run` change the stream:
 
 - `--quiet`: no stream. The run prints `run_id: <id>`, the `scope:` and `plan:` lines,
-  then nothing until the summary.
+  the run brief and a `brief: RUN NOW from ...` or `brief: EXIT: ...` line, then
+  nothing until the summary.
 - `--activity jsonl`: the same events as one JSON object per line, for a program to
   read. Each has `ts`, `kind`, `text` and `outcome`, `source` (`audit` or `console`), and
   for audit events `audit_seq` and `audit_event`, the entry's `seq` and `event` in the
-  audit log. The summary that follows is the same.
+  audit log. Each line of the run brief is a `brief` event with `source` `console` and
+  its `line_no`; the answer is a `brief` event from the `run_brief` entry, with
+  `outcome` `run_now` or `exit` and `answered_by`. The EXIT / RUN NOW prompt is written
+  to stderr, so stdout stays one JSON object per line. The summary that follows is the same.
 
 A problem found before any action (an invalid engagement file, a refused planner or
 provider, an unusable output directory) prints one `error: ...` line and exits with
-status 2.
+status 2. The exit statuses of `op06d run`: 0 for a run that finished (whatever its
+actions' outcomes), 2 for such a problem, 3 for EXIT at the run brief, 130 or 143 for
+a stop.
 
 #### Approvals
 
@@ -687,6 +772,7 @@ The events, in the order a run writes them:
 | `dns_pinned` | a hostname is resolved, once per hostname: `resolved_ips` |
 | `address_group` | fixed planner: one per `scope` line |
 | `planner_config` | LLM planner: provider, model and limits |
+| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer` and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
 | `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
 | `gate_decision` | the gate decides an action: `allowed` and `reason` |
 | `approval` | you approve or decline an action |
@@ -739,7 +825,9 @@ Stop a run in either of two ways:
 - **`docker stop <container>`** from another terminal (`docker ps` lists the
   container): SIGTERM.
 
-op06d handles both the same way, with either planner:
+A stop at the EXIT / RUN NOW prompt ends the run before any action: the `run_interrupted`
+entry lists every action of the plan as not run. Once the actions have started, op06d
+handles both signals the same way, with either planner:
 
 1. The nmap or nuclei process that is running is terminated (and killed if it has not
    exited 3 seconds later), and no further action or model call starts. That action is
@@ -839,6 +927,8 @@ The status is one of:
 
 - `completed`: the run finished;
 - `interrupted`: it was stopped as above;
+- `exited`: the run ended with EXIT at the run brief, before any action
+  ([The run brief](#the-run-brief));
 - `refused`: an LLM planner run whose planner settings could not be used (for example
   `--context-tokens` too small for the system prompt), closed before its first
   action;

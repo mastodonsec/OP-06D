@@ -568,7 +568,7 @@ class GatedToolbox:
         if refusal:
             return self.__refuse(action, sink, refusal)
         assert tool is not None and risk is not None
-        gate_sink =self.__sink(action, iteration, approval=needs) if needs else sink
+        gate_sink = self.__sink(action, iteration, approval=needs) if needs else sink
         decision = self.__gate.check(action.target, audit=gate_sink)  # <- the gate
         if not decision.allowed:
             outcome = Outcome.RATE_LIMITED if decision.stage == DENIED_RATE else Outcome.DENIED

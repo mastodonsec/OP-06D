@@ -133,7 +133,7 @@ def _run(tmp_path, replies, *, provider="local", planner=None, limits=None, tool
     summary = run_engagement(
         _engagement(tmp_path, planner), tmp_path / "out", tools=[tool], non_interactive=True,
         resolver=lambda h: [IN_SCOPE], planner_mode="llm",
-        llm_settings=LLMSettings(provider), llm=llm, limits=limits, **kw,
+        llm_settings=LLMSettings(provider), llm=llm, limits=limits, **kw, run_now=True,
     )
     return summary, tool, llm
 
@@ -239,7 +239,7 @@ def test_unknown_provider_in_policy_fails_engagement_validation(tmp_path):
 
 
 def test_cli_refuses_a_public_local_endpoint(tmp_path, capsys):
-    code = main(["run", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
+    code = main(["run", "--run-now", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
                  "--planner", "llm", "--llm-provider", "local", "--llm-endpoint", "http://8.8.8.8:11434"])
     assert code == 2 and "not loopback" in capsys.readouterr().err
     assert not (tmp_path / "o").exists()
@@ -248,7 +248,7 @@ def test_cli_refuses_a_public_local_endpoint(tmp_path, capsys):
 def test_cli_refuses_anthropic_for_a_local_only_engagement(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_KEY)
     eng = _engagement(tmp_path, {"allowed_providers": ["local"]})
-    code = main(["run", "--engagement", str(eng), "--out", str(tmp_path / "o"),
+    code = main(["run", "--run-now", "--engagement", str(eng), "--out", str(tmp_path / "o"),
                  "--planner", "llm", "--llm-provider", "anthropic"])
     err = capsys.readouterr().err
     assert code == 2 and "does not allow" in err and FAKE_KEY not in err
@@ -256,7 +256,7 @@ def test_cli_refuses_anthropic_for_a_local_only_engagement(tmp_path, capsys, mon
 
 def test_cli_refuses_anthropic_when_the_engagement_has_no_planner_block(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_KEY)
-    code = main(["run", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
+    code = main(["run", "--run-now", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
                  "--planner", "llm", "--llm-provider", "anthropic"])
     err = capsys.readouterr().err
     assert code == 2 and "only 'local' is allowed" in err and FAKE_KEY not in err
@@ -264,7 +264,7 @@ def test_cli_refuses_anthropic_when_the_engagement_has_no_planner_block(tmp_path
 
 
 def test_cli_llm_options_require_planner_llm(tmp_path, capsys):
-    code = main(["run", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
+    code = main(["run", "--run-now", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
                  "--llm-provider", "local"])
     assert code == 2 and "--planner llm" in capsys.readouterr().err
 
@@ -272,7 +272,7 @@ def test_cli_llm_options_require_planner_llm(tmp_path, capsys):
 def test_cli_anthropic_without_key_is_refused(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     eng = _engagement(tmp_path, {"allowed_providers": ["anthropic"]})
-    code = main(["run", "--engagement", str(eng), "--out", str(tmp_path / "o"),
+    code = main(["run", "--run-now", "--engagement", str(eng), "--out", str(tmp_path / "o"),
                  "--planner", "llm", "--llm-provider", "anthropic"])
     assert code == 2 and "ANTHROPIC_API_KEY" in capsys.readouterr().err
 
@@ -424,7 +424,7 @@ def test_cli_anthropic_with_an_implausible_key_is_refused_before_anything_is_cre
         tmp_path, capsys, monkeypatch, bad):
     monkeypatch.setenv("ANTHROPIC_API_KEY", bad)
     eng = _engagement(tmp_path, {"allowed_providers": ["anthropic"]})
-    code = main(["run", "--engagement", str(eng), "--out", str(tmp_path / "o"),
+    code = main(["run", "--run-now", "--engagement", str(eng), "--out", str(tmp_path / "o"),
                  "--planner", "llm", "--llm-provider", "anthropic"])
     err = capsys.readouterr().err
     assert code == 2 and "does not look like an Anthropic API key" in err
@@ -496,7 +496,7 @@ def test_oversized_tool_output_is_truncated_with_the_wrapper_intact(tmp_path):
 def test_fixed_planner_records_no_planner_metadata(tmp_path):
     tool = FakeNmap()
     summary = run_engagement(_engagement(tmp_path), tmp_path / "out", tools=[tool],
-                             non_interactive=True, resolver=lambda h: [IN_SCOPE])
+                             non_interactive=True, resolver=lambda h: [IN_SCOPE], run_now=True)
     assert summary.planner == "fixed" and summary.termination is None
     assert tool.calls == [(IN_SCOPE, {"profile": "service"})]
     assert _planner_row(summary) is None
@@ -638,7 +638,7 @@ def test_fixed_planner_interrupt_keeps_the_finished_actions(tmp_path):
             _engagement(tmp_path), tmp_path / "out", tools=[tool], non_interactive=True,
             resolver=lambda h: [IN_SCOPE],
             planner=lambda eng: [ToolAction("nmap", IN_SCOPE, {"ports": "80"}),
-                                 ToolAction("nmap", IN_SCOPE, {"ports": "443"})],
+                                 ToolAction("nmap", IN_SCOPE, {"ports": "443"})], run_now=True,
         )
     rows = _rows(tmp_path / "out")
     assert rows["runs"][0][1] == "running"

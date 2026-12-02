@@ -58,7 +58,7 @@ def _run(tmp_path: Path, stderr: str, target: str = IP):
     summary = cli.run_engagement(
         eng, tmp_path / "out", tools=[_tool(stderr)], resolver=lambda h: [IP], non_interactive=True,
         planner=lambda e: [ToolAction("nuclei", target, {}, reason="recon: default-tag detection")],
-        notice=lambda line: None,
+        notice=lambda line: None, run_now=True,
     )
     with EvidenceStore.open(summary.evidence_db_path) as store:
         report = build_report(store.reconstruct_run(summary.run_id))

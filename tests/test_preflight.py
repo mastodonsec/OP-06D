@@ -157,7 +157,7 @@ def test_lab_preflight_lists_exactly_the_actions_a_fixed_run_executes(tmp_path):
 
     nmap, nuclei = Recording("nmap"), Recording("nuclei")
     summary = run_engagement(path, tmp_path / "out", tools=[nmap, nuclei], resolver=_resolver,
-                             non_interactive=True, notice=lambda line: None)
+                             non_interactive=True, notice=lambda line: None, run_now=True)
     executed = [(e.tool, eval(e.target), e.parameters["params"])  # target is repr()'d in the log
                 for e in read_log(summary.audit_log_path) if e.event == "action_executed"]
 
