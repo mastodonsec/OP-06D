@@ -777,10 +777,19 @@ docker run --rm \
 ```
 
 It prints one line per run, oldest first: run_id, engagement, start and end time,
-status (`completed`, `interrupted`, or `running` for a run that never closed) and the
-counts of executed, denied, declined and failed actions and of findings. It reads a
-copy of the store, so it is safe to run while the store is not in use. A store with no
-runs prints `no runs in /out/evidence.db`.
+status and the counts of executed, denied, declined and failed actions and of findings.
+The status is one of:
+
+- `completed`: the run finished;
+- `interrupted`: it was stopped as above;
+- `refused`: an LLM planner run whose planner settings could not be used (for example
+  `--context-tokens` too small for the system prompt), closed before its first
+  action;
+- `running`: a run that never closed.
+
+It reads a copy of the store, so it is safe to run while the store is not in use. A
+store with no runs prints `no runs in /out/evidence.db`; a store it cannot read prints
+`error: ...` and exits with status 2.
 
 To render a run again, or one left `running`, set `RUN` to its `run_id` (from the
 first line the run printed, from `op06d runs`, or from the audit log's `run_started`
