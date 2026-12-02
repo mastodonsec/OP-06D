@@ -19,7 +19,8 @@ Anything else - "n", an empty line, EOF, a timeout, or any exception raised
 while prompting - denies.
 
 ``read_line`` is that timed read on its own; the run brief's EXIT / RUN NOW
-prompt (``op06d.cli``) uses it too.
+prompt (``op06d.cli``) uses it too. It applies Backspace and Delete characters
+that reach it as text (``apply_erase``) before either prompt reads the answer.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from op06d.activity import clean
 from op06d.redaction import scrub_text
 from op06d.tools import ApprovalHook, ApprovalRequest
 
-__all__ = ["ConsoleApprover", "read_line"]
+__all__ = ["ConsoleApprover", "apply_erase", "read_line"]
 
 _YES = {"y", "yes"}
 
@@ -68,9 +69,29 @@ def read_line(input_fn: Callable[[], str], timeout: float) -> str | None:
     if thread.is_alive():
         return None  # timed out; the daemon reader thread is abandoned
     try:
-        return result.get_nowait()
+        line = result.get_nowait()
     except queue.Empty:
         return None
+    return apply_erase(line) if isinstance(line, str) else line
+
+
+_ERASE = ("\b", "\x7f")  # Backspace (^H) and Delete (^?)
+
+
+def apply_erase(text: str) -> str:
+    """``text`` with each Backspace or Delete character applied: it removes the
+    character before it (nothing at the start). A terminal whose erase character
+    differs from the one the operator's keyboard sends (for example a container
+    TTY under ``docker compose exec``) passes the keys through as characters, so
+    a corrected answer such as ``rnu`` + 3 Backspaces + ``run`` arrives as typed."""
+    out: list[str] = []
+    for ch in text:
+        if ch in _ERASE:
+            if out:
+                out.pop()
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 class ConsoleApprover(ApprovalHook):

@@ -519,7 +519,9 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or
 ```
 
 Read the brief, check it against your preflight and the authorization, and type `run`
-to start the actions. EXIT is the default: Enter, any other answer, no answer within
+to start the actions. Backspace and Delete correct a typo before Enter, also where the
+terminal shows them as `^H` or `^?` (for example under `docker compose exec`): each
+removes the character before it. EXIT is the default: Enter, any other answer, no answer within
 `--approval-timeout` seconds (120 by default), or no terminal on stdin or stdout ends
 the run with nothing sent to the targets and no model called. On EXIT:
 
@@ -696,7 +698,9 @@ these is refused without a prompt.
 
 An action can need approval for both reasons; all of them are shown. The prompt
 looks like this, with the action's values; only `y` or `yes` approves, and anything
-else, or no answer within `--approval-timeout` (120 s by default), declines:
+else, or no answer within `--approval-timeout` (120 s by default), declines. As at the
+run brief, Backspace and Delete are applied to the answer even when the terminal shows
+them as `^H` or `^?`:
 
 ```
 --- OP-06D: operator approval required ---

@@ -216,6 +216,24 @@ def test_ctrl_c_at_the_prompt_closes_the_run_as_interrupted_and_nothing_runs(tmp
     assert stop.parameters["signal"] == "SIGINT" and len(stop.parameters["not_run"]) == 4
 
 
+@pytest.mark.parametrize("typed, run_now", [
+    ("rnu\b\b\brun", True), ("EXIT\b\b\b\brun", True), ("ru\x7f\x7frun", True), ("runx\b", True),
+    ("run\b", False), ("run\x7f", False), ("run\b\b\b", False), ("run\bx", False),
+])
+def test_backspace_and_delete_are_applied_before_the_answer_is_read(typed, run_now):
+    answer = ask_run_now(timeout=1, input_fn=lambda: typed, prompt=lambda t: None)
+    assert answer.run_now is run_now
+    assert answer.answer == ("run" if run_now else ("empty" if typed in ("run\b\b\b",) else "other"))
+
+
+def test_a_corrected_answer_at_the_brief_runs_the_plan(tmp_path):
+    calls: list = []
+    summary = _run(tmp_path, tools=[Recording("nmap", calls), Recording("nuclei", calls)],
+                   answer="rnu\b\b\brun")
+    assert summary.status == "completed" and len(calls) == 4
+    assert _brief_entry(summary).parameters["answer"] == "run"
+
+
 def test_ask_run_now_accepts_only_run():
     assert ask_run_now(timeout=1, input_fn=lambda: " Run ", prompt=lambda t: None).run_now
     for typed in ("", "y", "yes", "exit", "go", "run it"):

@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import time
 
-from op06d.approval import ConsoleApprover
+import pytest
+
+from op06d.approval import ConsoleApprover, apply_erase
 from op06d.tools import ApprovalRequest, Risk
 
 
@@ -42,6 +44,26 @@ def test_empty_line_denies():
 def test_garbage_input_denies():
     approver = ConsoleApprover(timeout=5, input_fn=lambda: "sure whatever", print_fn=lambda s: None)
     assert approver.approve(_request()) is False
+
+
+# Backspace (^H) and Delete (^?) that reach the prompt as characters, as they do in a
+# container TTY whose erase character differs from the keyboard's.
+@pytest.mark.parametrize("typed, approved", [
+    ("n\by", True), ("n\x7fy", True), ("nope\b\b\b\byes", True), ("yx\b", True),
+    ("y\b", False), ("y\x7f", False), ("yes\b", False), ("y\bn", False), ("\b\by", True),
+    ("\b", False),
+])
+def test_backspace_and_delete_are_applied_before_the_answer_is_read(typed, approved):
+    approver = ConsoleApprover(timeout=5, input_fn=lambda: typed, print_fn=lambda s: None)
+    assert approver.approve(_request()) is approved
+
+
+@pytest.mark.parametrize("raw, text", [
+    ("rnu\b\b\brun", "run"), ("EXIT\b\b\b\brun", "run"), ("ab\x7fc", "ac"), ("\b\x7fa", "a"),
+    ("abc", "abc"), ("", ""), ("a\b\b\b", ""),
+])
+def test_apply_erase(raw, text):
+    assert apply_erase(raw) == text
 
 
 def test_eof_denies():
