@@ -12,8 +12,8 @@ for the detail. This operator runbook is separate from the lab runbook,
 Run the lab quick start ([lab/README.md](../lab/README.md)) once before your
 engagement work, so you know what a normal run, report and audit log look like.
 
-Every command below uses the v0.0.3 release image by digest:
-`ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55`.
+Every command below uses the v0.0.4 release image by digest:
+`ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478`.
 
 ## 1. Before you scan
 
@@ -54,13 +54,13 @@ clock, which is the host's.
 PowerShell 7:
 
 ```powershell
-docker pull ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55
+docker pull ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478
 ```
 
 bash / zsh:
 
 ```bash
-docker pull ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55
+docker pull ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478
 ```
 
 **Verify its signature** with [cosign](https://github.com/sigstore/cosign). A valid
@@ -70,16 +70,16 @@ verification, and you do not use the image.
 PowerShell 7:
 
 ```powershell
-cosign verify ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
-  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v0.0.3" `
+cosign verify ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
+  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v0.0.4" `
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 bash / zsh:
 
 ```bash
-cosign verify ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
-  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v0.0.3" \
+cosign verify ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
+  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v0.0.4" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -92,23 +92,23 @@ Without cosign installed, run it from its own image, as in the README's
 PowerShell 7:
 
 ```powershell
-docker run --rm ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 version
+docker run --rm ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 version
 ```
 
 bash / zsh:
 
 ```bash
-docker run --rm ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 version
+docker run --rm ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 version
 ```
 
 **Expected output:**
 
 ```
-op06d 0.0.3
+op06d 0.0.4
 nmap 7.93
 nuclei 3.11.1
 nuclei-templates v10.5.1 (/opt/nuclei-templates, read-only)
-base_image debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+base_image debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 nmap_package 7.93+dfsg1-1
 nmap_raw /usr/lib/op06d/nmap-raw
 ```
@@ -235,13 +235,13 @@ public interactsh servers, IP addresses, wildcards, URLs and paths are refused
 
 ## 4. Preflight
 
-There is no dry run. The `op06d` command has three subcommands, `version`, `run` and
-`report`, and `run` starts acting as soon as the window is open: the first action is
-decided right after the `plan:` line is printed.
+There is no dry run. The `op06d` command has four subcommands, `version`, `run`,
+`report` and `runs`, and `run` starts acting as soon as the window is open: the first
+action is decided right after the `plan` line is printed.
 
 Starting a run before the window opens does not preview it. Before the window the
 gate resolves nothing, so the fixed planner plans every entry on its own (no address
-grouping, no `scope:` lines) and every action is refused at the gate; the LLM planner
+grouping, no `scope` lines) and every action is refused at the gate; the LLM planner
 ends at once with `window_not_open`. Either way the run writes an audit log, an
 evidence store and a report into `out`, none of which shows what the real run will do.
 
@@ -260,18 +260,25 @@ Before you start the run, against the signed authorization:
 - You are on the agreed source IP, `out` is new, empty and yours, and the stop
   contact can reach you.
 
-As the run starts (fixed planner), read the lines printed before any action:
+As the run starts (fixed planner), read the lines its activity stream prints before any
+action:
 
 ```
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-plan: 2 nmap + 2 nuclei
+04:08:39Z  run      84c678b2-869a-4a5c-a982-345b0ac36c67 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-01T08:08:39+00:00 max_rps=50
+04:08:39Z  dns      juice-shop.lab pinned to 172.31.77.10
+04:08:39Z  dns      dvwa.lab pinned to 172.31.77.11
+04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+04:08:39Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+04:08:39Z  plan     2 nmap + 2 nuclei
 ```
 
-- One `scope:` line appears for each set of entries that share an address, and for
+- The `run` line carries the engagement, the window end and `max_rps` in force. Each
+  `dns` line is a hostname and the address the gate pinned for it: check those
+  addresses are the client's.
+- One `scope` line appears for each set of entries that share an address, and for
   each entry inside a listed range. A host you listed by name and by IP that has no
-  `scope:` line did not resolve to that IP from the scanning host.
-- `plan:` counts the actions: one nmap per address or range, and nuclei per hostname
+  `scope` line did not resolve to that IP from the scanning host.
+- `plan` counts the actions: one nmap per address or range, and nuclei per hostname
   (and per IP, as `name_and_ip` decides). A count higher than you expect usually means
   a hostname did not resolve or the window is not open; those actions are refused at
   the gate.
@@ -299,7 +306,7 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   run --engagement engagement.yaml --out /out
 ```
 
@@ -309,7 +316,7 @@ PowerShell 7:
 docker run --rm `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
   run --engagement engagement.yaml --out /out
 ```
 
@@ -319,7 +326,7 @@ bash / zsh (macOS):
 docker run --rm \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   run --engagement engagement.yaml --out /out
 ```
 
@@ -345,7 +352,7 @@ docker run --rm -it \
   --env-file anthropic.env \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider anthropic
 ```
 
@@ -356,7 +363,7 @@ docker run --rm -it `
   --env-file anthropic.env `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
   run --engagement engagement.yaml --out /out --planner llm --llm-provider anthropic
 ```
 
@@ -367,7 +374,7 @@ docker run --rm -it \
   --env-file anthropic.env \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider anthropic
 ```
 
@@ -392,7 +399,7 @@ docker run --rm -it \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider local
 ```
 
@@ -412,7 +419,7 @@ docker run --rm -it \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider local \
   --llm-endpoint http://172.17.0.1:11434 --llm-allow-private 172.17.0.1
 ```
@@ -427,7 +434,7 @@ PowerShell 7:
 docker run --rm -it `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
   run --engagement engagement.yaml --out /out --planner llm --llm-provider local `
   --llm-endpoint http://192.168.65.254:11434 --llm-allow-private 192.168.65.254
 ```
@@ -438,7 +445,7 @@ bash / zsh (macOS):
 docker run --rm -it \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider local \
   --llm-endpoint http://192.168.65.254:11434 --llm-allow-private 192.168.65.254
 ```
@@ -754,7 +761,7 @@ bash (Linux):
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   runs --db /out/evidence.db
 ```
 
@@ -763,7 +770,7 @@ PowerShell 7:
 ```powershell
 docker run --rm `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
   runs --db /out/evidence.db
 ```
 
@@ -772,7 +779,7 @@ bash / zsh (macOS):
 ```bash
 docker run --rm \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   runs --db /out/evidence.db
 ```
 
@@ -800,7 +807,7 @@ bash (Linux):
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   report --db /out/evidence.db --run "$RUN" --out /out
 ```
 
@@ -809,7 +816,7 @@ PowerShell 7:
 ```powershell
 docker run --rm `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
   report --db /out/evidence.db --run $RUN --out /out
 ```
 
@@ -818,7 +825,7 @@ bash / zsh (macOS):
 ```bash
 docker run --rm \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   report --db /out/evidence.db --run "$RUN" --out /out
 ```
 
@@ -884,7 +891,7 @@ bash (Linux):
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 \
   -v "$PWD/out:/out:ro" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   -c "from op06d.audit import verify_log; print('audit entries verified:', verify_log('/out/audit/$AUDIT'))"
 ```
 
@@ -893,7 +900,7 @@ PowerShell 7:
 ```powershell
 docker run --rm --entrypoint python3 `
   -v "${PWD}/out:/out:ro" `
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 `
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 `
   -c "from op06d.audit import verify_log; print('audit entries verified:', verify_log('/out/audit/$AUDIT'))"
 ```
 
@@ -902,7 +909,7 @@ bash / zsh (macOS):
 ```bash
 docker run --rm --entrypoint python3 \
   -v "$PWD/out:/out:ro" \
-  ghcr.io/mastodonsec/op06d@sha256:872be01c01dafbd7d489358730af4f7f0cfff0a46f5bc50db04366f21f221f55 \
+  ghcr.io/mastodonsec/op06d@sha256:bdcbd943038eed89ece4b65bfc821079944ac59bab3ff398ce9097c11478e478 \
   -c "from op06d.audit import verify_log; print('audit entries verified:', verify_log('/out/audit/$AUDIT'))"
 ```
 
@@ -940,7 +947,7 @@ the file can rewrite all of it, so copy `out` off the scanning host when the run
 Any other tool error code (`timeout`, `host_unreachable`, `off_target_activity` and
 the rest) means that action's results are missing or were
 cut; [nmap-tool.md](nmap-tool.md) and [nuclei-tool.md](nuclei-tool.md) explain each.
-Also compare the Assessment Activity table with the `plan:` line: every action in the
+Also compare the Assessment Activity table with the `plan` line: every action in the
 plan should be there, and a refused one says why.
 
 ### Review and keep

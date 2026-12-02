@@ -105,8 +105,10 @@ git push origin v<version>
 
 ## 5. Verify the published image
 
-Take the digest from the release workflow's summary, then run the commands
-in [container.md](container.md#verify-the-image): `cosign verify` with the
+Take the digest from the `image:` line of the release workflow's job summary
+(`image: ghcr.io/mastodonsec/op06d@sha256:<digest>`). The digest in the run's
+Artifacts table belongs to the build-record file, not to the image. Then run
+the commands in [container.md](container.md#verify-the-image): `cosign verify` with the
 release workflow's identity, and the SBOM and provenance with
 `docker buildx imagetools inspect`. Then pull it on the target hosts and run
 `docker run --rm ghcr.io/mastodonsec/op06d@sha256:<digest> version`.

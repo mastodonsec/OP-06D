@@ -204,16 +204,34 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/quickstart
 ```
 
-**Expected output** (it takes a minute or two; your run id differs):
+**Expected output** (it takes a minute or two; your run id, times and durations
+differ). The run prints its activity stream, one line per event, then a summary:
 
 ```
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-plan: 2 nmap + 2 nuclei
-run_id: db5d11b6-df40-456a-b820-ab4b5aa46ec3
+00:32:13Z  run      d89cbded-b767-4b10-afe2-b90771d193d5 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-02T04:32:12+00:00 max_rps=50
+00:32:13Z  dns      juice-shop.lab pinned to 172.31.77.10
+00:32:13Z  dns      dvwa.lab pinned to 172.31.77.11
+00:32:13Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+00:32:13Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+00:32:13Z  plan     2 nmap + 2 nuclei
+00:32:13Z  gate     [1/4] allowed nmap juice-shop.lab
+00:32:13Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+00:32:44Z  done     [1/4] nmap ok 32s findings: info=2
+00:32:44Z  gate     [2/4] allowed nuclei juice-shop.lab
+00:32:44Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+00:32:48Z  done     [2/4] nuclei ok 3s findings: none
+00:32:48Z  gate     [3/4] allowed nmap dvwa.lab
+00:32:48Z  start    [3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
+00:33:14Z  done     [3/4] nmap ok 26s findings: info=3
+00:33:14Z  gate     [4/4] allowed nuclei dvwa.lab
+00:33:14Z  start    [4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
+00:34:04Z  done     [4/4] nuclei ok 49s findings: info=3
+00:34:04Z  report   html /captures/quickstart/rc-lab-2026-11-d89cbded-b767-4b10-afe2-b90771d193d5.html
+run_id: d89cbded-b767-4b10-afe2-b90771d193d5
+status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
 findings by severity: info=8
-report (html): /captures/quickstart/rc-lab-2026-11-db5d11b6-df40-456a-b820-ab4b5aa46ec3.html
+report (html): /captures/quickstart/rc-lab-2026-11-d89cbded-b767-4b10-afe2-b90771d193d5.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl
 ```
