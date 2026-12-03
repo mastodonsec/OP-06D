@@ -717,6 +717,7 @@ src/op06d/
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)
   normalize.py           maps nmap and nuclei output to one findings schema
   nuclei_method_audit.py finds nuclei templates that declare an HTTP write method
+  nuclei_false_positives.json  bundled known false-positive nuclei matches (template id, matcher, reason)
   nuclei_tool.py         nuclei wrapper (curated templates, no out-of-band, no redirects, write-method backstop)
   nuclei_write_method_exclusions.json  bundled write-method template ids for the pinned template set
   orchestrator.py        the plan-act-observe loop and its run limits

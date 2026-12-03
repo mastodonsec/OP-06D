@@ -25,7 +25,9 @@ Design rules, each load-bearing:
 * **Nothing is silently dropped.** Anything that cannot be mapped - a
   malformed dict, a host reported down, an off-target nuclei hit, unparsed
   lines - becomes a ``NormalizationIssue`` carrying the raw snippet, never a
-  silent drop and never a crash.
+  silent drop and never a crash. A nuclei result the wrapper marked as a
+  known false positive becomes a ``nuclei_known_false_positive`` issue
+  holding the whole result and the reason, not a finding.
 """
 
 from __future__ import annotations
@@ -439,9 +441,32 @@ def normalize_nuclei(
         if not isinstance(f, dict):
             issues.append(_malformed("malformed_nuclei_finding", "a finding entry is not a dict", f))
             continue
+        suppressed = f.get("suppressed")
+        if isinstance(suppressed, dict):
+            issues.append(_suppressed_issue(f, suppressed, hostname))
+            continue
         out.append(_nuclei_finding(f, hostname, provenance, issues))
 
     return out, issues
+
+
+def _suppressed_issue(f: dict[str, Any], suppressed: dict, hostname: str | None) -> NormalizationIssue:
+    """A result the wrapper matched against the false-positive list: kept
+    whole in ``raw``, marked suppressed with the list entry's reason."""
+    template_id = str(f.get("template_id") or "")
+    matcher = str(f.get("matcher_name") or "")
+    reason = str(suppressed.get("reason") or "")
+    target = str(hostname or f.get("host") or f.get("matched_at") or "the target")
+    matched_at = f.get("matched_at")
+    bare = {target, f"http://{target}", f"https://{target}"}
+    where = f"{target} ({matched_at})" if matched_at and str(matched_at).rstrip("/") not in bare else target
+    return _malformed(
+        "nuclei_known_false_positive",
+        f"{template_id} matched {matcher} on {where}; not reported as a finding "
+        f"(known false positive: {reason}).",
+        {"suppressed": True, "reason": reason, "template_id": template_id, "matcher_name": matcher,
+         "target": target, "result": {k: v for k, v in f.items() if k != "suppressed"}},
+    )
 
 
 # --- dispatch -------------------------------------------------------------

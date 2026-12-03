@@ -337,6 +337,23 @@ def _address_note(mode: str, run: ReconstructedRun, groups: list[AddressGroupVie
             f"intensity.name_and_ip: {mode}, nuclei scanned {nuclei}.")
 
 
+# Issue kinds the report lists once per run however many actions stored the
+# same text (the same suppressed match from repeated scans of one target).
+_ONCE_PER_RUN_KINDS = frozenset({"nuclei_known_false_positive"})
+
+
+def _stored_issues(issues: list[IssueRow]) -> list[IssueView]:
+    out: list[IssueView] = []
+    seen: set[tuple[str, str]] = set()
+    for i in sorted(issues, key=lambda i: (i.kind, i.detail, i.issue_pk)):
+        if i.kind in _ONCE_PER_RUN_KINDS:
+            if (i.kind, i.detail) in seen:
+                continue
+            seen.add((i.kind, i.detail))
+        out.append(IssueView(kind=i.kind, detail=i.detail, raw=i.raw))
+    return out
+
+
 def _skipped_vhost_issues(groups: list[AddressGroupView]) -> list[IssueView]:
     issues = []
     for g in groups:
@@ -509,10 +526,7 @@ def build_report(run: ReconstructedRun) -> Report:
     )
 
     limitations = LimitationsSection(
-        issues=unfinished_issues + [
-            IssueView(kind=i.kind, detail=i.detail, raw=i.raw)
-            for i in sorted(run.issues, key=lambda i: (i.kind, i.detail, i.issue_pk))
-        ] + _skipped_vhost_issues(address_groups),
+        issues=unfinished_issues + _stored_issues(run.issues) + _skipped_vhost_issues(address_groups),
     )
 
     return Report(

@@ -46,6 +46,7 @@ planner: {"type":"action","tool":"nuclei","target":"app.acme.com","parameters":{
    |- approval         -> only if invocation risk >= threshold (default INTRUSIVE)
    |- NucleiTool.run   -> argv list, no shell, -jsonl, -rate-limit <max_rps>
    |- parse JSONL      -> structured findings; drop and flag anything off the approved target
+   |- false positives  -> mark results on the known false-positive list as suppressed
    |- sanitize         -> wrapped for the planner
    `- audit record     -> status, risk, output sha256, raw sha256
 ```
@@ -342,6 +343,47 @@ A selection that matches no template at all does not get this far: nuclei
 The audit log's `action_executed` entry for every nuclei action carries the
 count in its reason, `templates_loaded=<N>` (`unknown` when it could not be
 read), followed by `coverage_warning` when the warning was set.
+
+### Known false positives
+
+Some template matchers fire on targets that do not have what the template
+reports. `src/op06d/nuclei_false_positives.json`, shipped next to the wrapper,
+lists them. Each entry has a `template_id`, a `matcher_name` and a one-line
+`reason`:
+
+| template_id | matcher_name | reason |
+|---|---|---|
+| `waf-detect` | `apachegeneric` | this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF |
+
+The rule:
+
+1. nuclei emits one result per matched matcher. A result whose `template_id`
+   and `matcher_name` both equal a listed entry is marked in the wrapper's
+   output with `"suppressed": {"reason": "<reason>"}`. Every other result,
+   including another matcher of the same template on the same target (a
+   `waf-detect` result with `matcher_name` `cloudflare`, say), becomes a
+   finding as usual.
+2. `normalize_nuclei` turns a marked result into a `nuclei_known_false_positive`
+   issue instead of a finding. Its raw data holds `"suppressed": true`, the
+   reason, the template id, the matcher, the target and the whole result.
+3. The evidence store keeps the issue in the `issues` table with the action it
+   came from; the wrapper's raw JSONL is stored unchanged as for any action.
+4. The report lists no finding for it and notes it under Limitations & Notes,
+   once per run for the same template, matcher and target, for example:
+
+```
+nuclei_known_false_positive: waf-detect matched apachegeneric on dvwa.lab; not reported as a finding (known false positive: this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF).
+```
+
+When the matched URL is more than the target's bare `http://` or `https://`
+URL (a path or a port), the note adds it in brackets after the target.
+
+Loading the list is fail-closed in the same way as the write-method list: if
+it is missing, not JSON, has no `suppressions` list, or has an entry without a
+non-empty `template_id`, `matcher_name` and `reason`, every nuclei run is
+refused with status `false_positive_list_unavailable`. Operators with their
+own list pass `false_positives_path=` to `NucleiTool`; it replaces the bundled
+one.
 
 ## Usage
 
