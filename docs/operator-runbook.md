@@ -651,7 +651,7 @@ The run ends with a summary like this one (lab quick start, Docker Desktop):
 run_id: fe58117c-2efa-4db7-9985-e5648c97bf2e
 status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
-findings by severity: info=8
+findings by severity: info=7
 report (html): /out/rc-lab-2026-11-fe58117c-2efa-4db7-9985-e5648c97bf2e.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
@@ -1101,7 +1101,7 @@ the file can rewrite all of it, so copy `out` off the scanning host when the run
   lists as a known false positive, so the match is not in the findings. The
   result is kept in the evidence store, marked as suppressed. The note names
   the template, matcher, target and reason:
-  `waf-detect matched apachegeneric on <target>; not reported as a finding (known false positive: this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF).`
+  `waf-detect matched apachegeneric on <target> (<matched URL>); not reported as a finding (known false positive: this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF).`
   It does not mean a WAF is present or absent: a real WAF matched by another
   `waf-detect` matcher is still reported as a finding.
 

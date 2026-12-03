@@ -372,11 +372,12 @@ The rule:
    once per run for the same template, matcher and target, for example:
 
 ```
-nuclei_known_false_positive: waf-detect matched apachegeneric on dvwa.lab; not reported as a finding (known false positive: this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF).
+nuclei_known_false_positive: waf-detect matched apachegeneric on dvwa.lab (http://172.31.77.11); not reported as a finding (known false positive: this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF).
 ```
 
-When the matched URL is more than the target's bare `http://` or `https://`
-URL (a path or a port), the note adds it in brackets after the target.
+The bracketed part is the URL nuclei matched at. A run scans the pinned
+address with the hostname in the `Host` header, so it is usually the address;
+it is left out when it is just `http://` or `https://` followed by the target.
 
 Loading the list is fail-closed in the same way as the write-method list: if
 it is missing, not JSON, has no `suppressions` list, or has an entry without a
