@@ -286,7 +286,7 @@ def _render_finding(f: FindingView) -> str:
     if f.cvss_score is not None:
         rows.append(("CVSS", _e(f.cvss_score)))
     if f.references:
-        rows.append(("References", _e(", ".join(f.references))))
+        rows.append((f.references_label, _e(", ".join(f.references))))
     if f.tags:
         rows.append(("Tags", _e(", ".join(f.tags))))
     rows.append(("Finding ID", f"<code>{_e(f.finding_id)}</code>"))
