@@ -38,10 +38,15 @@ nothing Markdown-specific belongs in ``build_report``.
 * Refused actions (denied/declined) are shown, with their gate reason -
   refusing to exceed scope is evidence of the guardrail working, not
   something to hide.
+* A nuclei finding's references come from the template's author, not from
+  the target: the report labels them "Template references" and leaves out
+  any that names a CVE the finding does not itself claim (its ``cve``
+  list). The evidence store keeps the template's full list.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,6 +61,8 @@ __all__ = [
     "ScopeSection",
     "MethodologySection",
     "FindingView",
+    "report_references",
+    "references_label",
     "SeverityGroup",
     "FindingsSection",
     "ActionView",
@@ -142,9 +149,31 @@ class FindingView(_Frozen):
     description: str | None = None
     evidence: dict[str, Any] = Field(default_factory=dict)
     references: list[str] = Field(default_factory=list)
+    references_label: str = "References"
     cve: list[str] = Field(default_factory=list)
     cvss_score: float | None = None
     tags: list[str] = Field(default_factory=list)
+
+
+_CVE_ID_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
+
+
+def report_references(source_tool: str, references: list[str], cve: list[str]) -> list[str]:
+    """The references a finding shows in the report. For nuclei, a reference
+    that names a CVE id is kept only when every CVE id it names is in the
+    finding's own ``cve`` list (case-insensitive): a detection template's
+    reading list must not read as a vulnerability of the target. Every other
+    reference, and every reference of another tool, is kept as it is."""
+    if source_tool != "nuclei":
+        return list(references)
+    claimed = {c.strip().upper() for c in cve}
+    return [r for r in references
+            if all(m.upper() in claimed for m in _CVE_ID_RE.findall(str(r)))]
+
+
+def references_label(source_tool: str) -> str:
+    """nuclei's references are the template author's, not evidence about the target."""
+    return "Template references" if source_tool == "nuclei" else "References"
 
 
 class SeverityGroup(_Frozen):
@@ -455,7 +484,9 @@ def build_report(run: ReconstructedRun) -> Report:
                     finding_id=f.finding_id, title=f.title, severity=f.severity,
                     category=f.category, source_tool=f.source_tool, hostname=f.hostname,
                     ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme,
-                    description=f.description, evidence=f.evidence, references=f.references,
+                    description=f.description, evidence=f.evidence,
+                    references=report_references(f.source_tool, f.references, f.cve),
+                    references_label=references_label(f.source_tool),
                     cve=f.cve, cvss_score=f.cvss_score, tags=f.tags,
                 )
                 for f in matching
@@ -632,7 +663,7 @@ def _render_finding(f: FindingView) -> list[str]:
     if f.cvss_score is not None:
         lines.append(f"- **CVSS:** {f.cvss_score}")
     if f.references:
-        lines.append("- **References:** " + ", ".join(f.references))
+        lines.append(f"- **{f.references_label}:** " + ", ".join(f.references))
     if f.tags:
         lines.append(f"- **Tags:** {', '.join(f.tags)}")
     lines.append(f"- **Finding ID:** `{f.finding_id}`")
