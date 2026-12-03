@@ -1,0 +1,10 @@
+{
+  "description": "nuclei matches that are known false positives. A result whose template_id and matcher_name are both listed here is not reported as a finding: it is kept in the evidence store as a suppressed result and the report notes it under Limitations & Notes.",
+  "suppressions": [
+    {
+      "template_id": "waf-detect",
+      "matcher_name": "apachegeneric",
+      "reason": "this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF"
+    }
+  ]
+}

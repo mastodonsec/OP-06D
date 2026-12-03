@@ -274,12 +274,12 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or
 05:03:20Z  done     [3/4] nmap ok 26s findings: info=3
 05:03:20Z  gate     [4/4] allowed nuclei dvwa.lab
 05:03:20Z  start    [4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
-05:04:09Z  done     [4/4] nuclei ok 49s findings: info=3
+05:04:09Z  done     [4/4] nuclei ok 49s findings: info=2
 05:04:09Z  report   html /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
 run_id: 21688add-9f8a-4e0f-a071-0826b048dcad
 status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
-findings by severity: info=8
+findings by severity: info=7
 report (html): /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl

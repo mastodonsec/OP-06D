@@ -36,9 +36,10 @@ llm-anthropic = ["anthropic>=2.8"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-# The bundled write-method exclusion list must ship with the package,
-# or every nuclei run fails closed (method_exclusions_unavailable).
-op06d = ["nuclei_write_method_exclusions.json"]
+# The bundled write-method exclusion list and false-positive list must ship
+# with the package, or every nuclei run fails closed
+# (method_exclusions_unavailable / false_positive_list_unavailable).
+op06d = ["nuclei_write_method_exclusions.json", "nuclei_false_positives.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

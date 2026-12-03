@@ -205,6 +205,46 @@ def load_write_method_exclusions(path: str) -> frozenset[str]:
     return frozenset(ids)
 
 
+# The bundled list of known false-positive matches, shipped next to this
+# module. Each entry names a template id, one of its matchers and the reason
+# that matcher's hit is not reported.
+DEFAULT_FALSE_POSITIVES_PATH = os.path.join(
+    os.path.dirname(__file__), "nuclei_false_positives.json",
+)
+
+
+class FalsePositiveListError(Exception):
+    """The false-positive list could not be loaded. Fail-closed: callers
+    must refuse to run rather than report or drop results unchecked."""
+
+
+def load_false_positive_suppressions(path: str) -> dict[tuple[str, str], str]:
+    """Load the false-positive list as ``{(template_id, matcher_name): reason}``.
+    Raises ``FalsePositiveListError`` if the file is missing, unreadable, not
+    JSON, or any entry lacks a non-empty ``template_id``, ``matcher_name`` or
+    ``reason`` string."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise FalsePositiveListError(
+            f"could not read the false-positive list {path!r}: {exc}",
+        ) from None
+    entries = data.get("suppressions") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise FalsePositiveListError(f"{path!r} does not have the expected 'suppressions' list")
+    out: dict[tuple[str, str], str] = {}
+    for entry in entries:
+        fields = [entry.get(k) if isinstance(entry, dict) else None
+                  for k in ("template_id", "matcher_name", "reason")]
+        if not all(isinstance(v, str) and v.strip() for v in fields):
+            raise FalsePositiveListError(
+                f"{path!r} has a suppression entry without a template_id, matcher_name and reason: {entry!r}",
+            )
+        out[(fields[0].strip(), fields[1].strip())] = fields[2].strip()
+    return out
+
+
 def _csv(items: Any) -> str:
     return ",".join(items)
 
@@ -370,6 +410,7 @@ class NucleiTool:
         nuclei_path: str = "nuclei",
         config_path: str | None = None,
         write_method_exclusions_path: str = DEFAULT_WRITE_METHOD_EXCLUSIONS_PATH,
+        false_positives_path: str = DEFAULT_FALSE_POSITIVES_PATH,
         run_timeout_s: float = 900.0,
         request_timeout_s: int = 10,
         runner: Callable[..., ProcessResult] = run_subprocess,
@@ -416,6 +457,14 @@ class NucleiTool:
                 )
         self._write_method_exclusion_ids = write_method_exclusion_ids
         self._write_method_exclusions_path = write_method_exclusions_path
+        # Same fail-closed shape: an unloadable list stores None and every
+        # run is refused (false_positive_list_unavailable).
+        try:
+            self._false_positives: dict[tuple[str, str], str] | None = (
+                load_false_positive_suppressions(false_positives_path))
+        except FalsePositiveListError:
+            self._false_positives = None
+        self._false_positives_path = false_positives_path
 
         self.max_rps = max_rps
         self._template_dir = template_dir
@@ -621,6 +670,13 @@ class NucleiTool:
                 f"the write-method exclusion list could not be loaded from "
                 f"{self._write_method_exclusions_path!r}; refusing to run without the backstop",
             )
+        if self._false_positives is None:
+            return _error(
+                "false_positive_list_unavailable",
+                f"the false-positive list could not be loaded from "
+                f"{self._false_positives_path!r}; refusing to run rather than report or drop "
+                f"known false positives unchecked",
+            )
         try:
             nuclei = self.check_available()
         except FileNotFoundError as exc:
@@ -674,7 +730,13 @@ class NucleiTool:
                           raw=stdout)
 
         kept = [f for f in findings if on_target(f, target)]
-        off = sorted({f["matched_at"] or f["host"] for f in findings if not on_target(f, target)})
+        for f in kept:
+            # Marked, not removed: normalization turns a marked result into a
+            # stored note instead of a finding.
+            reason = self._false_positives.get((f["template_id"], f["matcher_name"]))
+            if reason:
+                f["suppressed"] = {"reason": reason}
+        off =sorted({f["matched_at"] or f["host"] for f in findings if not on_target(f, target)})
         templates_loaded = parse_templates_loaded(stderr)
         result: dict[str, Any] = {
             "scanner": "nuclei",
