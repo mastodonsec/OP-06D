@@ -190,7 +190,8 @@ it at startup to fail early.
             "hostnames": ["app.acme.com"],
             "ports": [{"port": 22, "protocol": "tcp", "state": "open", "reason": "syn-ack",
                        "service": {"name": "ssh", "product": "OpenSSH", "version": "8.9p1 Ubuntu 3ubuntu0.4",
-                                   "extrainfo": "...", "cpe": ["cpe:/a:openbsd:openssh:8.9p1"]}}]}],
+                                   "extrainfo": "...", "cpe": ["cpe:/a:openbsd:openssh:8.9p1"],
+                                   "method": "probed", "conf": 10}}]}],
  "summary": {"hosts_up": 1, "hosts_down": 0, "hosts_total": 1, "elapsed_seconds": 12.34,
              "scan_types": ["syn"]},
  "coverage": {"profile": "service", "protocol": "tcp", "ports": 1000, "ports_list": null,
@@ -201,9 +202,47 @@ it at startup to fail early.
   `coverage` is what the call assessed. The evidence store keeps it per action,
   and the report's Assessment coverage section is written from it.
 
+- `service.method` and `service.conf` say how nmap identified the service:
+  `probed` when a probe response matched a fingerprint in nmap's probe database,
+  `table` when nmap only looked the port number up; `conf` is nmap's confidence,
+  0 to 10. The evidence store keeps every `service` field as nmap reported it.
+
 - `raw` is the unmodified XML, kept in `ExecutionResult.raw_output` for evidence.
+
   The execution audit record carries `raw_sha256` so the log ties to it, plus
   `risk=` and the sanitized-output hash.
+
+**How the report shows a service.** A probed match at `conf` 10 is confirmed;
+anything else is a guess. The open-port finding's title states only what is
+confirmed:
+
+| nmap reported | Title |
+|---|---|
+| probed, conf 10, product and version | `Open 80/tcp - HTTP (nginx 1.18.0)` |
+| probed, conf 10, no product | `Open 80/tcp - HTTP` |
+| probed, conf below 10 | `Open 8080/tcp - HTTP` |
+| table (port-number guess) | `Open 3000/tcp` |
+
+`extrainfo` and CPEs are never in the title: they come from the probe database,
+whose descriptions can themselves be guesses, even on a conf-10 match. The
+finding's detail lines label them:
+
+- `Product: <product> <version>` for a confirmed match;
+- `nmap fingerprint description: <extrainfo>` for a confirmed match;
+- `nmap CPE (from fingerprint): <cpe>, ...` for a confirmed match;
+- `Possible: <product> <version>, <extrainfo> (nmap fingerprint guess, confidence <conf>/10)`
+  for a lower-confidence probe, or `Possible: <name> (nmap port-number guess, confidence <conf>/10)`
+  for a table guess;
+- `nmap CPE (nmap fingerprint guess, confidence <conf>/10): <cpe>, ...` for a guess.
+
+For example, nmap's probe database matches Go's default `404 page not found`
+response as `Golang net/http server` with the description
+`Go-IPFS json-rpc or InfluxDB API` and CPEs for Go, InfluxDB and go-ipfs, at
+conf 10. The title reads `Open 80/tcp - HTTP (Golang net/http server)`; the
+description and CPEs appear only in the labelled detail lines. A stored service
+without `method` and `conf` shows `Open <port>/<proto> - <product> <version>`,
+with `extrainfo` in the description line. The open-port finding's ID keys on the
+host, port and protocol only, so it does not change when the fingerprint does.
 
 The parser uses the standard library after rejecting DTD entities and oversized
 documents. Every string field is clipped (2000 characters; fewer for short

@@ -44,7 +44,7 @@ def test_dvwa_service_scan_yields_one_service_finding():
     f = findings[0]
     assert f.category == Category.SERVICE
     assert f.severity == Severity.INFO
-    assert f.title == "Open 80/tcp - Apache httpd 2.4.25 (Debian)"
+    assert f.title == "Open 80/tcp - Apache httpd 2.4.25"  # recorded without method/conf: no extrainfo
     assert f.asset.ip == "172.31.77.11"
     assert f.asset.port == 80
     assert f.asset.protocol == "tcp"

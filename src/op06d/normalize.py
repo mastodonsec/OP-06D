@@ -179,9 +179,10 @@ def _finding(
     source_tool: str, category: Category, title: str, severity: Severity, asset: Asset,
     description: str | None, evidence: dict[str, Any], references: list[str], cve: list[str],
     cvss_score: float | None, tags: list[str], provenance: Provenance, *, key: str,
+    id_category: Category | None = None,
 ) -> Finding:
     return Finding(
-        finding_id=_finding_id(source_tool, asset, category, key),
+        finding_id=_finding_id(source_tool, asset, id_category or category, key),
         source_tool=source_tool, category=category, title=title, severity=severity,
         asset=asset, description=description or None, evidence=evidence,
         references=list(references), cve=list(cve), cvss_score=cvss_score,
@@ -198,15 +199,64 @@ def _malformed(kind: str, detail: str, raw: object) -> NormalizationIssue:
 _MISCONFIG_SCRIPT_MARKERS = ("security-headers", "cors")
 
 
-def _nmap_port_title(port: dict[str, Any], svc: dict[str, Any] | None) -> str:
-    base = f"Open {port.get('port')}/{port.get('protocol')}"
+def nmap_service_confirmed(svc: dict[str, Any]) -> bool:
+    """nmap identified the service from a probe response with confidence 10.
+    A service recorded before method and conf were kept counts as confirmed."""
+    if not svc.get("method") and svc.get("conf") is None:
+        return True
+    return svc.get("method") == "probed" and svc.get("conf") == 10
+
+
+def nmap_service_view(
+    port: object, protocol: object, svc: dict[str, Any] | None,
+) -> tuple[str, list[tuple[str, str]]]:
+    """An nmap port finding's title and labelled detail lines.
+
+    The title states only what nmap confirmed: ``Open <port>/<proto> - <NAME>
+    (<product> <version>)``, product and version only for a confirmed match
+    (``method="probed"``, ``conf=10``). A lower-confidence probe keeps only the
+    name; a port-number guess (``method="table"``) drops the name too. The
+    fingerprint description (``extrainfo``) and CPEs are never in the title:
+    they come from nmap's probe database, whose descriptions can themselves be
+    guesses, so the detail labels them as nmap's. A service recorded without
+    method and conf keeps the earlier title form, ``Open <port>/<proto> -
+    <product> <version>``, without ``extrainfo``."""
+    base = f"Open {port}/{protocol}"
     if not svc:
-        return base
-    name_part = " ".join(b for b in (svc.get("product") or "", svc.get("version") or "") if b).strip()
-    extra = svc.get("extrainfo") or ""
-    if extra:
-        name_part = f"{name_part} {extra}".strip() if name_part else extra
-    return f"{base} - {name_part}" if name_part else base
+        return base, []
+    name = str(svc.get("name") or "")
+    shown_name = (f"ssl/{name}" if svc.get("tunnel") == "ssl" and name else name).upper()
+    product = " ".join(b for b in (svc.get("product") or "", svc.get("version") or "") if b).strip()
+    extra = str(svc.get("extrainfo") or "")
+    cpes = [str(c) for c in svc.get("cpe") or [] if c]
+    details: list[tuple[str, str]] = []
+    if nmap_service_confirmed(svc):
+        if not svc.get("method") and svc.get("conf") is None:
+            # recorded before method and conf were kept: the earlier title, without extrainfo
+            title = f"{base} - {product}" if product else base
+        else:
+            title = f"{base} - {shown_name}" if shown_name else base
+            if product:
+                title += f" ({product})"
+        if product:
+            details.append(("Product", product))
+        if extra:
+            details.append(("nmap fingerprint description", extra))
+        if cpes:
+            details.append(("nmap CPE (from fingerprint)", ", ".join(cpes)))
+        return title, details
+
+    conf = svc.get("conf")
+    table = svc.get("method") == "table"
+    how = (f"nmap {'port-number' if table else 'fingerprint'} guess"
+           + (f", confidence {conf}/10" if conf is not None else ""))
+    title = base if table or not shown_name else f"{base} - {shown_name}"
+    guessed = [b for b in ((name if table else ""), product, extra) if b]
+    if guessed:
+        details.append(("Possible", f"{', '.join(guessed)} ({how})"))
+    if cpes:
+        details.append((f"nmap CPE ({how})", ", ".join(cpes)))
+    return title, details
 
 
 def _nmap_script_finding(script: dict[str, Any], asset: Asset, provenance: Provenance) -> Finding:
@@ -366,14 +416,18 @@ def normalize_nmap(
             port_asset = Asset(hostname=target_hostname, ip=ip, port=port.get("port"),
                                 protocol=port.get("protocol"), scheme=None)
             if port.get("state") == "open":
-                category = Category.SERVICE if (svc and svc.get("product")) else Category.OPEN_PORT
-                title = _nmap_port_title(port, svc)
+                confirmed_product = bool(svc and svc.get("product") and nmap_service_confirmed(svc))
+                category = Category.SERVICE if confirmed_product else Category.OPEN_PORT
+                title, _ = nmap_service_view(port.get("port"), port.get("protocol"), svc)
                 evidence: dict[str, Any] = {"reason": port.get("reason")}
                 if svc:
                     evidence["service"] = svc
+                # The ID keys on the asset, port and protocol only: not on the title
+                # or the fingerprint, which can differ between two scans of one port.
                 out.append(_finding(
                     "nmap", category, title, Severity.INFO, port_asset,
-                    None, evidence, [], [], None, [], provenance, key=title,
+                    None, evidence, [], [], None, [], provenance,
+                    key=f"open {port.get('port')}/{port.get('protocol')}", id_category=Category.OPEN_PORT,
                 ))
             for script in port.get("scripts", []) or []:
                 if not isinstance(script, dict):
