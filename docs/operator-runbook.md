@@ -1224,11 +1224,17 @@ Look for these in particular:
   covers it: the report does not list the `host_timeout` issue that names the same
   hosts.
 - `redirect_not_followed`: the base URL of an HTTP service answered with a redirect
-  to the same host (another path, port or scheme), so checks that do not follow
-  redirects, such as nuclei's, saw only the redirect:
-  `http://<ip>:<port> answered with a redirect to <location>; checks were not run past the redirect. The target is covered only if it was scanned separately.`
-  A redirect to another host is `redirect_target_not_assessed` when that host is out
-  of scope.
+  to the same host, and nuclei, which does not follow redirects, saw only the
+  redirect. A redirect to another path on the same scheme and port reads
+  `http://<ip>:<port>/ answered with a redirect to <location>. Checks that read the base URL's response saw only the redirect; the pages behind it were not assessed. Templates that request their own paths were not affected.`
+  A redirect to another scheme or port reads
+  `http://<ip>:<port>/ answered with a redirect to <location>; checks were not run past the redirect.`
+  followed by `<origin> was assessed by this run.` when a completed nuclei action in
+  this run was given that scheme and port on the same host, or
+  `<origin> is covered only if it is scanned separately.` otherwise. A nuclei action
+  given the bare target (the fixed planner's) does not count, because nuclei chose
+  the scheme and port itself. A redirect to another host is
+  `redirect_target_not_assessed` when that host is out of scope.
 - `nuclei_default_vhost_not_scanned`: with `name_and_ip: once`, the IP's default
   virtual host was not assessed:
   `<ip>: nuclei scanned <hostname> on this address, so the default virtual host of <ip> was not assessed by nuclei. Setting intensity.name_and_ip: both in the engagement file covers it.`

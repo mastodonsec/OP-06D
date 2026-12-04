@@ -292,14 +292,16 @@ sees, after sanitization):
                "matched_at": "https://app.acme.com/.git/config", "ip": "203.0.113.5",
                "extracted": ["[core]"], "references": ["..."], "cve": "", "cvss_score": 5.3, "timestamp": "..."}],
  "summary": {"findings": 1, "off_target": 0, "unparsed_lines": 0, "templates_loaded": 2820},
- "coverage": {"templates_pin": "templates-2026-11-01", "tags": ["tech","detect","..."],
+ "coverage": {"templates_pin": "templates-2026-11-01", "url": "app.acme.com", "tags": ["tech","detect","..."],
               "excluded_tags": ["auth-bypass","bruteforce","..."], "template_ids": 0,
               "severity": ["info","low","medium","high","critical"], "templates_loaded": 2820,
               "follows_redirects": false}}
 ```
 
-`coverage` is what the call assessed. The evidence store keeps it per action, and
-the report's Assessment coverage section is written from it.
+`coverage` is what the call assessed. `url` is what nuclei was given: the bare
+target, or a URL when the action set `scheme` or `port`. The evidence store keeps
+`coverage` per action, and the report's Assessment coverage section and its
+`redirect_not_followed` notes are written from it.
 
 `raw` is the unmodified JSONL, kept in `ExecutionResult.raw_output`; the
 execution audit record carries `raw_sha256`. Request and response bodies are not

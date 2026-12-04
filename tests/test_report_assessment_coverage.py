@@ -279,29 +279,72 @@ def _issues(findings: dict, in_scope=None):
     return [(i.kind, i.detail) for i in issues]
 
 
-def test_a_redirect_to_https_on_the_same_host_is_noted():
-    issues = _issues(_http_title("https://203.0.113.10/", output="Did not follow redirect to https://203.0.113.10/"))
-    assert issues == [("redirect_not_followed",
-                       "http://203.0.113.10:80 answered with a redirect to https://203.0.113.10/; checks "
-                       "were not run past the redirect. The target is covered only if it was scanned "
-                       "separately.")]
+PATH_NOTE = ("answered with a redirect to /login.php. Checks that read the base URL's response saw only "
+             "the redirect; the pages behind it were not assessed. Templates that request their own "
+             "paths were not affected.")
+REDIRECT_XML = (FIXTURES / "nmap_http_title_same_host_redirect.xml").read_text(encoding="utf-8")
+HTTPS_REDIRECT_XML = (REDIRECT_XML.replace("172.31.77.12", "203.0.113.10")
+                      .replace('<elem key="redirect_url">/login.php</elem>',
+                               '<elem key="redirect_url">https://203.0.113.10/</elem>'))
 
 
-def test_a_relative_redirect_nmap_followed_is_noted_and_keeps_its_finding():
-    raw = (FIXTURES / "nmap_http_title_same_host_redirect.xml").read_text(encoding="utf-8")
-    from op06d.nmap_tool import parse_nmap_xml
-    found, issues = normalize_nmap(parse_nmap_xml(raw), provenance=Provenance(engagement="e", scanner="nmap"))
-    assert [(i.kind, i.detail) for i in issues] == [(
-        "redirect_not_followed",
-        "http://172.31.77.12:80 answered with a redirect to /login.php; checks were not run past the "
-        "redirect. The target is covered only if it was scanned separately.")]
-    assert any("http-title" in f.title for f in found)
+def _nuclei_result(target: str, params: dict) -> ExecutionResult:
+    out = _nuclei().run(target, params)
+    return ExecutionResult(ToolAction("nuclei", target, params), Outcome.EXECUTED,
+                           GateDecision(target, True, "ok", ALLOWED), True, out.raw, None, out.status,
+                           True, out.findings, Risk.ACTIVE_RECON)
+
+
+def _redirect_note(report) -> str:
+    [detail] = [d for k, d in _limitations(report) if k == "redirect_not_followed"]
+    return detail
+
+
+def test_a_path_redirect_on_the_same_origin_says_only_the_base_response_was_read(tmp_path):
+    report = build_report(_stored(tmp_path, [_nmap_result("172.31.77.12", REDIRECT_XML)]))
+    assert _redirect_note(report) == f"http://172.31.77.12:80/ {PATH_NOTE}"
+    assert f"**redirect_not_followed:** http://172.31.77.12:80/ {PATH_NOTE}" in render_markdown(report)
+    assert any("http-title" in f.title for g in report.findings.groups for f in g.findings)  # finding kept
+
+
+def test_a_scheme_change_this_run_assessed_says_so(tmp_path):
+    report = build_report(_stored(tmp_path, [
+        _nmap_result("203.0.113.10", HTTPS_REDIRECT_XML),
+        _nuclei_result("203.0.113.10", {"scheme": "https", "port": 443}),
+    ]))
+    assert _redirect_note(report) == (
+        "http://203.0.113.10:80/ answered with a redirect to https://203.0.113.10/; checks were not "
+        "run past the redirect. https://203.0.113.10 was assessed by this run.")
+
+
+def test_a_scheme_change_this_run_did_not_assess_says_to_scan_it(tmp_path):
+    report = build_report(_stored(tmp_path, [
+        _nmap_result("203.0.113.10", HTTPS_REDIRECT_XML),
+        _nuclei_result("203.0.113.10", {}),  # a bare target: nuclei chose the origin, so it does not count
+        _nuclei_result("203.0.113.10", {"scheme": "https", "port": 8443}),
+    ]))
+    assert _redirect_note(report) == (
+        "http://203.0.113.10:80/ answered with a redirect to https://203.0.113.10/; checks were not "
+        "run past the redirect. https://203.0.113.10 is covered only if it is scanned separately.")
+
+
+def test_a_port_change_is_an_origin_change():
+    issues = _issues(_http_title("http://203.0.113.10:8080/", output="Did not follow redirect to http://203.0.113.10:8080/"))
+    assert issues == [("redirect_not_followed", "http://203.0.113.10:80/ answered with a redirect to "
+                       "http://203.0.113.10:8080/; checks were not run past the redirect.")]
+
+
+def test_an_absolute_redirect_on_the_same_origin_is_a_path_redirect():
+    issues = _issues(_http_title("http://203.0.113.10/login.php", output="Requested resource was http://203.0.113.10/login.php"))
+    assert issues[0][1] == ("http://203.0.113.10:80/ answered with a redirect to http://203.0.113.10/login.php. "
+                            "Checks that read the base URL's response saw only the redirect; the pages behind "
+                            "it were not assessed. Templates that request their own paths were not affected.")
 
 
 def test_an_ssl_service_is_named_https():
     issues = _issues(_http_title("/login", output="Requested resource was /login",
                                  service={"name": "http", "tunnel": "ssl"}))
-    assert issues[0][1].startswith("https://203.0.113.10:80 answered with a redirect to /login;")
+    assert issues[0][1].startswith("https://203.0.113.10:80/ answered with a redirect to /login. Checks")
 
 
 def test_cross_host_redirects_are_unchanged():
@@ -316,13 +359,6 @@ def test_no_note_without_a_redirect():
     from op06d.nmap_tool import parse_nmap_xml
     _, issues = normalize_nmap(parse_nmap_xml(raw), provenance=Provenance(engagement="e", scanner="nmap"))
     assert issues == []
-
-
-def test_the_redirect_note_reaches_limitations(tmp_path):
-    xml = (FIXTURES / "nmap_http_title_same_host_redirect.xml").read_text(encoding="utf-8")
-    report = build_report(_stored(tmp_path, [_nmap_result("172.31.77.12", xml)]))
-    assert "redirect_not_followed" in [k for k, _ in _limitations(report)]
-    assert "**redirect_not_followed:** http://172.31.77.12:80 answered with a redirect to /login.php" in render_markdown(report)
 
 
 # --- determinism ---------------------------------------------------------------------------

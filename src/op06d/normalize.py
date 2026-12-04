@@ -278,11 +278,13 @@ def _same_host_redirect(
     script: dict[str, Any], asset: Asset, service: dict[str, Any] | None,
 ) -> NormalizationIssue | None:
     """A limitation for an http-title ``redirect_url`` that stays on the scanned
-    host (relative, or the scanned IP or target hostname; another port or scheme
-    included): the base URL answered with a redirect, and the checks that do
-    not follow redirects (nuclei) saw only that response. nmap 7.93's
-    http-title sets ``redirect_url`` only when the base URL redirected, whether
-    it followed the redirect or not. None for anything else."""
+    host (relative, or the scanned IP or target hostname): the base URL answered
+    with a redirect, and the checks that do not follow redirects (nuclei) saw
+    only that response. ``raw["redirect"]`` is ``path`` (same scheme and port)
+    or ``origin`` (another scheme or port; the report then says whether this
+    run assessed that origin). nmap 7.93's http-title sets ``redirect_url``
+    only when the base URL redirected, whether it followed the redirect or
+    not. None for anything else."""
     location = script.get("redirect_url")
     if script.get("id") != "http-title" or not isinstance(location, str) or not location:
         return None
@@ -290,14 +292,26 @@ def _same_host_redirect(
     if host is not None and not _same_host(host, asset.ip, asset.hostname):
         return None
     svc = service or {}
-    tls = svc.get("tunnel") == "ssl" or str(svc.get("name") or "").startswith("https")
-    base = f"{'https' if tls else 'http'}://{asset.ip or asset.hostname}:{asset.port}"
-    return _malformed(
-        "redirect_not_followed",
-        f"{base} answered with a redirect to {location}; checks were not run past the redirect. "
-        "The target is covered only if it was scanned separately.",
-        {"base_url": base, "location": location},
-    )
+    scheme = "https" if svc.get("tunnel") == "ssl" or str(svc.get("name") or "").startswith("https") else "http"
+    base = f"{scheme}://{asset.ip or asset.hostname}:{asset.port}/"
+    raw: dict[str, Any] = {"base_url": base, "location": location,
+                           "hosts": sorted({n for n in (asset.ip, asset.hostname) if n})}
+    try:
+        parts = urlsplit(location)
+        to_scheme = (parts.scheme or scheme).lower()
+        to_port = parts.port or ({"http": 80, "https": 443}.get(to_scheme) if parts.hostname else asset.port)
+    except ValueError:
+        return None
+    if host is None or (to_scheme == scheme and to_port == asset.port):
+        raw["redirect"] = "path"
+        detail = (f"{base} answered with a redirect to {location}. Checks that read the base URL's "
+                  "response saw only the redirect; the pages behind it were not assessed. Templates "
+                  "that request their own paths were not affected.")
+    else:
+        raw.update(redirect="origin", scheme=to_scheme, port=to_port,
+                   origin=f"{to_scheme}://{parts.netloc}")
+        detail = f"{base} answered with a redirect to {location}; checks were not run past the redirect."
+    return _malformed("redirect_not_followed", detail, raw)
 
 
 def normalize_nmap(

@@ -371,9 +371,24 @@ in place of the plain script finding:
 
 A same-host or relative redirect (another port or scheme on the scanned host
 included) is reported as the ordinary `http-title` script finding, plus a
-`redirect_not_followed` issue, which the report lists under Limitations:
-`http://203.0.113.10:80 answered with a redirect to https://203.0.113.10/; checks were not run past the redirect. The target is covered only if it was scanned separately.`
-nmap 7.93's `http-title` reports `redirect_url` only when the base URL answered
+`redirect_not_followed` issue, which the report lists under Limitations. Its
+wording depends on where the redirect goes:
+
+- another path on the same scheme and port (relative, or absolute on the same
+  origin):
+  `http://203.0.113.10:80/ answered with a redirect to /login.php. Checks that read the base URL's response saw only the redirect; the pages behind it were not assessed. Templates that request their own paths were not affected.`
+- another scheme or port on the same host:
+  `http://203.0.113.10:80/ answered with a redirect to https://203.0.113.10/; checks were not run past the redirect.`
+  The report then adds `https://203.0.113.10 was assessed by this run.` when a
+  completed nuclei action in the run was given that scheme and port on the same
+  host (its recorded `coverage.url`), and
+  `https://203.0.113.10 is covered only if it is scanned separately.` otherwise.
+  A nuclei action given the bare target does not count: nuclei chose the scheme
+  and port itself, and the record does not say which.
+
+The issue's raw data keeps `redirect` (`path` or `origin`), the base URL, the
+location, the scanned host's names and, for `origin`, the target scheme, port
+and origin. nmap 7.93's `http-title` reports `redirect_url` only when the base URL answered
 with a redirect: `Requested resource was <location>` when it followed it (same
 host and port), `Did not follow redirect to <location>` otherwise. nuclei does
 not follow redirects at all, so in both cases its checks saw only the redirect

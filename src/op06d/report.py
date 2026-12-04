@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -634,6 +635,37 @@ TIMEOUT_REMEDY_LLM = ("Rerun with fewer ports (the 'quick' profile or a 'ports' 
                       f"max_rps, and {_NETWORK_REMEDY}")
 
 
+def _assessed_origins(run: ReconstructedRun) -> set[tuple[str, str, int]]:
+    """(host, scheme, port) of every completed nuclei action given an explicit
+    URL; a bare target lets nuclei choose, so it does not count."""
+    origins: set[tuple[str, str, int]] = set()
+    for a in run.actions:
+        url = (a.coverage or {}).get("url") if a.tool == "nuclei" else None
+        if not a.executed or (a.status or "ok") != "ok" or not isinstance(url, str) or "://" not in url:
+            continue
+        try:
+            parts = urlsplit(url)
+            port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+        except ValueError:
+            continue
+        if port is None:
+            continue
+        for host in {parts.hostname, a.target, a.scanned_ip} - {None, ""}:
+            origins.add((str(host).lower(), parts.scheme.lower(), port))
+    return origins
+
+
+def _redirect_detail(i: IssueRow, assessed: set[tuple[str, str, int]]) -> str:
+    """For a redirect to another scheme or port on the same host: whether this
+    run assessed that origin."""
+    raw = i.raw if isinstance(i.raw, dict) else {}
+    if raw.get("redirect") != "origin" or not raw.get("origin"):
+        return i.detail
+    hit = any((str(h).lower(), raw.get("scheme"), raw.get("port")) in assessed for h in raw.get("hosts") or [])
+    tail = "was assessed by this run." if hit else "is covered only if it is scanned separately."
+    return f"{i.detail} {raw['origin']} {tail}"
+
+
 def _limitation_rows(run: ReconstructedRun) -> list[IssueRow]:
     """The stored issues as the report lists them: an nmap_degraded entry that
     names hosts skipped at --host-timeout gets the remedy for this run's
@@ -642,8 +674,11 @@ def _limitation_rows(run: ReconstructedRun) -> list[IssueRow]:
     remedy = TIMEOUT_REMEDY_LLM if (run.planner or {}).get("planner") == "llm" else TIMEOUT_REMEDY_FIXED
     status_of = {a.action_id: a.status for a in run.actions}
     described: set[str] = set()
+    assessed = _assessed_origins(run)
     rows: list[IssueRow] = []
     for i in run.issues:
+        if i.kind == "redirect_not_followed":
+            i = i.model_copy(update={"detail": _redirect_detail(i, assessed)})
         if i.kind == "nmap_degraded" and _SKIPPED_HOSTS_RE.search(i.detail):
             if i.action_id:
                 described.add(i.action_id)

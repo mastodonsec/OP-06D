@@ -308,8 +308,9 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
   & Notes. The lab gives 7 info findings. Limitations & Notes includes a
   `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric` on
   `dvwa.lab`: that match is a known false positive, so it is not a finding. It includes a
-  `redirect_not_followed` note for `http://172.31.77.11:80`, which answers with a
-  redirect to `login.php`, and a `nuclei_default_vhost_not_scanned` note for each of the
+  `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a
+  redirect to `login.php`: checks that read the base URL's response saw only the
+  redirect. It also includes a `nuclei_default_vhost_not_scanned` note for each of the
   two addresses.
 - `audit/rc-lab-2026-11.audit.jsonl`: the audit log, one JSON entry per line. Look for
   `gate_decision` entries (each with `allowed` and a `reason`), the `action_executed`

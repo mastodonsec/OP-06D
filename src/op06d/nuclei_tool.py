@@ -757,6 +757,8 @@ class NucleiTool:
         result["coverage"] = {
             # What this call assessed, for the report's Assessment coverage section.
             "templates_pin": self._pin,
+            # what nuclei was given: a URL with an explicit scheme/port, or the bare target
+            "url": self._target_url(target, parameters),
             "tags": tags,
             "excluded_tags": sorted((INTRUSIVE_TAGS | EXPLOIT_TAGS) - set(tags)) if tags else [],
             "template_ids": len(set(parameters.get("template_ids") or [])),
