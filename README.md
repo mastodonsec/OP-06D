@@ -243,6 +243,10 @@ scans need Linux. OP-06D ships as a container rather than an installer because t
 image carries the exact tool versions validated in the lab, so every platform runs the
 same thing.
 
+A Linux or Kali VM on your workstation must use bridged networking, not the
+hypervisor's NAT: NAT slows raw scans and hides the target's real replies. See
+[If the scanning host is a VM, bridge it](docs/operator-runbook.md#if-the-scanning-host-is-a-vm-bridge-it).
+
 Before scanning from a cloud VM, check your cloud provider's acceptable-use policy on
 outbound scanning.
 

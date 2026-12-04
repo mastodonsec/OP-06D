@@ -70,7 +70,10 @@ commands are in the [operator runbook](operator-runbook.md#5-run-and-monitor).
 ## Linux (engagements)
 
 Host networking plus two capabilities give nmap raw sockets for SYN scans and
-full host discovery, as your own user. Never use `--privileged`.
+full host discovery, as your own user. Never use `--privileged`. `--network host`
+shares the Linux host's network, so if that host is a VM its network adapter mode
+matters: see
+[If the scanning host is a VM, bridge it](operator-runbook.md#if-the-scanning-host-is-a-vm-bridge-it).
 
 Create `out`:
 
