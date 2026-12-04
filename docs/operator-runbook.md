@@ -49,6 +49,71 @@ normally a clean Linux VM with a fixed address, and for an internal network a Li
 inside it. Check the host's clock: the gate compares the window with the container's
 clock, which is the host's.
 
+### If the scanning host is a VM, bridge it
+
+A hypervisor's NAT proxies or rewrites the VM's traffic: it ends each TCP connection
+itself and opens a new one to the target. Raw scans then slow down, TTL and OS data
+come from the hypervisor's host instead of the target, and nmap can hit
+`--host-timeout` and report no ports. The NAT modes are VMware NAT (VMnet8),
+VirtualBox NAT, the Hyper-V Default Switch, UTM Shared Network and Parallels Shared
+Network.
+
+Use bridged networking instead: VMware Bridged (VMnet0, bridged to the physical
+adapter), VirtualBox Bridged Adapter, a Hyper-V external virtual switch, or UTM and
+Parallels Bridged. The VM then sends its own packets onto the LAN. Behind a home or
+office router the public egress IP does not change.
+
+Setup pitfalls:
+
+- VMware's "Automatic" bridging can pick a virtual adapter (a Hyper-V or WSL
+  vEthernet adapter, a VPN or TAP adapter), which is common on hosts that run Docker
+  Desktop. Pin VMnet0 to the physical adapter in the Virtual Network Editor.
+- The VM's network adapter must be Connected.
+- The VM must get an IPv4 address on the LAN. Check from inside the VM:
+
+bash (Linux):
+
+```bash
+ip -br addr
+```
+
+The LAN interface (for example `eth0`) is `UP` with an IPv4 address in the same range
+as the physical host's own LAN address.
+
+**Check the path to the target**, during the authorized window, with one SYN probe to
+a closed in-scope port. This probe is sent outside OP-06D, so it is not in the run's
+audit log. Replace `<closed-port>` with an in-scope TCP port the target does not serve
+(for example `1`) and `<in-scope-target>` with an in-scope host or IP.
+
+With nmap installed on the scanning host:
+
+bash (Linux):
+
+```bash
+sudo nmap -Pn -sS -p <closed-port> --reason <in-scope-target>
+```
+
+Without nmap on the host, run the same probe from the release image (pull it first, as
+below), with the image's capable nmap as the entrypoint:
+
+bash (Linux):
+
+```bash
+docker run --rm --network host --cap-add NET_RAW --cap-add NET_ADMIN -e NMAP_PRIVILEGED=1 --entrypoint /usr/lib/op06d/nmap-raw ghcr.io/mastodonsec/op06d@sha256:a865e464e51ca82d476e6f7e3774e0e1b59a512f52b1ba5b3b2d0142f0c24c82 -Pn -sS -p <closed-port> --reason <in-scope-target>
+```
+
+Read the `REASON` column, for example `closed  reset ttl 52`, and the latency on the
+`Host is up` line:
+
+- A remote target's reply arrives with its TTL lowered by each hop on the way, for
+  example between 40 and 60, within a fraction of a second. The path is direct.
+- A TTL of exactly 128 or 64 on every port of a remote target, or seconds of latency,
+  means the hypervisor's NAT is answering. Switch the VM to bridged networking and
+  check again.
+- `no-response` (the port is filtered) proves nothing: try another closed port.
+
+### Pull the image and prepare the run
+
 **Pull the image by digest.**
 
 PowerShell 7:

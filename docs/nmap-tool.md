@@ -321,6 +321,12 @@ depends on the rate and not on the parameter values alone. At `max_rps` 50,
 `--max-rate` between the hosts nmap scans in parallel, so a range with many
 live hosts can still hit `--host-timeout`; that is then reported as above.
 
+A host timeout on a remote target can also come from the scanning host's network
+rather than the port count or the rate. A VM behind its hypervisor's NAT slows raw
+scans enough to hit `--host-timeout`, so fewer ports or a higher `max_rps` may not
+help. Put the VM on bridged networking; see
+[If the scanning host is a VM, bridge it](operator-runbook.md#if-the-scanning-host-is-a-vm-bridge-it).
+
 ### Redirect observation
 
 **The fixed script.** The `service` and `full` profiles always run nmap's
