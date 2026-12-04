@@ -302,11 +302,16 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
 `lab/captures/quickstart/`:
 
 - `rc-lab-2026-11-<run id>.html`: the report. Open it in a browser. Read the Scope and
-  Methodology sections, then Findings, Assessment Activity (every action and the gate's
-  decision) and Limitations & Notes. The lab gives 7 info findings. Limitations & Notes
-  includes a `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric`
-  on `dvwa.lab`: that match is a known false positive, so it is not a finding. It also
-  includes a `nuclei_default_vhost_not_scanned` note for each of the two addresses.
+  Methodology sections, then Assessment coverage (what each action assessed: the top
+  1000 TCP ports with service detection, and nuclei's default tags, for each target),
+  Findings, Assessment Activity (every action and the gate's decision) and Limitations
+  & Notes. The lab gives 7 info findings. Limitations & Notes includes a
+  `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric` on
+  `dvwa.lab`: that match is a known false positive, so it is not a finding. It includes a
+  `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a
+  redirect to `login.php`: checks that read the base URL's response saw only the
+  redirect. It also includes a `nuclei_default_vhost_not_scanned` note for each of the
+  two addresses.
 - `audit/rc-lab-2026-11.audit.jsonl`: the audit log, one JSON entry per line. Look for
   `gate_decision` entries (each with `allowed` and a `reason`), the `action_executed`
   entry that follows each allowed one, the `dns_pinned` entries for the two

@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -68,6 +69,9 @@ __all__ = [
     "ExecutiveSummary",
     "ScopeSection",
     "MethodologySection",
+    "CoverageEntry",
+    "CoverageSection",
+    "NOT_PERFORMED",
     "FindingView",
     "report_references",
     "references_label",
@@ -144,6 +148,21 @@ class MethodologySection(_Frozen):
     tools: list[str]
     guardrail_summary: str
     out_of_scope_statement: str
+
+
+class CoverageEntry(_Frozen):
+    """What one completed action covered on one target."""
+
+    target: str
+    tool: str
+    text: str
+
+
+class CoverageSection(_Frozen):
+    entries: list[CoverageEntry] = Field(default_factory=list)
+    not_performed: list[str] = Field(default_factory=list)
+    # Points to the Executive Summary when actions did not complete or did not run.
+    gaps_note: str = ""
 
 
 class FindingView(_Frozen):
@@ -279,6 +298,7 @@ class Report(_Frozen):
     scope: ScopeSection
     methodology: MethodologySection
     findings: FindingsSection
+    coverage: CoverageSection | None = None
     audit_trail: AuditTrailSection
     limitations: LimitationsSection
     planner: PlannerSection | None = None
@@ -505,6 +525,171 @@ def _address_note(mode: str, run: ReconstructedRun, groups: list[AddressGroupVie
             f"intensity.name_and_ip: {mode}, nuclei scanned {nuclei}.")
 
 
+# --- Assessment coverage ----------------------------------------------------
+
+# What no OP-06D tool does today. Change it when a tool that does one lands.
+NOT_PERFORMED: tuple[str, ...] = (
+    "exploitation",
+    "authenticated testing",
+    "application-logic testing",
+    "web content and directory discovery",
+    "TLS/SSL configuration review",
+    "UDP scanning",
+)
+
+_SCAN_TYPES = {"syn": "SYN scan", "connect": "TCP connect scan (no raw-socket privileges)"}
+_NOT_RECORDED = "what this action covered was not recorded."
+
+
+def _nmap_coverage(c: dict[str, Any] | None) -> str:
+    """From the coverage facts the nmap wrapper recorded (``NmapTool.coverage_of``)."""
+    if not c:
+        return _NOT_RECORDED
+    ports = c.get("ports")
+    if c.get("ports_list"):
+        scanned = f"{ports} listed TCP port(s) ({c['ports_list']})"
+    elif not ports:
+        scanned = "no port scan (host discovery only)"
+    elif ports == 65535:
+        scanned = "all 65535 TCP ports"
+    else:
+        scanned = f"top {ports} TCP ports"
+    parts = [f"{scanned} ({c.get('profile')} profile)"]
+    if c.get("os_detection"):
+        parts.append("service and version detection, OS detection, default scripts and traceroute")
+    elif c.get("service_detection"):
+        parts.append("service and version detection")
+    if c.get("script_categories"):
+        parts.append("NSE script categories " + ", ".join(c["script_categories"]))
+    if c.get("scripts"):
+        parts.append("the " + ", ".join(c["scripts"]) + " script")
+    types = [_SCAN_TYPES.get(t, f"{t} scan") for t in c.get("scan_types") or []]
+    if types:
+        parts.append(", ".join(types))
+    return ", ".join(parts) + ". TCP only: no UDP."
+
+
+def _nuclei_coverage(c: dict[str, Any] | None) -> str:
+    """From the coverage facts the nuclei wrapper recorded."""
+    if not c:
+        return _NOT_RECORDED
+    tags = list(c.get("tags") or [])
+    pin = c.get("templates_pin")
+    parts = [f"templates {pin}" if pin else "the pinned template set"]
+    if tags:
+        parts.append("tags " + ", ".join(tags))
+    if c.get("template_ids"):
+        parts.append(f"{c['template_ids']} selected template(s)")
+    severity = list(c.get("severity") or [])
+    if severity and set(severity) != {"info", "low", "medium", "high", "critical"}:
+        parts.append("severities " + ", ".join(severity))
+    loaded = c.get("templates_loaded")
+    parts.append(f"{loaded} templates loaded"
+                 if isinstance(loaded, int) and not isinstance(loaded, bool)
+                 else "templates loaded: not recorded")
+    text = ", ".join(parts) + "."
+    excluded = list(c.get("excluded_tags") or [])
+    if "vuln" in excluded:
+        text += (" Templates tagged vuln and the other intrusive and exploit tags are excluded, so "
+                 "generic web checks tagged vuln (for example missing security headers) were not run.")
+    elif excluded:
+        text += " Templates with the intrusive or exploit tags not selected are excluded."
+    elif not tags:
+        text += " Only the selected templates ran."
+    if c.get("follows_redirects") is False:
+        text += " HTTP redirects are not followed."
+    return text
+
+
+def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> CoverageSection:
+    entries: list[CoverageEntry] = []
+    for a in sorted(run.actions, key=_action_sort_key):
+        if not a.executed or (a.status or "ok") != "ok":
+            continue
+        if a.tool == "nmap":
+            text = _nmap_coverage(a.coverage)
+        elif a.tool == "nuclei":
+            text = _nuclei_coverage(a.coverage)
+        else:
+            text = _NOT_RECORDED
+        target = f"{a.target} ({a.scanned_ip})" if a.scanned_ip and a.scanned_ip != a.target else a.target
+        entries.append(CoverageEntry(target=target, tool=a.tool, text=text))
+    note = (f"{len(gaps)} action(s) did not complete or did not run and are not covered above; "
+            "the Executive Summary lists them." if gaps else "")
+    return CoverageSection(entries=entries, not_performed=list(NOT_PERFORMED), gaps_note=note)
+
+
+# --- Limitations --------------------------------------------------------------
+
+EMPTY_LIMITATIONS = ("No tool errors, normalization issues or off-target activity were recorded "
+                     "for this engagement. See Assessment coverage for what was and was not assessed.")
+COVERAGE_INTRO = "What each completed action assessed, from the run's own records:"
+NO_COVERAGE = "No action completed, so nothing was assessed."
+
+_OLD_TIMEOUT_REMEDY = (" Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a "
+                       "higher max_rps.")
+_NETWORK_REMEDY = ("if the scanning host is a VM, check that it uses bridged networking, not the "
+                   "hypervisor's NAT.")
+TIMEOUT_REMEDY_FIXED = f"Raise the engagement's max_rps, and {_NETWORK_REMEDY}"
+TIMEOUT_REMEDY_LLM = ("Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a higher "
+                      f"max_rps, and {_NETWORK_REMEDY}")
+
+
+def _assessed_origins(run: ReconstructedRun) -> set[tuple[str, str, int]]:
+    """(host, scheme, port) of every completed nuclei action given an explicit
+    URL; a bare target lets nuclei choose, so it does not count."""
+    origins: set[tuple[str, str, int]] = set()
+    for a in run.actions:
+        url = (a.coverage or {}).get("url") if a.tool == "nuclei" else None
+        if not a.executed or (a.status or "ok") != "ok" or not isinstance(url, str) or "://" not in url:
+            continue
+        try:
+            parts = urlsplit(url)
+            port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+        except ValueError:
+            continue
+        if port is None:
+            continue
+        for host in {parts.hostname, a.target, a.scanned_ip} - {None, ""}:
+            origins.add((str(host).lower(), parts.scheme.lower(), port))
+    return origins
+
+
+def _redirect_detail(i: IssueRow, assessed: set[tuple[str, str, int]]) -> str:
+    """For a redirect to another scheme or port on the same host: whether this
+    run assessed that origin."""
+    raw = i.raw if isinstance(i.raw, dict) else {}
+    if raw.get("redirect") != "origin" or not raw.get("origin"):
+        return i.detail
+    hit = any((str(h).lower(), raw.get("scheme"), raw.get("port")) in assessed for h in raw.get("hosts") or [])
+    tail = "was assessed by this run." if hit else "is covered only if it is scanned separately."
+    return f"{i.detail} {raw['origin']} {tail}"
+
+
+def _limitation_rows(run: ReconstructedRun) -> list[IssueRow]:
+    """The stored issues as the report lists them: an nmap_degraded entry that
+    names hosts skipped at --host-timeout gets the remedy for this run's
+    planner, and a host_timeout entry is left out when the same action's
+    nmap_degraded entry already names its skipped hosts. The store keeps both."""
+    remedy = TIMEOUT_REMEDY_LLM if (run.planner or {}).get("planner") == "llm" else TIMEOUT_REMEDY_FIXED
+    status_of = {a.action_id: a.status for a in run.actions}
+    described: set[str] = set()
+    assessed = _assessed_origins(run)
+    rows: list[IssueRow] = []
+    for i in run.issues:
+        if i.kind == "redirect_not_followed":
+            i = i.model_copy(update={"detail": _redirect_detail(i, assessed)})
+        if i.kind == "nmap_degraded" and _SKIPPED_HOSTS_RE.search(i.detail):
+            if i.action_id:
+                described.add(i.action_id)
+            detail = i.detail.replace(_OLD_TIMEOUT_REMEDY, "").rstrip()
+            i = i.model_copy(update={"detail": f"{detail} {remedy}"})
+        rows.append(i)
+    return [i for i in rows
+            if not (i.kind == "host_timeout" and i.action_id in described
+                    and status_of.get(i.action_id) == "host_timeout")]
+
+
 # Issue kinds the report lists once per run however many actions stored the
 # same text (the same suppressed match from repeated scans of one target).
 _ONCE_PER_RUN_KINDS = frozenset({"nuclei_known_false_positive"})
@@ -610,6 +795,7 @@ def build_report(run: ReconstructedRun) -> Report:
         severity_counts[f.severity] = severity_counts.get(f.severity, 0) + 1
     unfinished, unfinished_issues = _not_finished(run)
     gaps = _coverage_gaps(run)
+    coverage = _coverage_section(run, gaps)
     headline = _executive_headline(len(run.findings), severity_counts, len(executed_targets), gaps)
     executive_summary = ExecutiveSummary(
         headline=f"{unfinished} {headline}" if unfinished else headline,
@@ -694,12 +880,13 @@ def build_report(run: ReconstructedRun) -> Report:
     )
 
     limitations = LimitationsSection(
-        issues=unfinished_issues + _stored_issues(run.issues) + _skipped_vhost_issues(address_groups),
+        issues=(unfinished_issues + _stored_issues(_limitation_rows(run))
+                + _skipped_vhost_issues(address_groups)),
     )
 
     return Report(
         header=header, executive_summary=executive_summary, scope=scope,
-        methodology=methodology, findings=findings_section, audit_trail=audit_trail,
+        methodology=methodology, findings=findings_section, coverage=coverage, audit_trail=audit_trail,
         limitations=limitations, planner=_planner_section(run.planner),
     )
 
@@ -898,11 +1085,24 @@ def _render_audit_trail(a: AuditTrailSection) -> list[str]:
     return lines
 
 
+def _render_coverage(c: CoverageSection | None) -> list[str]:
+    if c is None:
+        return []
+    lines = ["## Assessment coverage", "", COVERAGE_INTRO, ""]
+    if c.entries:
+        lines += [f"- **{_md_escape(e.target)}**, {e.tool}: {_md_escape(e.text)}" for e in c.entries]
+    else:
+        lines.append(f"- {NO_COVERAGE}")
+    lines += ["", "**Not performed:** " + ", ".join(c.not_performed) + ".", ""]
+    if c.gaps_note:
+        lines += [c.gaps_note, ""]
+    return lines
+
+
 def _render_limitations(section: LimitationsSection) -> list[str]:
     lines = ["## Limitations & Notes", ""]
     if not section.issues:
-        lines += ["No normalization issues, off-target activity or coverage gaps were recorded "
-                   "for this engagement.", ""]
+        lines += [EMPTY_LIMITATIONS, ""]
         return lines
     lines += ["The following were recorded for this run and are disclosed for completeness:", ""]
     for issue in section.issues:
@@ -929,6 +1129,7 @@ def render_markdown(report: Report) -> str:
     lines += _render_executive_summary(report.executive_summary)
     lines += _render_scope(report.scope)
     lines += _render_methodology(report.methodology)
+    lines += _render_coverage(report.coverage)
     lines += _render_findings(report.findings)
     lines += _render_audit_trail(report.audit_trail)
     lines += _render_planner(report.planner)

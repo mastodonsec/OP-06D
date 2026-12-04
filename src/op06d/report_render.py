@@ -38,7 +38,11 @@ from pathlib import Path
 
 from op06d.evidence import EvidenceStore
 from op06d.report import (
+    COVERAGE_INTRO,
+    EMPTY_LIMITATIONS,
+    NO_COVERAGE,
     ActionView,
+    CoverageSection,
     FindingView,
     MethodologySection,
     Report,
@@ -353,13 +357,21 @@ def _render_audit_trail(report: Report) -> str:
 """.strip()
 
 
+def _render_coverage(c: CoverageSection | None) -> str:
+    if c is None:
+        return ""
+    items = ("".join(f"<li><strong>{_e(e.target)}</strong>, {_e(e.tool)}: {_e(e.text)}</li>"
+                     for e in c.entries) if c.entries else f"<li>{_e(NO_COVERAGE)}</li>")
+    note = f"<p>{_e(c.gaps_note)}</p>" if c.gaps_note else ""
+    return (f'<div class="section"><h2>Assessment coverage</h2><p>{_e(COVERAGE_INTRO)}</p>'
+            f"<ul>{items}</ul><p><strong>Not performed:</strong> {_e(', '.join(c.not_performed))}.</p>"
+            f"{note}</div>")
+
+
 def _render_limitations(report: Report) -> str:
     section = report.limitations
     if not section.issues:
-        body = (
-            "<p>No normalization issues, off-target activity or coverage gaps were recorded "
-            "for this engagement.</p>"
-        )
+        body = f"<p>{_e(EMPTY_LIMITATIONS)}</p>"
     else:
         items = "".join(
             f"<li><strong>{_e(i.kind)}:</strong> {_e(i.detail)}</li>" for i in section.issues
@@ -390,6 +402,7 @@ def render_html(report: Report) -> str:
         _render_executive_summary(report),
         _render_scope(report.scope),
         _render_methodology(report.methodology),
+        _render_coverage(report.coverage),
         _render_findings(report),
         _render_audit_trail(report),
         _render_planner(report),

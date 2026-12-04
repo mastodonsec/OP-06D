@@ -878,8 +878,10 @@ def test_only_host_timing_out_is_a_non_ok_result_not_a_clean_one():
     assert f["degraded_capabilities"] == ["port_scan", "service_detection"]
     reason = f["degraded_reason"]
     for part in (TIMED_OUT_IP, "--host-timeout 710s", "1000 ports", "max_rps 5", "'service'",
-                 "fewer ports", "higher max_rps"):
+                 "does not mean no ports are open."):
         assert part in reason, part
+    # the remedy depends on the planner, so the report adds it
+    assert "fewer ports" not in reason and "Rerun" not in reason
     assert out.raw == HOST_TIMEOUT_FIXTURE  # the XML is kept as evidence
 
 

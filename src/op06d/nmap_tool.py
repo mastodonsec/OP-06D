@@ -541,6 +541,25 @@ class NmapTool:
             return len(ports)
         return PROFILE_PORT_COUNTS[parameters.get("profile", DEFAULT_PROFILE)]
 
+    def coverage_of(self, parameters: Mapping[str, Any], scan_types: list[str]) -> dict[str, Any]:
+        """What this call assessed, for the report's Assessment coverage
+        section: the profile, the TCP ports per host, the detection the
+        profile adds, the scripts and the scan types nmap used. TCP only."""
+        profile = parameters.get("profile", DEFAULT_PROFILE)
+        flags = PROFILES[profile][0]
+        return {
+            "profile": profile,
+            "protocol": "tcp",
+            "ports": self.port_count(parameters),
+            "ports_list": parameters.get("ports"),
+            "service_detection": "-sV" in flags or "-A" in flags,
+            "os_detection": "-A" in flags,
+            "default_scripts": "-A" in flags,
+            "script_categories": sorted(self._categories(parameters)),
+            "scripts": list(FIXED_SERVICE_SCRIPTS) if profile in PROFILES_WITH_FIXED_SCRIPTS else [],
+            "scan_types": list(scan_types),
+        }
+
     @staticmethod
     def _runs_service_detection(parameters: Mapping[str, Any]) -> bool:
         flags = PROFILES[parameters.get("profile", DEFAULT_PROFILE)][0]
@@ -666,6 +685,7 @@ class NmapTool:
 
         if hostname:
             findings["target_hostname"] = hostname  # which name this pinned IP was
+        findings["coverage"] = self.coverage_of(parameters, findings["summary"].get("scan_types", []))
 
         # Connect-scan fallback: no raw sockets means a connect scan and
         # host discovery over TCP 80/443 only. scaninfo shows it for a port
@@ -712,9 +732,8 @@ class NmapTool:
                 f"--host-timeout {host_timeout}s before the scan finished (profile {profile!r}, "
                 f"{port_count} ports per host, max_rps {self.max_rps}). No port or service results "
                 "were recorded for them, so the absence of findings does not mean no ports are "
-                "open. Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a higher "
-                "max_rps."
-            )
+                "open."
+            )  # the report adds the remedy, which depends on the planner
             _add_degraded(findings, capabilities, reason)
             if not [h for h in up_hosts if not h.get("timed_out")]:
                 findings["status"] = "error"

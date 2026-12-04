@@ -137,6 +137,14 @@ CREATE TABLE IF NOT EXISTS run_address_plan (
     plan_json  TEXT NOT NULL
 );
 
+-- What an executed action assessed, as its tool reported it (the result's
+-- coverage dict); read by the report's Assessment coverage section. Absent
+-- for actions recorded before it existed.
+CREATE TABLE IF NOT EXISTS action_coverage (
+    action_id      TEXT PRIMARY KEY REFERENCES actions(action_id) ON DELETE CASCADE,
+    coverage_json  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS run_interruption (
     run_id             TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
     interruption_json  TEXT NOT NULL
@@ -214,6 +222,8 @@ class ActionRow(_Frozen):
     sanitized_sha256: str | None = None
     executed: bool
     observed_at: str
+    # What the tool reported covering (see ``action_coverage_of``); None when not recorded.
+    coverage: dict[str, Any] | None = None
 
 
 class FindingRow(_Frozen):
@@ -291,8 +301,15 @@ def _action_row(row: sqlite3.Row) -> ActionRow:
         status=row["status"], resolved_ips=_loads(row["resolved_ips_json"], []),
         scanned_ip=row["scanned_ip"], raw_sha256=row["raw_sha256"],
         sanitized_sha256=row["sanitized_sha256"], executed=bool(row["executed"]),
-        observed_at=row["observed_at"],
+        observed_at=row["observed_at"], coverage=_loads(row["coverage_json"], None),
     )
+
+
+def action_coverage_of(findings: object) -> dict[str, Any] | None:
+    """What a tool reported assessing: its result's ``coverage`` dict (the nmap
+    and nuclei wrappers set it). None when the result has none."""
+    coverage = findings.get("coverage") if isinstance(findings, dict) else None
+    return dict(coverage) if isinstance(coverage, dict) and coverage else None
 
 
 def _finding_row(row: sqlite3.Row) -> FindingRow:
@@ -462,6 +479,12 @@ class EvidenceStore:
                     raw_sha256, sanitized_sha256, int(result.executed), observed,
                 )),
             )
+            coverage = action_coverage_of(result.findings) if result.executed else None
+            if coverage is not None:
+                conn.execute(
+                    "INSERT INTO action_coverage (action_id, coverage_json) VALUES (?, ?)",
+                    (action_id, json.dumps(scrub(coverage), default=repr, sort_keys=True)),
+                )
         return action_id
 
     def record_findings(self, run_id: str, action_id: str, normalized: NormalizedResult) -> None:
@@ -590,7 +613,9 @@ class EvidenceStore:
     def list_actions(self, run_id: str) -> list[ActionRow]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM actions WHERE run_id=? ORDER BY observed_at, action_id", (run_id,)
+                "SELECT a.*, c.coverage_json FROM actions a LEFT JOIN action_coverage c "
+                "ON c.action_id = a.action_id WHERE a.run_id=? ORDER BY a.observed_at, a.action_id",
+                (run_id,)
             ).fetchall()
         return [_action_row(r) for r in rows]
 

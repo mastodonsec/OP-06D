@@ -161,15 +161,17 @@ def test_an_nmap_host_timeout_is_listed_under_limitations(tmp_path):
 
     report = build_report(reconstructed)
     assert report.findings.total == 0
+    # the store keeps both issues; the report lists the skipped host once
+    assert {"nmap_degraded", "host_timeout"} <= {i.kind for i in reconstructed.issues}
     kinds = [i.kind for i in report.limitations.issues]
-    assert "nmap_degraded" in kinds and "host_timeout" in kinds
+    assert kinds.count("nmap_degraded") == 1 and "host_timeout" not in kinds
 
     markdown = render_markdown(report)
     limitations = markdown.split("## Limitations & Notes", 1)[1]
-    assert "**nmap_degraded:**" in limitations and "**host_timeout:**" in limitations
+    assert "**nmap_degraded:**" in limitations and "**host_timeout:**" not in limitations
     assert "192.0.2.10" in limitations and "host-timeout 710s" in limitations
     assert "the absence of findings does not mean no ports are open" in limitations
-    assert "No normalization issues" not in markdown
+    assert "No tool errors" not in markdown
 
 
 # --- refused actions appear with reason ----------------------------------------

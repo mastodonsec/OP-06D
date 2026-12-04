@@ -135,6 +135,12 @@ with the host list. That is a tool error, so it is visible to the loop and in
 the audit log; the raw JSONL keeps everything as evidence. Note the request to
 that host has already happened by then, so this is a tripwire, not prevention.
 
+The report's Assessment coverage section says, for every nuclei action, that
+HTTP redirects are not followed. When nmap's `http-title` shows that a target's
+base URL answers with a redirect to the same host, Limitations carries a
+`redirect_not_followed` note for it (see
+[nmap-tool.md](nmap-tool.md#redirect-observation)).
+
 ### 4. The ambient `~/.config/nuclei` config is never read
 nuclei reads `~/.config/nuclei/config.yaml` (and `~/.config/nuclei/.nuclei-ignore`)
 by default (RUNBOOK Step 11 replays this). A stray or hostile one would undermine
@@ -285,8 +291,17 @@ sees, after sanitization):
                "tags": ["config","git","exposure"], "host": "app.acme.com",
                "matched_at": "https://app.acme.com/.git/config", "ip": "203.0.113.5",
                "extracted": ["[core]"], "references": ["..."], "cve": "", "cvss_score": 5.3, "timestamp": "..."}],
- "summary": {"findings": 1, "off_target": 0, "unparsed_lines": 0, "templates_loaded": 2820}}
+ "summary": {"findings": 1, "off_target": 0, "unparsed_lines": 0, "templates_loaded": 2820},
+ "coverage": {"templates_pin": "templates-2026-11-01", "url": "app.acme.com", "tags": ["tech","detect","..."],
+              "excluded_tags": ["auth-bypass","bruteforce","..."], "template_ids": 0,
+              "severity": ["info","low","medium","high","critical"], "templates_loaded": 2820,
+              "follows_redirects": false}}
 ```
+
+`coverage` is what the call assessed. `url` is what nuclei was given: the bare
+target, or a URL when the action set `scheme` or `port`. The evidence store keeps
+`coverage` per action, and the report's Assessment coverage section and its
+`redirect_not_followed` notes are written from it.
 
 `raw` is the unmodified JSONL, kept in `ExecutionResult.raw_output`; the
 execution audit record carries `raw_sha256`. Request and response bodies are not
@@ -515,6 +530,10 @@ uv run --extra dev pytest tests/test_nuclei_tool.py
   can add them to `curated_ids` and have the planner select them by
   `template_ids` - that path does not touch the default tag selection at
   all. See `lab/PLANTED_VULNS.md` correction C-2 for the full investigation.
+  The report's Assessment coverage section states this for every nuclei action
+  that ran with a tag selection excluding `vuln`: the template pin, the tags,
+  the templates-loaded count, and that templates tagged `vuln` and the other
+  intrusive and exploit tags were excluded.
 - **`summary.templates_loaded` can legitimately be `None`** for a very short
   scan if nuclei's `-stats-json` never ticks before the scan ends and the
   plain-text fallback line also wasn't printed (see Template-coverage instrumentation above) - treat a

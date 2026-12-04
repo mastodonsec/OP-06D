@@ -116,8 +116,8 @@ def test_a_zero_template_scan_and_a_clean_scan_read_differently(tmp_path):
         html = summary.report_html_path.read_text(encoding="utf-8")
         return html[html.index("<h2>Limitations"):].split("</div>", 1)[0]
 
-    assert "No normalization issues, off-target activity or coverage gaps were recorded" in limitations(clean)
-    assert "No normalization issues" not in limitations(zero)
+    assert "No tool errors, normalization issues or off-target activity were recorded" in limitations(clean)
+    assert "No tool errors" not in limitations(zero)
     assert "loaded 0 templates" in limitations(zero)
 
 

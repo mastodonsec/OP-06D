@@ -1072,7 +1072,8 @@ record.
 
 Read the report's Executive Summary first: it gives the finding count, the highest
 severity rated and, when an action's results are missing or cut, a "Coverage is
-incomplete" sentence. Then read Limitations & Notes
+incomplete" sentence. Then read Assessment coverage, for what was and was not
+assessed, and Limitations & Notes
 ([Read Limitations before calling a target clean](#read-limitations-before-calling-a-target-clean)).
 
 ### Check the audit log against the report
@@ -1149,8 +1150,27 @@ the file can rewrite all of it, so copy `out` off the scanning host when the run
 ### Read Limitations before calling a target clean
 
 "Findings: none", or a host with no findings, is not a clean result until the report's
-**Limitations & Notes** section says nothing that undermines it. Each entry there is
+**Limitations & Notes** section says nothing that undermines it, and only for what
+**Assessment coverage** says was assessed. Each entry in Limitations is
 `<kind>: <detail>`.
+
+**Assessment coverage**, after Methodology, lists every action that completed, by
+target and tool:
+
+- nmap: the ports per host and the profile (for example `top 1000 TCP ports (service profile)`),
+  the detection it added, its scripts, and the scan type (`SYN scan`, or
+  `TCP connect scan (no raw-socket privileges)` on Docker Desktop). TCP only: no UDP.
+- nuclei: the template pin, the tags, the number of templates loaded, that templates
+  tagged `vuln` and the other intrusive and exploit tags were excluded (so generic web
+  checks tagged `vuln`, such as missing security headers, did not run), and that HTTP
+  redirects are not followed.
+
+It then lists what OP-06D does not perform: exploitation, authenticated testing,
+application-logic testing, web content and directory discovery, TLS/SSL configuration
+review and UDP scanning. Actions that did not complete or did not run are not
+described there; a line points to the Executive Summary, which lists them. When
+nothing undermines the run, Limitations reads
+`No tool errors, normalization issues or off-target activity were recorded for this engagement. See Assessment coverage for what was and was not assessed.`
 
 The Executive Summary flags incomplete coverage, but it does not replace this section.
 When an action on an in-scope target lost its results or did not run, the summary
@@ -1194,10 +1214,27 @@ Look for these in particular:
 - `nuclei_failed`: nuclei exited with an error and its results are missing:
   `nuclei exited with <code>: <nuclei's error output>`.
 - `nmap_degraded`: nmap ran in a reduced mode. On Docker Desktop this is the connect
-  scan (step 2). When nmap gave up on hosts it reads
-  `nmap skipped <n> host(s) (<addresses>) at --host-timeout <seconds>s before the scan finished (profile '<profile>', <ports> ports per host, max_rps <max_rps>). No port or service results were recorded for them, so the absence of findings does not mean no ports are open. Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a higher max_rps.`
-- `host_timeout`: every host that answered timed out:
-  `every host that responded was skipped at --host-timeout <seconds>s; the scan is incomplete and reported no ports`.
+  scan (step 2). When nmap gave up on hosts it reads, with the fixed planner,
+  `nmap skipped <n> host(s) (<addresses>) at --host-timeout <seconds>s before the scan finished (profile '<profile>', <ports> ports per host, max_rps <max_rps>). No port or service results were recorded for them, so the absence of findings does not mean no ports are open. Raise the engagement's max_rps, and if the scanning host is a VM, check that it uses bridged networking, not the hypervisor's NAT.`
+  With the LLM planner the remedy is
+  `Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a higher max_rps, and if the scanning host is a VM, check that it uses bridged networking, not the hypervisor's NAT.`
+  For the network check see
+  [If the scanning host is a VM, bridge it](#if-the-scanning-host-is-a-vm-bridge-it).
+  When every host that answered timed out (status `host_timeout`), this one entry
+  covers it: the report does not list the `host_timeout` issue that names the same
+  hosts.
+- `redirect_not_followed`: the base URL of an HTTP service answered with a redirect
+  to the same host, and nuclei, which does not follow redirects, saw only the
+  redirect. A redirect to another path on the same scheme and port reads
+  `http://<ip>:<port>/ answered with a redirect to <location>. Checks that read the base URL's response saw only the redirect; the pages behind it were not assessed. Templates that request their own paths were not affected.`
+  A redirect to another scheme or port reads
+  `http://<ip>:<port>/ answered with a redirect to <location>; checks were not run past the redirect.`
+  followed by `<origin> was assessed by this run.` when a completed nuclei action in
+  this run was given that scheme and port on the same host, or
+  `<origin> is covered only if it is scanned separately.` otherwise. A nuclei action
+  given the bare target (the fixed planner's) does not count, because nuclei chose
+  the scheme and port itself. A redirect to another host is
+  `redirect_target_not_assessed` when that host is out of scope.
 - `nuclei_default_vhost_not_scanned`: with `name_and_ip: once`, the IP's default
   virtual host was not assessed:
   `<ip>: nuclei scanned <hostname> on this address, so the default virtual host of <ip> was not assessed by nuclei. Setting intensity.name_and_ip: both in the engagement file covers it.`
