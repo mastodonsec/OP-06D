@@ -61,6 +61,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
+from op06d.normalize import nmap_service_view
 
 __all__ = [
     "SEVERITY_ORDER",
@@ -177,6 +178,8 @@ class FindingView(_Frozen):
     protocol: str | None = None
     scheme: str | None = None
     severity_note: str | None = None
+    # Labelled lines shown after the asset, e.g. ("Possible", "... (nmap fingerprint guess, confidence 3/10)").
+    details: list[tuple[str, str]] = Field(default_factory=list)
     description: str | None = None
     evidence: dict[str, Any] = Field(default_factory=dict)
     references: list[str] = Field(default_factory=list)
@@ -223,6 +226,18 @@ def severity_note(source_tool: str, severity: str, evidence: dict[str, Any]) -> 
 def _shown_evidence(evidence: dict[str, Any], note: str | None) -> dict[str, Any]:
     """The evidence a finding shows: without the mapping keys when its Severity line already says them."""
     return {k: v for k, v in evidence.items() if k not in _MAPPING_KEYS} if note else evidence
+
+
+def _nmap_port_view(source_tool: str, title: str, port: int | None, protocol: str | None,
+                    evidence: dict[str, Any]) -> tuple[str, list[tuple[str, str]], dict[str, Any]]:
+    """An nmap port finding's title and detail lines, rebuilt from the stored
+    ``service`` (so a store written before the current rule renders the same
+    way), and the evidence without ``service``, which the detail lines label."""
+    svc = evidence.get("service")
+    if source_tool != "nmap" or not isinstance(svc, dict) or not title.startswith("Open "):
+        return title, [], evidence
+    new_title, details = nmap_service_view(port, protocol, svc)
+    return new_title, details, {k: v for k, v in evidence.items() if k != "service"}
 
 
 def references_label(source_tool: str) -> str:
@@ -853,11 +868,12 @@ def build_report(run: ReconstructedRun) -> Report:
         views = []
         for f in matching:
             note = severity_note(f.source_tool, f.severity, f.evidence)
+            title, details, evidence = _nmap_port_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)
             views.append(FindingView(
-                finding_id=f.finding_id, title=f.title, severity=f.severity, severity_note=note,
+                finding_id=f.finding_id, title=title, severity=f.severity, severity_note=note,
                 category=f.category, source_tool=f.source_tool, hostname=f.hostname,
-                ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme,
-                description=f.description, evidence=_shown_evidence(f.evidence, note),
+                ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme, details=details,
+                description=f.description, evidence=_shown_evidence(evidence, note),
                 references=report_references(f.source_tool, f.references, f.cve),
                 references_label=references_label(f.source_tool),
                 cve=f.cve, cvss_score=f.cvss_score, tags=f.tags,
@@ -1026,6 +1042,7 @@ def _render_finding(f: FindingView) -> list[str]:
         f"- **Source tool:** {f.source_tool}",
         f"- **Affected asset:** {_md_escape(asset)}",
     ]
+    lines += [f"- **{_md_escape(label)}:** {_md_escape(value)}" for label, value in f.details]
     if f.description:
         lines.append(f"- **Description:** {_md_escape(f.description)}")
     if f.cve:

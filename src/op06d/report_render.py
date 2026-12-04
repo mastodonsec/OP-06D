@@ -284,6 +284,7 @@ def _render_finding(f: FindingView) -> str:
         ("Source tool", _e(f.source_tool)),
         ("Affected asset", f"<code>{_e(asset)}</code>"),
     ]
+    rows += [(label, _e(value)) for label, value in f.details]
     if f.description:
         rows.append(("Description", _e(f.description)))
     if f.cve:

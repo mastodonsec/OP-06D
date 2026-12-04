@@ -320,6 +320,10 @@ def parse_nmap_xml(text: str) -> dict[str, Any]:
                     "extrainfo": _clip(svc.get("extrainfo"), 200),
                     "tunnel": _clip(svc.get("tunnel"), 20),
                     "cpe": [_clip(c.text, 200) for c in svc.findall("cpe")][:10],
+                    # how nmap identified it: "probed" (a probe response matched) or
+                    # "table" (the port number alone), and its confidence 0-10
+                    "method": _clip(svc.get("method"), 20),
+                    "conf": max(0, min(10, _int(svc.get("conf")))) if svc.get("conf") is not None else None,
                 }
             scripts = [_script_entry(s) for s in p.findall("script")[:MAX_SCRIPTS_PER_PORT]]
             if scripts:
