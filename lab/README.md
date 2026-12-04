@@ -303,7 +303,10 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
 
 - `rc-lab-2026-11-<run id>.html`: the report. Open it in a browser. Read the Scope and
   Methodology sections, then Findings, Assessment Activity (every action and the gate's
-  decision) and Limitations & Notes.
+  decision) and Limitations & Notes. The lab gives 7 info findings. Limitations & Notes
+  includes a `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric`
+  on `dvwa.lab`: that match is a known false positive, so it is not a finding. It also
+  includes a `nuclei_default_vhost_not_scanned` note for each of the two addresses.
 - `audit/rc-lab-2026-11.audit.jsonl`: the audit log, one JSON entry per line. Look for
   `gate_decision` entries (each with `allowed` and a `reason`), the `action_executed`
   entry that follows each allowed one, the `dns_pinned` entries for the two

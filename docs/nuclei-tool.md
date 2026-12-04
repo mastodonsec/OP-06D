@@ -292,6 +292,22 @@ sees, after sanitization):
 execution audit record carries `raw_sha256`. Request and response bodies are not
 requested from nuclei and are not copied into the findings.
 
+Normalization takes a finding's port from `matched_at`: the port of a URL
+(none when the URL has no explicit port), or the port of a network template's
+`host:port`, such as `app.acme.com:22`. The port is part of the finding's
+`finding_id`.
+
+### References in the report
+
+A nuclei finding's references are the template author's reading list, not
+evidence about the target. The report labels them **Template references**
+(nmap findings keep **References**) and leaves out every reference that names
+a CVE id the finding does not itself claim in its `cve` list
+(case-insensitive). A detection template such as `openssh-detect` lists
+OpenSSH CVE advisories among its references without claiming any CVE, so
+those advisories are not shown. A CVE template keeps the references that name
+its own CVE. The evidence store keeps the template's full list.
+
 ### Template-coverage instrumentation
 
 `summary.templates_loaded` is nuclei's own count of how many templates it
