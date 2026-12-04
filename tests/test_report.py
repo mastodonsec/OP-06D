@@ -15,6 +15,7 @@ from op06d.evidence import EvidenceStore
 from op06d.gate import ALLOWED, DENIED_SCOPE, GateDecision
 from op06d.normalize import NormalizedResult, Provenance, normalize_nuclei
 from op06d.report import SEVERITY_ORDER, build_report, render_markdown
+from op06d.severity_mapping import load_severity_mapping
 from op06d.tools import ExecutionResult, Outcome, Risk, ToolAction
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "engagement.yaml"
@@ -153,7 +154,8 @@ def test_an_nmap_host_timeout_is_listed_under_limitations(tmp_path):
     with EvidenceStore.open(tmp_path / "evidence.db") as store:
         run_id = store.start_run(ENG, tool_versions={"nmap": "7.93"})
         action_id = store.record_action(run_id, result, iteration=1)
-        store.record_findings(run_id, action_id, normalize_execution_result(result, engagement=ENG.engagement))
+        store.record_findings(run_id, action_id, normalize_execution_result(
+            result, engagement=ENG.engagement, severity_mapping=load_severity_mapping()))
         store.finish_run(run_id, status="completed")
         reconstructed = store.reconstruct_run(run_id)
 

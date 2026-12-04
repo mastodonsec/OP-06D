@@ -10,6 +10,7 @@ import pathlib
 
 import pytest
 
+from op06d.severity_mapping import load_severity_mapping
 from op06d.normalize import (
     Category,
     NormalizedResult,
@@ -326,7 +327,7 @@ def test_normalize_execution_result_carries_provenance_through():
         tool="nmap", findings=nmap_findings, raw_output="<nmaprun>...</nmaprun>",
         executed=True, resolved_ips=("172.31.77.11",),
     )
-    normalized = normalize_execution_result(result, engagement="rc-lab-2026-11", observed_at="2026-11-06T00:00:00Z")
+    normalized = normalize_execution_result(result, engagement="rc-lab-2026-11", severity_mapping=load_severity_mapping(), observed_at="2026-11-06T00:00:00Z")
     assert len(normalized.findings) == 1
     assert normalized.provenance.engagement == "rc-lab-2026-11"
     assert normalized.provenance.scanner == "nmap"
@@ -341,7 +342,7 @@ def test_normalize_execution_result_not_executed_is_an_issue_not_a_crash():
     result = _FakeExecutionResult(
         tool="nmap", findings=None, raw_output=None, executed=False, reason="deny: out of scope",
     )
-    normalized = normalize_execution_result(result, engagement="rc-lab-2026-11")
+    normalized = normalize_execution_result(result, engagement="rc-lab-2026-11", severity_mapping=load_severity_mapping())
     assert normalized.findings == []
     assert normalized.issues[0].kind == "not_executed"
     assert "out of scope" in normalized.issues[0].detail
@@ -352,6 +353,6 @@ def test_normalize_execution_result_nuclei_captures_templates_pin():
     result = _FakeExecutionResult(
         tool="nuclei", findings=nuclei_findings, raw_output="{}", executed=True, resolved_ips=("172.31.77.11",),
     )
-    normalized = normalize_execution_result(result, engagement="rc-lab-2026-11")
+    normalized = normalize_execution_result(result, engagement="rc-lab-2026-11", severity_mapping=load_severity_mapping())
     assert normalized.provenance.templates_pin == "v10.5.1"
     assert len(normalized.findings) == 3

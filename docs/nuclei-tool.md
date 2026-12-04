@@ -386,6 +386,77 @@ refused with status `false_positive_list_unavailable`. Operators with their
 own list pass `false_positives_path=` to `NucleiTool`; it replaces the bundled
 one.
 
+### Severity mapping
+
+nuclei rates most hardening findings `info`. `src/op06d/severity_mapping.json`,
+shipped with the package, raises a few of them to the severity they are
+usually reported at, and maps two more nuclei tags to a category.
+Normalization applies it (`op06d.normalize`), after the false-positive list:
+a suppressed result is never mapped.
+
+Each rule has:
+
+| Field | Meaning |
+|---|---|
+| `id` | the rule's name, unique in the file |
+| `source_tool` | `nuclei` |
+| `template_ids` | the template ids the rule covers, each spelled out exactly (no wildcards); a template id belongs to one rule at most |
+| `condition` | `always`; `extracted_contains` with a `value`: one of the result's extracted values contains `value` as a whole word (letters and digits, case-insensitive); `extracted_has_version`: an extracted value contains a dotted version number, an SSH protocol prefix such as `SSH-2.0-` not counted |
+| `severity` | `low`, `medium`, `high` or `critical` |
+| `category` | optional: the finding's category when the rule applies |
+| `reason` | one plain sentence for the client, shown in the report |
+
+The bundled rules:
+
+| Rule | Templates | Condition | Severity | Category |
+|---|---|---|---|---|
+| `version-disclosing-banner` | `apache-detect`, `nginx-version`, `microsoft-iis-version`, `lighttpd-detect`, `openresty-detect`, `php-detect`, `openssh-detect`, `sshd-dropbear-detect` | `extracted_has_version` | low | unchanged (technology) |
+| `ssh-password-authentication` | `ssh-auth-methods` | `extracted_contains` `password` | low | misconfiguration |
+| `ssh-sha1-hmac` | `ssh-sha1-hmac-algo` | `always` | low | misconfiguration |
+
+The rules:
+
+1. A rule only raises. It applies when its severity is above nuclei's; a
+   finding nuclei already rates at or above the rule's severity is left as
+   nuclei rated it, category included.
+2. Each rule raises at most one finding per host and port in an action. A URL
+   without a port counts as port 80 (`http`) or 443 (`https`). When several
+   results qualify, for example `apache-detect` and `php-detect` on the same
+   web server, the one whose template comes first in the rule's
+   `template_ids` is raised and the others stay as nuclei rated them. Each
+   action is normalized on its own, so two actions in one run that both find
+   the same banner each raise one.
+3. Only nuclei findings are mapped. nmap's open-port, service and script
+   findings stay `info`.
+4. A raised finding keeps nuclei's rating in its evidence as
+   `source_severity`, and the rule as `severity_rule` (`id` and `reason`). A
+   category change changes the finding's `finding_id`, which stays
+   deterministic.
+5. The report counts and groups findings by the raised severity. Its
+   Severity line names nuclei's rating and the reason, for example:
+
+```
+- **Severity:** Low (nuclei rated info; raised by OP-06D severity mapping: The SSH server accepts password logins, which exposes it to password guessing; allow key-based logins only.)
+```
+
+The HTML report shows the same text after the severity badge. Neither lists
+`source_severity` and `severity_rule` again under Evidence. A finding no rule
+raised is shown with nuclei's severity alone.
+
+`tag_categories` maps nuclei tags to a category. It is checked after the
+built-in tag mapping (`cve`, `kev`, `vuln` -> vulnerability; `exposure` ->
+exposure; `misconfig`, `config` -> misconfiguration; `tech` -> technology) and
+before `other`. The bundled table maps `detect` and `detection` to
+technology.
+
+Loading is fail-closed. If the file is missing, unreadable or not JSON, has
+keys other than `description`, `rules` and `tag_categories`, or has a rule
+with an unknown key, condition, severity or category, an empty or wildcard
+`template_ids`, a missing `value` for `extracted_contains`, or no `reason`,
+`op06d run` refuses to start: it prints `error: ...` naming the file and the
+problem and exits with status 2, before anything is written to the output
+directory.
+
 ## Usage
 
 ```python

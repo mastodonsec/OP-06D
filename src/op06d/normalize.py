@@ -19,9 +19,18 @@ Design rules, each load-bearing:
   service's identity (PLANTED_VULNS correction C-1: nmap calls port 3000
   `ppp`, nuclei says `http`) is real and reported as-is, as two findings;
   tool identities are not correlated or reconciled.
-* **Severity is not invented.** nuclei's severity is a direct passthrough;
-  nmap-derived findings get the "info" baseline. Nothing escalates
-  severity.
+* **Severity comes from the tool, raised only by the bundled mapping.**
+  nuclei's severity is passed through; nmap-derived findings get the "info"
+  baseline. The one exception is the bundled severity mapping
+  (``op06d/severity_mapping.json``, loaded by ``op06d.severity_mapping`` and
+  passed in as a ``SeverityMapping``): a rule names nuclei template ids and a
+  condition on the extracted values, and can only RAISE a finding's
+  severity, never lower it. Each rule raises at most one finding per
+  host:port within one normalization. A raised finding keeps the tool's
+  rating in ``evidence["source_severity"]`` and the rule's id and reason in
+  ``evidence["severity_rule"]``; a rule may also set the category. The
+  mapping's tag table maps further nuclei tags to a category before
+  "other".
 * **Nothing is silently dropped.** Anything that cannot be mapped - a
   malformed dict, a host reported down, an off-target nuclei hit, unparsed
   lines - becomes a ``NormalizationIssue`` carrying the raw snippet, never a
@@ -33,6 +42,7 @@ Design rules, each load-bearing:
 from __future__ import annotations
 
 import hashlib
+import re
 from enum import Enum
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -47,6 +57,10 @@ __all__ = [
     "Finding",
     "NormalizationIssue",
     "NormalizedResult",
+    "SEVERITY_CONDITIONS",
+    "SeverityRule",
+    "SeverityMapping",
+    "apply_severity_mapping",
     "normalize_nmap",
     "normalize_nuclei",
     "normalize",
@@ -123,6 +137,29 @@ class NormalizedResult(_Frozen):
     findings: list[Finding] = Field(default_factory=list)
     issues: list[NormalizationIssue] = Field(default_factory=list)
     provenance: Provenance
+
+
+# The closed set of rule conditions: "always"; "extracted_contains" (``value``
+# is one of the case-insensitive alphanumeric tokens of an extracted value);
+# "extracted_has_version" (an extracted value contains a dotted version
+# number, an SSH protocol prefix such as "SSH-2.0-" not counted).
+SEVERITY_CONDITIONS = ("always", "extracted_contains", "extracted_has_version")
+
+
+class SeverityRule(_Frozen):
+    id: str
+    source_tool: str
+    template_ids: tuple[str, ...]
+    condition: str
+    value: str | None = None
+    severity: Severity
+    category: Category | None = None
+    reason: str
+
+
+class SeverityMapping(_Frozen):
+    rules: tuple[SeverityRule, ...] = ()
+    tag_categories: dict[str, Category] = Field(default_factory=dict)
 
 
 # --- shared helpers ----------------------------------------------------------
@@ -335,7 +372,7 @@ def normalize_nmap(
 
 # --- nuclei -------------------------------------------------------------------
 
-def _nuclei_category(tags: set[str]) -> Category:
+def _nuclei_category(tags: set[str], tag_categories: dict[str, Category] | None = None) -> Category:
     if tags & {"cve", "kev", "vuln"}:
         return Category.VULNERABILITY
     if "exposure" in tags:
@@ -344,6 +381,9 @@ def _nuclei_category(tags: set[str]) -> Category:
         return Category.MISCONFIGURATION
     if "tech" in tags:
         return Category.TECHNOLOGY
+    for tag in sorted(tags):
+        if tag_categories and tag in tag_categories:
+            return tag_categories[tag]
     return Category.OTHER
 
 
@@ -363,6 +403,8 @@ def _nuclei_scheme_port(matched_at: object) -> tuple[str | None, int | None]:
     if not isinstance(matched_at, str) or not matched_at:
         return None, None
     try:
+        if "://" not in matched_at:  # a network template's "host:port"
+            return None, urlsplit("//" + matched_at).port
         parts = urlsplit(matched_at)
         return parts.scheme or None, parts.port
     except ValueError:
@@ -379,9 +421,10 @@ def _cve_list(value: object) -> list[str]:
 
 def _nuclei_finding(
     f: dict[str, Any], hostname: str | None, provenance: Provenance, issues: list[NormalizationIssue],
+    tag_categories: dict[str, Category] | None = None,
 ) -> Finding:
     tags = {str(t).strip().lower() for t in (f.get("tags") or []) if str(t).strip()}
-    category = _nuclei_category(tags)
+    category = _nuclei_category(tags, tag_categories)
     severity = _nuclei_severity(f.get("severity"), issues)
     scheme, port = _nuclei_scheme_port(f.get("matched_at"))
     asset = Asset(hostname=hostname, ip=f.get("ip") or None, port=port,
@@ -401,13 +444,80 @@ def _nuclei_finding(
     )
 
 
+_SEVERITY_RANK = {s: i for i, s in enumerate(Severity)}
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_SSH_PROTOCOL_PREFIX_RE = re.compile(r"^\s*SSH-\d+(?:\.\d+)*-", re.IGNORECASE)
+_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
+
+
+def _rule_matches(rule: SeverityRule, extracted: list[Any]) -> bool:
+    values = [str(v) for v in extracted]
+    if rule.condition == "always":
+        return True
+    if rule.condition == "extracted_contains":
+        token = (rule.value or "").lower()
+        return any(token in re.findall(r"[a-z0-9]+", v.lower()) for v in values)
+    if rule.condition == "extracted_has_version":
+        return any(_VERSION_RE.search(_SSH_PROTOCOL_PREFIX_RE.sub("", v)) for v in values)
+    return False
+
+
+def apply_severity_mapping(findings: list[Finding], mapping: SeverityMapping) -> list[Finding]:
+    """Raise the severity of the findings a rule matches; every other finding
+    is returned unchanged, in the same order. Raise-only: a rule applies only
+    when its severity is above the tool's. Each rule raises at most one
+    finding per host:port (an http/https URL without a port counts as port
+    80/443); when several qualify, the one whose template comes first in the
+    rule's ``template_ids``, then the lowest ``finding_id``, is raised and the
+    rest keep the tool's severity. A raised finding records the tool's
+    severity in ``evidence["source_severity"]`` and the rule's id and reason
+    in ``evidence["severity_rule"]``; a rule's category replaces the
+    finding's, which changes its ``finding_id`` deterministically."""
+    by_template: dict[tuple[str, str], tuple[SeverityRule, int]] = {}
+    for rule in mapping.rules:
+        for rank, template_id in enumerate(rule.template_ids):
+            by_template.setdefault((rule.source_tool, template_id), (rule, rank))
+
+    chosen: dict[tuple[str, str, int | None], tuple[tuple[int, str], int, SeverityRule]] = {}
+    for index, f in enumerate(findings):
+        hit = by_template.get((f.source_tool, str(f.evidence.get("template_id") or "")))
+        if hit is None:
+            continue
+        rule, rank = hit
+        if _SEVERITY_RANK[rule.severity] <= _SEVERITY_RANK[f.severity]:
+            continue
+        if not _rule_matches(rule, list(f.evidence.get("extracted") or [])):
+            continue
+        port = f.asset.port if f.asset.port is not None else _DEFAULT_PORTS.get(f.asset.scheme or "")
+        where = (rule.id, f.asset.ip or f.asset.hostname or "", port)
+        order = (rank, f.finding_id)
+        if where not in chosen or order < chosen[where][0]:
+            chosen[where] = (order, index, rule)
+
+    out = list(findings)
+    for _, index, rule in chosen.values():
+        f = out[index]
+        category = rule.category or f.category
+        evidence = {**f.evidence, "source_severity": f.severity.value,
+                    "severity_rule": {"id": rule.id, "reason": rule.reason}}
+        key = str(f.evidence.get("template_id") or "") or f.title
+        out[index] = f.model_copy(update={
+            "severity": rule.severity, "category": category, "evidence": evidence,
+            "finding_id": _finding_id(f.source_tool, f.asset, category, key),
+        })
+    return out
+
+
 def normalize_nuclei(
-    findings: object, *, provenance: Provenance,
+    findings: object, *, provenance: Provenance, severity_mapping: SeverityMapping | None = None,
 ) -> tuple[list[Finding], list[NormalizationIssue]]:
     """Map one nuclei ``ToolOutput.findings`` dict into ``Finding``s. Never
     raises: anything unmappable becomes a ``NormalizationIssue``. Off-target
     hits are never emitted as findings (the wrapper already excludes them
-    from ``findings``); their presence is reported as an issue instead."""
+    from ``findings``); their presence is reported as an issue instead.
+    ``severity_mapping`` adds its tag table to the category mapping and
+    applies its rules (``apply_severity_mapping``); without it, severity and
+    category are the tool's own."""
     issues: list[NormalizationIssue] = []
     if not isinstance(findings, dict):
         issues.append(_malformed("malformed_nuclei_output", "findings is not a dict", findings))
@@ -445,8 +555,11 @@ def normalize_nuclei(
         if isinstance(suppressed, dict):
             issues.append(_suppressed_issue(f, suppressed, hostname))
             continue
-        out.append(_nuclei_finding(f, hostname, provenance, issues))
+        out.append(_nuclei_finding(f, hostname, provenance, issues,
+                                   severity_mapping.tag_categories if severity_mapping else None))
 
+    if severity_mapping is not None:
+        out = apply_severity_mapping(out, severity_mapping)
     return out, issues
 
 
@@ -496,10 +609,11 @@ def _coverage_issue(findings: dict, summary: dict, provenance: Provenance) -> No
 
 def normalize(
     tool: str, findings: object, *, provenance: Provenance, in_scope: HostInScope | None = None,
+    severity_mapping: SeverityMapping | None = None,
 ) -> NormalizedResult:
     """Dispatch on ``tool`` ("nmap"/"nuclei"). An unknown tool is reported as
     an issue, never a crash - the same "never silently drop" guarantee as
-    everything else here."""
+    everything else here. ``severity_mapping`` goes to ``normalize_nuclei``."""
     normalizer = _NORMALIZERS.get(tool)
     if normalizer is None:
         return NormalizedResult(
@@ -510,7 +624,7 @@ def normalize(
     if tool == "nmap":
         found, issues = normalize_nmap(findings, provenance=provenance, in_scope=in_scope)
     else:
-        found, issues = normalizer(findings, provenance=provenance)
+        found, issues = normalize_nuclei(findings, provenance=provenance, severity_mapping=severity_mapping)
     return NormalizedResult(findings=found, issues=issues, provenance=provenance)
 
 
@@ -528,13 +642,18 @@ def host_in_scope(scope: object) -> HostInScope:
 
 
 def normalize_execution_result(
-    result: object, *, engagement: str, observed_at: str | None = None, scope: object | None = None,
+    result: object, *, engagement: str, severity_mapping: SeverityMapping | None,
+    observed_at: str | None = None, scope: object | None = None,
 ) -> NormalizedResult:
     """Convenience: build a ``NormalizedResult`` straight from a
     ``op06d.tools.ExecutionResult`` (the gated toolbox produces these). Takes
     ``result`` as ``object`` rather than importing ``ExecutionResult`` by
     name to keep this module's import surface minimal; any object with the
-    same shape (duck-typed) works, which is what the tests exercise."""
+    same shape (duck-typed) works, which is what the tests exercise.
+
+    ``severity_mapping`` is required so every caller decides: a run passes
+    the bundled mapping (``op06d.severity_mapping.load_severity_mapping``);
+    ``None`` keeps the tools' own severities and categories."""
     from op06d.sanitize import sha256_of
 
     tool = getattr(getattr(result, "action", None), "tool", None)
@@ -566,4 +685,5 @@ def normalize_execution_result(
         )
 
     return normalize(tool, findings_dict if findings_dict is not None else {}, provenance=provenance,
-                     in_scope=host_in_scope(scope) if scope is not None else None)
+                     in_scope=host_in_scope(scope) if scope is not None else None,
+                     severity_mapping=severity_mapping)

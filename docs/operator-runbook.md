@@ -679,10 +679,10 @@ Two options of `op06d run` change the stream:
   to stderr, so stdout stays one JSON object per line. The summary that follows is the same.
 
 A problem found before any action (an invalid engagement file, a refused planner or
-provider, an unusable output directory) prints one `error: ...` line and exits with
-status 2. The exit statuses of `op06d run`: 0 for a run that finished (whatever its
-actions' outcomes), 2 for such a problem, 3 for EXIT at the run brief, 130 or 143 for
-a stop.
+provider, an unusable output directory, a severity mapping that cannot be loaded)
+prints one `error: ...` line and exits with status 2. The exit statuses of
+`op06d run`: 0 for a run that finished (whatever its actions' outcomes), 2 for such a
+problem, 3 for EXIT at the run brief, 130 or 143 for a stop.
 
 #### Approvals
 
@@ -1110,6 +1110,23 @@ the rest) means that action's results are missing or were
 cut; [nmap-tool.md](nmap-tool.md) and [nuclei-tool.md](nuclei-tool.md) explain each.
 Also compare the Assessment Activity table with the `plan` line: every action in the
 plan should be there, and a refused one says why.
+
+### Raised severities
+
+Findings carry the severity the tool gave them, except where OP-06D's bundled
+severity mapping raises a common hardening finding: a server banner that shows
+a version, SSH password logins, SHA-1 message authentication over SSH. Such a
+finding's Severity line names the tool's rating and why it was raised:
+
+```
+- **Severity:** Low (nuclei rated info; raised by OP-06D severity mapping: The SSH server accepts password logins, which exposes it to password guessing; allow key-based logins only.)
+```
+
+The summary counts and the Findings grouping use the raised severity. The
+mapping only raises, and raises each banner once per host and port in an
+action. The rules are in
+[nuclei-tool.md](nuclei-tool.md#severity-mapping). Review a raised finding as
+you would any other.
 
 ### Review and keep
 
