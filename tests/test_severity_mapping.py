@@ -6,9 +6,11 @@ keeps, and how the report (Markdown and HTML) shows a raised severity."""
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 import op06d.cli as cli
 from op06d.cli import main, run_engagement
@@ -24,11 +26,9 @@ from op06d.severity_mapping import (
     load_severity_mapping,
 )
 from op06d.toolchain import TOOLCHAIN_ENV
-from op06d.tools import ExecutionResult, Outcome, Risk, ToolAction
+from op06d.tools import ExecutionResult, Outcome, Risk, ToolAction, ToolOutput
 
-from tests.test_cli import FakeNmapTool, FakeNucleiTool, _fake_resolver, _write_engagement
-
-ENG = load_engagement(Path(__file__).parent.parent / "examples" / "engagement.yaml")
+ENG =load_engagement(Path(__file__).parent.parent / "examples" / "engagement.yaml")
 HOST = "app.acme.com"
 IP = "203.0.113.5"
 PROV = Provenance(engagement=ENG.engagement, scanner="nuclei")
@@ -43,6 +43,73 @@ PASSWORD_REASON = ("The SSH server accepts password logins, which exposes it to 
 @pytest.fixture(autouse=True)
 def _host_mode(monkeypatch):
     monkeypatch.delenv(TOOLCHAIN_ENV, raising=False)
+
+
+# --- fakes for whole runs: no subprocess, no network, no DNS -----------------------
+
+class FakeNmapTool:
+    """One open port with a product: one info "service" finding."""
+    name = "nmap"
+    description = "fake nmap for tests"
+    risk = Risk.ACTIVE_RECON
+    destructive = False
+    allowed_parameters = frozenset({"profile", "ports", "scripts"})
+
+    def risk_for(self, parameters):
+        return Risk.ACTIVE_RECON
+
+    def run(self, target, parameters, *, hostname=None):
+        port = {"port": 80, "protocol": "tcp", "state": "open", "reason": "syn-ack",
+                "service": {"name": "http", "product": "FakeHTTP", "version": "1.0"}}
+        findings = {"scanner": "nmap", "version": "7.93",
+                    "hosts": [{"status": "up", "addresses": [{"address": target, "type": "ipv4"}],
+                               "ports": [port]}]}
+        if hostname:
+            findings["target_hostname"] = hostname
+        return ToolOutput(findings, raw="<fake-nmap-xml/>", status="ok")
+
+
+class FakeNucleiTool:
+    """One info result per run; ``hit`` sets its template id, name and extracted values."""
+    name = "nuclei"
+    description = "fake nuclei for tests"
+    risk = Risk.ACTIVE_RECON
+    destructive = False
+    allowed_parameters = frozenset({"severity", "tags", "template_ids", "port", "scheme"})
+
+    def __init__(self, **hit):
+        self.hit = hit
+        self.calls: list[str] = []
+
+    def run(self, target, parameters, *, hostname=None):
+        self.calls.append(target)
+        result = {**_hit(self.hit.get("template_id", "fake-tech-detect"),
+                         extracted=self.hit.get("extracted", ()), name=self.hit.get("name"),
+                         matched_at=f"http://{target}"), "host": target}
+        findings = {"scanner": "nuclei", "templates_pin": "v10.5.1", "findings": [result],
+                    "summary": {"findings": 1, "off_target": 0, "unparsed_lines": 0,
+                                "templates_loaded": 2820}}
+        if hostname:
+            findings["target_hostname"] = hostname
+        return ToolOutput(findings, raw="{}", status="ok")
+
+
+def _fake_resolver(host: str) -> list[str]:
+    return [IP]
+
+
+def _write_engagement(path: Path, *, in_scope: list[str]) -> Path:
+    now = datetime.now(timezone.utc)
+    window = [(now + timedelta(hours=h)).isoformat().replace("+00:00", "Z") for h in (-1, 1)]
+    path.write_text(yaml.safe_dump({
+        "engagement": "severity-mapping-test",
+        "authorization": {"client": "Test Client", "signed_scope_ref": "SOW-TEST-1",
+                          "authorized_by": "tester@example.com", "window": window},
+        "scope": {"in_scope": in_scope, "out_of_scope": []},
+        "intensity": {"max_rps": 20, "destructive": False},
+        "objective": "severity mapping test",
+    }), encoding="utf-8")
+    return path
 
 
 def _hit(template_id: str, *, extracted=(), tags=("tech",), severity="info",
@@ -393,16 +460,12 @@ def test_the_evidence_store_keeps_the_source_severity_and_rule(report, tmp_path)
 
 
 def test_a_run_counts_mapped_severities(tmp_path):
-    class BannerNuclei(FakeNucleiTool):
-        def run(self, target, parameters, *, hostname=None):
-            out = super().run(target, parameters, hostname=hostname)
-            out.findings["findings"][0].update(template_id="apache-detect", name="Apache Detection",
-                                               extracted=["Apache/2.4.62 (Debian)"])
-            return out
-
+    banner = FakeNucleiTool(template_id="apache-detect", name="Apache Detection",
+                            extracted=["Apache/2.4.62 (Debian)"])
     eng_path = _write_engagement(tmp_path / "engagement.yaml", in_scope=["app.example.test"])
-    summary = run_engagement(eng_path, tmp_path / "out", tools=[FakeNmapTool(), BannerNuclei()],
+    summary = run_engagement(eng_path, tmp_path / "out", tools=[FakeNmapTool(), banner],
                              resolver=_fake_resolver, non_interactive=True, run_now=True)
+    assert banner.calls == [IP]  # the pinned address; the hostname goes alongside it
     assert summary.severity_counts == {"low": 1, "info": 1}
     html = summary.report_html_path.read_text(encoding="utf-8")
     assert "nuclei rated info; raised by OP-06D severity mapping" in html
