@@ -242,7 +242,26 @@ conf 10. The title reads `Open 80/tcp - HTTP (Golang net/http server)`; the
 description and CPEs appear only in the labelled detail lines. A stored service
 without `method` and `conf` shows `Open <port>/<proto> - <product> <version>`,
 with `extrainfo` in the description line. The open-port finding's ID keys on the
-host, port and protocol only, so it does not change when the fingerprint does.
+host, port and protocol only, so it does not change when the fingerprint or
+the script output does.
+
+**How the report shows script output.** nmap script results are never findings
+of their own. Each port's script results are kept in the open-port finding's
+evidence (`scripts`, a list of `{id, output}` as the parser returned them) and
+shown as detail lines on that finding:
+
+- `HTTP title: <output>` for `http-title`, for example
+  `HTTP title: Site doesn't have a title (text/plain; charset=utf-8).`;
+- `nmap script <id>: <output>` for any other script, its lines joined with `; `
+  and `(no output)` when nmap returned none.
+
+A host's script results (nmap's `hostscript`, with no port) make one `info`
+finding per host, titled `Host details (nmap)`, in category `script_output`,
+with the same detail lines. Its ID keys on the host only. Script output for a
+port with no open-port finding (a port that is not open) is listed under
+Limitations as `nmap_script_without_open_port`, with the port, its state and
+the script lines. A cross-host redirect is still a finding of its own; see
+[Redirect observation](#redirect-observation).
 
 The parser uses the standard library after rejecting DTD entities and oversized
 documents. Every string field is clipped (2000 characters; fewer for short
@@ -398,7 +417,7 @@ it. The parser keeps the script's `redirect_url` element when nmap reports one.
 **The finding and the Limitation.** When `http-title` reports a redirect to a
 different host (an absolute or scheme-relative `Location` whose host is
 neither the scanned IP nor the target hostname), `normalize_nmap` reports it
-in place of the plain script finding:
+as a finding of its own, besides the `HTTP title` line on the port finding:
 
 - an `info` finding titled `HTTP redirect to another host: <ip>:<port> -> <location>`
   (tag `http-redirect`, the location and the redirect host in its evidence);
@@ -409,7 +428,7 @@ in place of the plain script finding:
   it belongs to the client and is covered by the signed authorization.
 
 A same-host or relative redirect (another port or scheme on the scanned host
-included) is reported as the ordinary `http-title` script finding, plus a
+included) is shown only as the `HTTP title` line on the port finding, plus a
 `redirect_not_followed` issue, which the report lists under Limitations. Its
 wording depends on where the redirect goes:
 

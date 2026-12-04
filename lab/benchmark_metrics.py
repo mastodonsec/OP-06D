@@ -80,7 +80,7 @@ from op06d.evidence import EvidenceStore
 
 FINDING_IDENTITY = (
     "finding_id = sha256(source_tool, asset IP or else hostname, port, category, "
-    "nuclei template id | nmap finding title | nmap script id)[:16]"
+    "nuclei template id | nmap 'open <port>/<protocol>' | nmap 'host details' | nmap 'http-redirect:<location>')[:16]"
 )
 BUDGET_TERMINATIONS = frozenset({"max_tokens", "max_cost"})
 # A run that ended one of these ways did not do its job, whatever its other numbers say.

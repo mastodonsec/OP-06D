@@ -68,19 +68,16 @@ def test_dvwa_default_profile_port_with_empty_service_is_open_port():
     assert findings[0].category == Category.OPEN_PORT
 
 
-def test_safe_scripts_run_produces_port_plus_script_findings():
+def test_safe_scripts_run_folds_script_output_into_the_port_and_host_findings():
     findings, issues = normalize_nmap(_load("nmap_dvwa_safe_scripts.findings.json"), provenance=_provenance())
     assert issues == []
-    by_category = {}
-    for f in findings:
-        by_category.setdefault(f.category, []).append(f)
-    assert len(by_category[Category.SERVICE]) == 1
-    # one port finding + 18 port scripts + 7 host scripts, per the frozen capture
-    assert sum(len(v) for v in by_category.values()) == 1 + 18 + 7
-    security_headers = [f for f in findings if "security-headers" in f.title]
-    assert len(security_headers) == 1
-    assert security_headers[0].category == Category.MISCONFIGURATION
-    assert security_headers[0].evidence["output"] == ""
+    # one port finding carrying its 18 port scripts, one host details finding carrying the 7 host scripts
+    port, host = findings
+    assert port.category == Category.SERVICE and len(port.evidence["scripts"]) == 18
+    assert (host.title, host.category) == ("Host details (nmap)", Category.SCRIPT_OUTPUT)
+    assert host.asset.port is None and len(host.evidence["scripts"]) == 7
+    [headers] = [s for s in port.evidence["scripts"] if s["id"] == "http-security-headers"]
+    assert headers["output"] == ""
 
 
 # --- nuclei, real captures ----------------------------------------------------
