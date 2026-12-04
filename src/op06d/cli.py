@@ -77,12 +77,13 @@ from op06d.llm import (
     build_llm,
     validate_local_endpoint,
 )
-from op06d.normalize import normalize_execution_result
+from op06d.normalize import SeverityMapping, normalize_execution_result
 from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN
 from op06d.preflight import Preflight, compute_preflight, llm_summary, preflight_for, render_preflight
 from op06d.redaction import scrub_text
 from op06d.report import SEVERITY_ORDER, build_report
 from op06d.resolve import Resolver, system_resolver
+from op06d.severity_mapping import DEFAULT_SEVERITY_MAPPING_PATH, SeverityMappingError, load_severity_mapping
 from op06d.targets import Preview, TargetPlan, plan_targets
 from op06d.report_render import NoPdfBackendAvailable, render_html, render_pdf
 from op06d.toolchain import ToolchainError, load_toolchain, resolve_run_toolchain, version_text
@@ -396,6 +397,7 @@ def run_engagement(
     run_now: bool = False,
     brief_input: Callable[[], str] | None = None,
     brief_prompt: Callable[[str], None] | None = None,
+    severity_mapping_path: str = DEFAULT_SEVERITY_MAPPING_PATH,
 ) -> RunSummary:
     """One engagement file to a client report.
 
@@ -438,9 +440,14 @@ def run_engagement(
 
     The output directory must be writable (and, with ``require_output_volume``,
     on a mounted volume), or nothing runs (``OutputDirectoryError``).
+
+    The severity mapping (``severity_mapping_path``, default the bundled
+    ``severity_mapping.json``) is loaded first; if it cannot be loaded or is
+    invalid, nothing runs (``SeverityMappingError``).
     """
     if planner_mode not in PLANNERS:
         raise PlannerPolicyError(f"planner must be one of {PLANNERS}")
+    severity_mapping: SeverityMapping = load_severity_mapping(severity_mapping_path)
     out_dir = Path(out_dir)
     if planner_mode == "fixed":
         prepare_output_dir(out_dir, require_volume=require_output_volume)
@@ -611,7 +618,8 @@ def run_engagement(
             declined += 1
 
         if result.executed:
-            normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope)
+            normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope,
+                                                    severity_mapping=severity_mapping)
             store.record_findings(run_id, action_id, normalized)
             if activity is not None:
                 counts: dict[str, int] = {}
@@ -820,7 +828,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         finally:
             if activity is not None:
                 activity.close()
-    except (EngagementError, PlannerPolicyError, ToolchainError, OutputDirectoryError, OSError) as exc:
+    except (EngagementError, PlannerPolicyError, ToolchainError, OutputDirectoryError,
+            SeverityMappingError, OSError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
     _print_summary(summary)

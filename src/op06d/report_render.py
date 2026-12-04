@@ -274,7 +274,8 @@ def _render_finding(f: FindingView) -> str:
         asset += f":{f.port}"
 
     rows = [
-        ("Severity", _severity_badge(f.severity)),
+        ("Severity", _severity_badge(f.severity)
+         + (f" <span class=\"severity-note\">({_e(f.severity_note)})</span>" if f.severity_note else "")),
         ("Category", _e(f.category.replace("_", " "))),
         ("Source tool", _e(f.source_tool)),
         ("Affected asset", f"<code>{_e(asset)}</code>"),

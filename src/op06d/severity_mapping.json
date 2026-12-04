@@ -1,0 +1,45 @@
+{
+  "description": "Severity mapping for common hardening findings. A rule names nuclei template ids and a condition on the result's extracted values; when it matches, the finding's severity is raised to the rule's severity (never lowered) and, if the rule names one, its category is set. Each rule raises at most one finding per host:port in an action. The report shows the tool's own rating and the rule's reason next to the raised severity. tag_categories maps further nuclei tags to a category before 'other'.",
+  "rules": [
+    {
+      "id": "version-disclosing-banner",
+      "source_tool": "nuclei",
+      "template_ids": [
+        "apache-detect",
+        "nginx-version",
+        "microsoft-iis-version",
+        "lighttpd-detect",
+        "openresty-detect",
+        "php-detect",
+        "openssh-detect",
+        "sshd-dropbear-detect"
+      ],
+      "condition": "extracted_has_version",
+      "severity": "low",
+      "reason": "The service announces its software version, which tells an attacker which known vulnerabilities to try; configure it to leave the version out."
+    },
+    {
+      "id": "ssh-password-authentication",
+      "source_tool": "nuclei",
+      "template_ids": ["ssh-auth-methods"],
+      "condition": "extracted_contains",
+      "value": "password",
+      "severity": "low",
+      "category": "misconfiguration",
+      "reason": "The SSH server accepts password logins, which exposes it to password guessing; allow key-based logins only."
+    },
+    {
+      "id": "ssh-sha1-hmac",
+      "source_tool": "nuclei",
+      "template_ids": ["ssh-sha1-hmac-algo"],
+      "condition": "always",
+      "severity": "low",
+      "category": "misconfiguration",
+      "reason": "The SSH server offers message authentication based on SHA-1, a weak hash; disable the hmac-sha1 algorithms."
+    }
+  ],
+  "tag_categories": {
+    "detect": "technology",
+    "detection": "technology"
+  }
+}

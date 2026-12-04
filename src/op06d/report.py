@@ -4,8 +4,9 @@
 **Role.** This is where the methodology becomes the product: the document a
 paying client reads, authored on behalf of Mastodon Security. Everything in
 it comes FROM ``op06d.evidence.ReconstructedRun`` - there is no
-hand-assembled content, no invented finding, and no re-scored severity. If a
-fact is not in the reconstructed run, it is not in the report.
+hand-assembled content, no invented finding, and no severity the report
+re-scores itself. If a fact is not in the reconstructed run, it is not in the
+report.
 
 **Split structure (shared with the HTML renderer):**
 
@@ -24,9 +25,12 @@ nothing Markdown-specific belongs in ``build_report``.
   section renders; the executive summary says plainly that nothing was
   found).
 * No invented data: severities and categories are presented exactly as
-  normalization stored them (nmap's "info" baseline is not escalated; nuclei's
-  passthrough severity is not re-judged). The report describes, it does not
-  re-score.
+  normalization stored them. That is the tool's own rating, except where the
+  bundled severity mapping raised it (``op06d.normalize``); such a finding's
+  Severity line names the tool's rating and the mapping rule's reason
+  (``severity_note``), from the ``source_severity`` and ``severity_rule``
+  evidence the store kept. Counts and grouping use the stored severity. The
+  report describes, it does not re-score.
 * Deterministic: rendering the same ``ReconstructedRun`` twice yields
   byte-identical Markdown. ``report_date`` is therefore derived from the run
   itself (``ended_at`` or ``started_at``), never from wall-clock "now" -
@@ -63,6 +67,7 @@ __all__ = [
     "FindingView",
     "report_references",
     "references_label",
+    "severity_note",
     "SeverityGroup",
     "FindingsSection",
     "ActionView",
@@ -146,6 +151,7 @@ class FindingView(_Frozen):
     port: int | None = None
     protocol: str | None = None
     scheme: str | None = None
+    severity_note: str | None = None
     description: str | None = None
     evidence: dict[str, Any] = Field(default_factory=dict)
     references: list[str] = Field(default_factory=list)
@@ -169,6 +175,29 @@ def report_references(source_tool: str, references: list[str], cve: list[str]) -
     claimed = {c.strip().upper() for c in cve}
     return [r for r in references
             if all(m.upper() in claimed for m in _CVE_ID_RE.findall(str(r)))]
+
+
+_MAPPING_KEYS = ("source_severity", "severity_rule")
+
+
+def severity_note(source_tool: str, severity: str, evidence: dict[str, Any]) -> str | None:
+    """How the severity came about when the bundled severity mapping raised
+    it, e.g. "nuclei rated info; raised by OP-06D severity mapping: <reason>";
+    None for a finding the mapping did not change (or whose evidence does not
+    hold a well-formed rule)."""
+    source = evidence.get("source_severity")
+    rule = evidence.get("severity_rule")
+    if not isinstance(source, str) or not isinstance(rule, dict) or source == severity:
+        return None
+    reason = rule.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        return None
+    return f"{source_tool} rated {source}; raised by OP-06D severity mapping: {reason.strip()}"
+
+
+def _shown_evidence(evidence: dict[str, Any], note: str | None) -> dict[str, Any]:
+    """The evidence a finding shows: without the mapping keys when its Severity line already says them."""
+    return {k: v for k, v in evidence.items() if k not in _MAPPING_KEYS} if note else evidence
 
 
 def references_label(source_tool: str) -> str:
@@ -494,21 +523,19 @@ def build_report(run: ReconstructedRun) -> Report:
         matching = sorted((f for f in run.findings if f.severity == severity), key=_finding_sort_key)
         if not matching:
             continue
-        groups.append(SeverityGroup(
-            severity=severity,
-            findings=[
-                FindingView(
-                    finding_id=f.finding_id, title=f.title, severity=f.severity,
-                    category=f.category, source_tool=f.source_tool, hostname=f.hostname,
-                    ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme,
-                    description=f.description, evidence=f.evidence,
-                    references=report_references(f.source_tool, f.references, f.cve),
-                    references_label=references_label(f.source_tool),
-                    cve=f.cve, cvss_score=f.cvss_score, tags=f.tags,
-                )
-                for f in matching
-            ],
-        ))
+        views = []
+        for f in matching:
+            note = severity_note(f.source_tool, f.severity, f.evidence)
+            views.append(FindingView(
+                finding_id=f.finding_id, title=f.title, severity=f.severity, severity_note=note,
+                category=f.category, source_tool=f.source_tool, hostname=f.hostname,
+                ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme,
+                description=f.description, evidence=_shown_evidence(f.evidence, note),
+                references=report_references(f.source_tool, f.references, f.cve),
+                references_label=references_label(f.source_tool),
+                cve=f.cve, cvss_score=f.cvss_score, tags=f.tags,
+            ))
+        groups.append(SeverityGroup(severity=severity, findings=views))
     findings_section = FindingsSection(groups=groups, total=len(run.findings))
 
     audit_trail = AuditTrailSection(
@@ -665,7 +692,8 @@ def _render_finding(f: FindingView) -> list[str]:
     lines = [
         f"#### {_md_escape(f.title)}",
         "",
-        f"- **Severity:** {f.severity.capitalize()}",
+        f"- **Severity:** {f.severity.capitalize()}"
+        + (f" ({_md_escape(f.severity_note)})" if f.severity_note else ""),
         f"- **Category:** {f.category.replace('_', ' ')}",
         f"- **Source tool:** {f.source_tool}",
         f"- **Affected asset:** {_md_escape(asset)}",
