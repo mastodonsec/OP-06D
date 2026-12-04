@@ -1170,6 +1170,9 @@ counts when:
 - its approval was not granted (declined, no answer in time): "did not run";
 - it was refused as `profile_too_slow`: "did not run".
 
+A "did not run" action is not listed when a later action with the same tool on the same
+target ran with status ok.
+
 Actions that ran point to Limitations & Notes, actions that did not run point to
 Assessment Activity. Scope and window refusals are the guardrail working and are not
 listed, nor is the Docker Desktop connect scan, whose results are still recorded. A run

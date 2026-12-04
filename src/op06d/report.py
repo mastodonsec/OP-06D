@@ -401,16 +401,25 @@ def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
     hosts at --host-timeout; an action the operator did not approve; an action
     refused as profile_too_slow. Scope, window and rate refusals are the
     guardrail working, and a connect-scan fallback still recorded results, so
-    neither is a gap. An action stopped by the operator is not stored as an
-    action (the run's own interruption lead covers it)."""
+    neither is a gap. A declined or profile_too_slow action is not a gap when a
+    later action with the same tool on the same target ran with status ok.
+    An action stopped by the operator is not stored as an action (the run's
+    own interruption lead covers it)."""
     skipped: dict[str, str] = {}
     for i in run.issues:
         if i.kind == "nmap_degraded" and i.action_id:
             m = _SKIPPED_HOSTS_RE.search(i.detail)
             if m:
                 skipped[i.action_id] = m.group("hosts")
+    actions = sorted(run.actions, key=_action_sort_key)
+
+    def retried_ok(n: int, a: ActionRow) -> bool:
+        """A later action with the same tool on the same target ran with status ok."""
+        return any(b.executed and (b.status or "ok") == "ok" and b.tool == a.tool
+                   and b.target == a.target for b in actions[n + 1:])
+
     gaps: list[CoverageGap] = []
-    for a in sorted(run.actions, key=_action_sort_key):
+    for n, a in enumerate(actions):
         if a.executed:
             status = a.status or "ok"
             if status != "ok":
@@ -418,6 +427,8 @@ def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
                 gaps.append(_gap(a, a.target, cause, ran=True))
             elif a.action_id in skipped:
                 gaps.append(_gap(a, skipped[a.action_id], "host timeout", ran=True))
+        elif retried_ok(n, a):
+            continue  # the planner retried, and that action covered the target
         elif a.outcome == "declined":
             gaps.append(_gap(a, a.target, "approval not granted", ran=False))
         elif a.gate_reason.startswith(_PROFILE_TOO_SLOW) and _in_scope(a.target, run.run.scope):

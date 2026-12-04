@@ -191,6 +191,51 @@ def test_ran_and_not_run_gaps_point_to_both_sections(tmp_path):
     assert report.methodology.tools[1] == "nuclei 3.11.1 (templates v10.5.1) (did not complete; see Limitations & Notes)"
 
 
+# --- a later action on the same target covers a did-not-run gap ------------------------
+
+SERVICE_XML = (FIXTURES / "nmap_service_scan.xml").read_text(encoding="utf-8")  # host 203.0.113.5
+
+
+def test_too_slow_then_quick_ok_on_the_same_target_is_not_a_gap(tmp_path):
+    report = _report(tmp_path, [
+        (_too_slow("203.0.113.5"), None),
+        (_nmap_result("203.0.113.5", SERVICE_XML, {"profile": "quick"}), "normalize"),
+    ])
+    assert report.executive_summary.coverage_gaps == []
+    assert "Coverage is incomplete" not in report.executive_summary.headline
+    assert report.methodology.tools[0] == "nmap 7.93"
+
+
+def test_too_slow_on_one_target_stays_a_gap_when_nmap_ran_on_another(tmp_path):
+    report = _report(tmp_path, [
+        (_too_slow("203.0.113.3"), None),
+        (_nmap_result("203.0.113.5", SERVICE_XML, {"profile": "quick"}), "normalize"),
+    ])
+    assert report.executive_summary.coverage_gaps == [
+        "port and service discovery (nmap) did not run for 203.0.113.3 "
+        "(refused: too slow to finish at the engagement's max_rps)"]
+
+
+def test_declined_nuclei_then_nuclei_ok_on_the_same_target_is_not_a_gap(tmp_path):
+    report = _report(tmp_path, [(_declined("nuclei", "app.acme.com"), None), (_nuclei_ok("app.acme.com"), None)])
+    assert report.executive_summary.coverage_gaps == []
+
+
+def test_declined_nuclei_without_a_later_nuclei_action_stays_a_gap(tmp_path):
+    report = _report(tmp_path, [(_nuclei_ok("203.0.113.2"), None), (_declined("nuclei", "app.acme.com"), None),
+                                (_nmap_result("203.0.113.5", SERVICE_XML), "normalize")])
+    assert report.executive_summary.coverage_gaps == [
+        "template checks (nuclei) did not run for app.acme.com (approval not granted)"]
+
+
+def test_an_earlier_ok_action_does_not_cover_a_later_refusal(tmp_path):
+    report = _report(tmp_path, [
+        (_nmap_result("203.0.113.5", SERVICE_XML, {"profile": "quick"}), "normalize"),
+        (_too_slow("203.0.113.5"), None),
+    ])
+    assert len(report.executive_summary.coverage_gaps) == 1
+
+
 # --- zero findings -----------------------------------------------------------------
 
 def test_zero_findings_with_a_gap_drops_the_expected_parameters_clause(tmp_path):
