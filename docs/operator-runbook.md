@@ -1070,6 +1070,11 @@ record.
 | `out/evidence.db` | the evidence store the report is rendered from (SQLite, with its `-wal` and `-shm` files while in use) |
 | `out/audit/<engagement>.audit.jsonl` | the audit log: every decision, approval and executed action, hash-chained |
 
+Read the report's Executive Summary first: it gives the finding count, the highest
+severity rated and, when an action's results are missing or cut, a "Coverage is
+incomplete" sentence. Then read Limitations & Notes
+([Read Limitations before calling a target clean](#read-limitations-before-calling-a-target-clean)).
+
 ### Check the audit log against the report
 
 When a run completes, OP-06D stores the SHA-256 of the whole audit log file in the
@@ -1145,7 +1150,38 @@ the file can rewrite all of it, so copy `out` off the scanning host when the run
 
 "Findings: none", or a host with no findings, is not a clean result until the report's
 **Limitations & Notes** section says nothing that undermines it. Each entry there is
-`<kind>: <detail>`. Look for these in particular:
+`<kind>: <detail>`.
+
+The Executive Summary flags incomplete coverage, but it does not replace this section.
+When an action on an in-scope target lost its results or did not run, the summary
+adds a sentence after the finding count, for example:
+
+```
+Coverage is incomplete: port and service discovery (nmap) did not complete for 203.0.113.10 (host timeout). See Limitations & Notes.
+```
+
+It names up to three such actions (tool, target, cause) and counts the rest. An action
+counts when:
+
+- it ran and its status is not ok (a tool error code such as `host_timeout`,
+  `timeout`, `host_unreachable` or `nuclei_failed`): "did not complete";
+- nmap finished but skipped one or more hosts at `--host-timeout`: "did not complete"
+  for the skipped hosts;
+- its approval was not granted (declined, no answer in time): "did not run";
+- it was refused as `profile_too_slow`: "did not run".
+
+Actions that ran point to Limitations & Notes, actions that did not run point to
+Assessment Activity. Scope and window refusals are the guardrail working and are not
+listed, nor is the Docker Desktop connect scan, whose results are still recorded. A run
+that was stopped, exited at the run brief or did not finish says so first, and the
+action in flight at a stop is covered by that sentence. Under **Tools used** in
+Methodology, a tool whose every executed action lost its results reads, for example,
+`nmap 7.93 (did not complete; see Limitations & Notes)`. With findings, the summary
+names the highest severity rated, or how many findings are critical or high. With none,
+it says every tested asset responded within expected parameters only when no coverage
+was lost.
+
+Look for these in particular:
 
 - `nuclei_low_template_coverage`: nuclei loaded no templates, or the count could not
   be read, so it is not known what was checked:
