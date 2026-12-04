@@ -283,7 +283,9 @@ least one host completed, `status` stays `"ok"` and that host's ports are
 reported as usual. If every host that responded timed out, `status` is
 `"host_timeout"` with a structured error, so the planner sees a failed scan
 and not a host with no open ports. Either way `normalize_nmap` emits the
-`nmap_degraded` issue, which reaches the report's Limitations.
+`nmap_degraded` issue, which reaches the report's Limitations. The report's
+Executive Summary also names each skipped host as a coverage gap, and when every
+nmap action lost its results, Tools used marks nmap as not completed.
 
 **Sizing.** `--max-rate` paces the port scan, so the time a scan needs
 depends on the port count and `max_rps`. Per call:

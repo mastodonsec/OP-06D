@@ -39,6 +39,10 @@ nothing Markdown-specific belongs in ``build_report``.
 * No secrets: action parameters are already redacted in the store
   (``op06d.tools.redact_parameters``); nothing here reaches into or
   surfaces anything beyond what the store already holds.
+* Incomplete coverage is not hidden: the executive summary names every
+  action on an in-scope target whose results are missing or cut
+  (``_coverage_gaps``), and Tools used marks a tool whose every executed
+  action lost its results.
 * Refused actions (denied/declined) are shown, with their gate reason -
   refusing to exceed scope is evidence of the guardrail working, not
   something to hide.
@@ -109,6 +113,8 @@ class ExecutiveSummary(_Frozen):
     assets_tested: int
     total_findings: int
     severity_counts: list[SeverityCount] = Field(default_factory=list)
+    # One line per action whose results are missing or cut, in action order.
+    coverage_gaps: list[str] = Field(default_factory=list)
 
 
 class AddressGroupView(_Frozen):
@@ -287,18 +293,34 @@ def _report_date(run) -> str:
     return stamp[:10] if isinstance(stamp, str) and len(stamp) >= 10 else str(stamp)
 
 
-def _tool_display(tool_versions: dict[str, Any]) -> list[str]:
+def _tool_display(tool_versions: dict[str, Any], lost: frozenset[str] = frozenset()) -> list[str]:
+    """``lost``: tools whose every executed action lost its results; each is
+    marked as not having completed."""
+    def mark(tool: str) -> str:
+        return f" (did not complete; {_SEE_LIMITATIONS})" if tool in lost else ""
+
     items: list[str] = []
     if tool_versions.get("nmap"):
-        items.append(f"nmap {tool_versions['nmap']}")
+        items.append(f"nmap {tool_versions['nmap']}{mark('nmap')}")
     if tool_versions.get("nuclei"):
         pin = tool_versions.get("templates_pin")
-        items.append(f"nuclei {tool_versions['nuclei']}" + (f" (templates {pin})" if pin else ""))
+        items.append(f"nuclei {tool_versions['nuclei']}" + (f" (templates {pin})" if pin else "")
+                     + mark("nuclei"))
     for key in sorted(tool_versions):
         if key in ("nmap", "nuclei", "templates_pin"):
             continue
-        items.append(f"{key} {tool_versions[key]}")
+        items.append(f"{key} {tool_versions[key]}{mark(key)}")
     return items
+
+
+def _lost_tools(run: ReconstructedRun) -> frozenset[str]:
+    """Tools that ran at least once and lost the results of every run (no
+    executed action with status ok)."""
+    executed: dict[str, bool] = {}
+    for a in run.actions:
+        if a.executed:
+            executed[a.tool] = executed.get(a.tool, False) or (a.status or "ok") == "ok"
+    return frozenset(t for t, any_ok in executed.items() if not any_ok)
 
 
 def _asset_identity(hostname: str | None, ip: str | None) -> str:
@@ -314,18 +336,135 @@ def _action_sort_key(a: ActionRow) -> tuple[int, str]:
     return (a.iteration if a.iteration is not None else -1, a.action_id)
 
 
-def _executive_headline(total_findings: int, severity_counts: dict[str, int], assets: int) -> str:
+class CoverageGap(_Frozen):
+    """An action on an in-scope target whose results are missing or cut."""
+
+    action_id: str
+    tool: str
+    target: str  # the action's target, or the hosts nmap skipped
+    cause: str  # plain words
+    ran: bool  # True: it ran and lost results (Limitations); False: it never ran (Assessment Activity)
+    text: str
+
+
+# Plain-word causes for an executed action's non-ok status.
+_STATUS_CAUSES = {
+    "host_timeout": "host timeout",
+    "timeout": "the tool ran past its time limit",
+    "host_unreachable": "no host responded",
+    "resolution_failed": "the target name could not be resolved",
+    "nmap_failed": "nmap exited with an error",
+    "nuclei_failed": "nuclei exited with an error",
+    "off_target_activity": "results from hosts other than the target were withheld",
+    "output_too_large": "the tool's output was too large to keep",
+    "malformed_output": "the tool's output could not be read",
+}
+# The host-timeout sentence nmap_tool writes into nmap_degraded when nmap
+# skipped hosts but at least one completed (status stays ok).
+_SKIPPED_HOSTS_RE = re.compile(r"nmap skipped \d+ host\(s\) \((?P<hosts>[^)]*)\) at --host-timeout")
+_PROFILE_TOO_SLOW = "deny: profile_too_slow:"
+_SEE_LIMITATIONS = "see Limitations & Notes"
+
+
+def _tool_label(tool: str, parameters: dict[str, Any]) -> str:
+    if tool == "nmap":
+        params = parameters.get("params") if isinstance(parameters.get("params"), dict) else parameters
+        what = "host discovery" if params.get("profile") == "ping" else "port and service discovery"
+        return f"{what} (nmap)"
+    if tool == "nuclei":
+        return "template checks (nuclei)"
+    return tool
+
+
+def _in_scope(target: str, scope: dict[str, Any]) -> bool:
+    """For an action refused before the gate: does its target pass the scope's
+    name and address checks? A hostname that would need DNS to finish the
+    decision counts as in scope (nothing was resolved for it)."""
+    from op06d.engagement import Scope
+    from op06d.scope import evaluate_scope
+    try:
+        decision = evaluate_scope(target, Scope(**scope))
+    except Exception:
+        return False
+    return decision.allowed or decision.needs_resolution
+
+
+def _gap(a: ActionRow, target: str, cause: str, ran: bool) -> CoverageGap:
+    verb = "did not complete" if ran else "did not run"
+    return CoverageGap(action_id=a.action_id, tool=a.tool, target=target, cause=cause, ran=ran,
+                       text=f"{_tool_label(a.tool, a.parameters_redacted)} {verb} for {target} ({cause})")
+
+
+def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
+    """Actions on in-scope targets whose results are missing or cut: an
+    executed action whose status is not ok; an ok nmap action that skipped
+    hosts at --host-timeout; an action the operator did not approve; an action
+    refused as profile_too_slow. Scope, window and rate refusals are the
+    guardrail working, and a connect-scan fallback still recorded results, so
+    neither is a gap. A declined or profile_too_slow action is not a gap when a
+    later action with the same tool on the same target ran with status ok.
+    An action stopped by the operator is not stored as an action (the run's
+    own interruption lead covers it)."""
+    skipped: dict[str, str] = {}
+    for i in run.issues:
+        if i.kind == "nmap_degraded" and i.action_id:
+            m = _SKIPPED_HOSTS_RE.search(i.detail)
+            if m:
+                skipped[i.action_id] = m.group("hosts")
+    actions = sorted(run.actions, key=_action_sort_key)
+
+    def retried_ok(n: int, a: ActionRow) -> bool:
+        """A later action with the same tool on the same target ran with status ok."""
+        return any(b.executed and (b.status or "ok") == "ok" and b.tool == a.tool
+                   and b.target == a.target for b in actions[n + 1:])
+
+    gaps: list[CoverageGap] = []
+    for n, a in enumerate(actions):
+        if a.executed:
+            status = a.status or "ok"
+            if status != "ok":
+                cause = _STATUS_CAUSES.get(status, f"the tool failed ({status.replace('_', ' ')})")
+                gaps.append(_gap(a, a.target, cause, ran=True))
+            elif a.action_id in skipped:
+                gaps.append(_gap(a, skipped[a.action_id], "host timeout", ran=True))
+        elif retried_ok(n, a):
+            continue  # the planner retried, and that action covered the target
+        elif a.outcome == "declined":
+            gaps.append(_gap(a, a.target, "approval not granted", ran=False))
+        elif a.gate_reason.startswith(_PROFILE_TOO_SLOW) and _in_scope(a.target, run.run.scope):
+            gaps.append(_gap(a, a.target, "refused: too slow to finish at the engagement's max_rps",
+                             ran=False))
+    return gaps
+
+
+def _coverage_sentence(gaps: list[CoverageGap]) -> str:
+    named = [g.text for g in gaps[:3]]
+    rest = len(gaps) - len(named)
+    if rest:
+        listed = "; ".join(named) + f"; and {rest} more"
+    else:
+        listed = "; ".join(named[:-1]) + ("; and " if len(named) > 1 else "") + named[-1]
+    where = [s for s, wanted in (("Assessment Activity", any(not g.ran for g in gaps)),
+                                 ("Limitations & Notes", any(g.ran for g in gaps))) if wanted]
+    return f"Coverage is incomplete: {listed}. See {' and '.join(where)}."
+
+
+def _executive_headline(total_findings: int, severity_counts: dict[str, int], assets: int,
+                        gaps: list[CoverageGap] | None = None) -> str:
+    gaps = gaps or []
+    coverage = f" {_coverage_sentence(gaps)}" if gaps else ""
     if total_findings == 0:
-        return (
-            f"No findings were identified across {assets} tested asset(s) during this engagement; "
-            "every tested asset responded within expected parameters for the recon performed."
-        )
+        if gaps:
+            return f"No findings were identified across {assets} tested asset(s).{coverage}"
+        return (f"No findings were identified across {assets} tested asset(s); every tested asset "
+                "responded within expected parameters for the recon performed.")
+    headline = f"{total_findings} finding(s) were identified across {assets} tested asset(s).{coverage}"
     high_or_above = severity_counts.get("critical", 0) + severity_counts.get("high", 0)
-    headline = f"{total_findings} finding(s) were identified across {assets} tested asset(s)."
     if high_or_above:
         headline += f" {high_or_above} of these were rated critical or high severity."
     else:
-        headline += " None were rated above medium severity."
+        highest = next((s for s in SEVERITY_ORDER if severity_counts.get(s)), "info")
+        headline += f" The highest severity rated was {highest}."
     return headline
 
 
@@ -470,7 +609,8 @@ def build_report(run: ReconstructedRun) -> Report:
     for f in run.findings:
         severity_counts[f.severity] = severity_counts.get(f.severity, 0) + 1
     unfinished, unfinished_issues = _not_finished(run)
-    headline = _executive_headline(len(run.findings), severity_counts, len(executed_targets))
+    gaps = _coverage_gaps(run)
+    headline = _executive_headline(len(run.findings), severity_counts, len(executed_targets), gaps)
     executive_summary = ExecutiveSummary(
         headline=f"{unfinished} {headline}" if unfinished else headline,
         assets_tested=len(executed_targets),
@@ -478,6 +618,7 @@ def build_report(run: ReconstructedRun) -> Report:
         severity_counts=[
             SeverityCount(severity=s, count=severity_counts.get(s, 0)) for s in SEVERITY_ORDER
         ],
+        coverage_gaps=[g.text for g in gaps],
     )
 
     name_and_ip = str((r.intensity or {}).get("name_and_ip") or "once")
@@ -503,7 +644,7 @@ def build_report(run: ReconstructedRun) -> Report:
             "or exposures, without attempting to exploit, authenticate against, or change the state "
             "of any system."
         ),
-        tools=_tool_display(r.tool_versions),
+        tools=_tool_display(r.tool_versions, _lost_tools(run)),
         guardrail_summary=(
             "Every action was proposed by an automated planner and then passed through a hard "
             "guardrail layer before anything ran: scope, the authorized time window, and a rate "
