@@ -274,6 +274,32 @@ def _redirect_observation(
     return finding, issue
 
 
+def _same_host_redirect(
+    script: dict[str, Any], asset: Asset, service: dict[str, Any] | None,
+) -> NormalizationIssue | None:
+    """A limitation for an http-title ``redirect_url`` that stays on the scanned
+    host (relative, or the scanned IP or target hostname; another port or scheme
+    included): the base URL answered with a redirect, and the checks that do
+    not follow redirects (nuclei) saw only that response. nmap 7.93's
+    http-title sets ``redirect_url`` only when the base URL redirected, whether
+    it followed the redirect or not. None for anything else."""
+    location = script.get("redirect_url")
+    if script.get("id") != "http-title" or not isinstance(location, str) or not location:
+        return None
+    host = _redirect_host(location)
+    if host is not None and not _same_host(host, asset.ip, asset.hostname):
+        return None
+    svc = service or {}
+    tls = svc.get("tunnel") == "ssl" or str(svc.get("name") or "").startswith("https")
+    base = f"{'https' if tls else 'http'}://{asset.ip or asset.hostname}:{asset.port}"
+    return _malformed(
+        "redirect_not_followed",
+        f"{base} answered with a redirect to {location}; checks were not run past the redirect. "
+        "The target is covered only if it was scanned separately.",
+        {"base_url": base, "location": location},
+    )
+
+
 def normalize_nmap(
     findings: object, *, provenance: Provenance, in_scope: HostInScope | None = None,
 ) -> tuple[list[Finding], list[NormalizationIssue]]:
@@ -342,6 +368,9 @@ def normalize_nmap(
                 redirect = _redirect_observation(script, port_asset, provenance, in_scope)
                 if redirect is None:
                     out.append(_nmap_script_finding(script, port_asset, provenance))
+                    same_host = _same_host_redirect(script, port_asset, svc)
+                    if same_host is not None:
+                        issues.append(same_host)
                     continue
                 out.append(redirect[0])
                 if redirect[1] is not None:

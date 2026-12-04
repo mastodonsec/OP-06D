@@ -893,8 +893,9 @@ Two statuses come from this:
   and no `approval` entry.
 - `host_timeout`: nmap skipped every host that responded at `--host-timeout`.
   The result is also `degraded` (`port_scan`, plus `service_detection` for
-  `-sV`/`-A`) and the report lists it under Limitations. If only some hosts
-  were skipped the status stays `ok` with the same `degraded` fields.
+  `-sV`/`-A`) and the report lists the skipped hosts once under Limitations
+  (`nmap_degraded`). If only some hosts were skipped the status stays `ok` with
+  the same `degraded` fields.
 
 Which NSE scripts need raw sockets (read-only, offline):
 

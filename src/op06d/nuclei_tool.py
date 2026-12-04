@@ -753,6 +753,17 @@ class NucleiTool:
         }
         if hostname:
             result["target_hostname"] = hostname  # which name this pinned IP was
+        tags = self._effective_tags(parameters)
+        result["coverage"] = {
+            # What this call assessed, for the report's Assessment coverage section.
+            "templates_pin": self._pin,
+            "tags": tags,
+            "excluded_tags": sorted((INTRUSIVE_TAGS | EXPLOIT_TAGS) - set(tags)) if tags else [],
+            "template_ids": len(set(parameters.get("template_ids") or [])),
+            "severity": list(parameters.get("severity") or SEVERITIES),
+            "templates_loaded": templates_loaded,
+            "follows_redirects": False,
+        }
         if not templates_loaded:
             # A scan that loaded zero templates (or whose stats we
             # could not read at all) must never look like a clean "no

@@ -192,8 +192,14 @@ it at startup to fail early.
                        "service": {"name": "ssh", "product": "OpenSSH", "version": "8.9p1 Ubuntu 3ubuntu0.4",
                                    "extrainfo": "...", "cpe": ["cpe:/a:openbsd:openssh:8.9p1"]}}]}],
  "summary": {"hosts_up": 1, "hosts_down": 0, "hosts_total": 1, "elapsed_seconds": 12.34,
-             "scan_types": ["syn"]}}
+             "scan_types": ["syn"]},
+ "coverage": {"profile": "service", "protocol": "tcp", "ports": 1000, "ports_list": null,
+              "service_detection": true, "os_detection": false, "default_scripts": false,
+              "script_categories": [], "scripts": ["http-title"], "scan_types": ["syn"]}}
 ```
+
+  `coverage` is what the call assessed. The evidence store keeps it per action,
+  and the report's Assessment coverage section is written from it.
 
 - `raw` is the unmodified XML, kept in `ExecutionResult.raw_output` for evidence.
   The execution audit record carries `raw_sha256` so the log ties to it, plus
@@ -275,7 +281,7 @@ wrapper then sets:
 
 ```json
 {"degraded": true, "degraded_capabilities": ["port_scan", "service_detection"],
- "degraded_reason": "nmap skipped 1 host(s) (192.0.2.10) at --host-timeout 710s before the scan finished (profile 'service', 1000 ports per host, max_rps 5). No port or service results were recorded for them, so the absence of findings does not mean no ports are open. Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a higher max_rps."}
+ "degraded_reason": "nmap skipped 1 host(s) (192.0.2.10) at --host-timeout 710s before the scan finished (profile 'service', 1000 ports per host, max_rps 5). No port or service results were recorded for them, so the absence of findings does not mean no ports are open."}
 ```
 
 `service_detection` is listed for the profiles that run `-sV` or `-A`. If at
@@ -283,9 +289,20 @@ least one host completed, `status` stays `"ok"` and that host's ports are
 reported as usual. If every host that responded timed out, `status` is
 `"host_timeout"` with a structured error, so the planner sees a failed scan
 and not a host with no open ports. Either way `normalize_nmap` emits the
-`nmap_degraded` issue, which reaches the report's Limitations. The report's
-Executive Summary also names each skipped host as a coverage gap, and when every
-nmap action lost its results, Tools used marks nmap as not completed.
+`nmap_degraded` issue, which reaches the report's Limitations. When the status
+is `host_timeout`, the `host_timeout` issue names the same hosts, so the report
+lists only the `nmap_degraded` entry; the evidence store keeps both.
+
+The report adds the remedy to that entry, because it depends on the planner.
+With the fixed planner, which always runs the `service` profile:
+`Raise the engagement's max_rps, and if the scanning host is a VM, check that it uses bridged networking, not the hypervisor's NAT.`
+With the LLM planner:
+`Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a higher max_rps, and if the scanning host is a VM, check that it uses bridged networking, not the hypervisor's NAT.`
+The network check is
+[If the scanning host is a VM, bridge it](operator-runbook.md#if-the-scanning-host-is-a-vm-bridge-it).
+The report's Executive Summary also names each skipped host as a coverage gap,
+and when every nmap action lost its results, Tools used marks nmap as not
+completed.
 
 **Sizing.** `--max-rate` paces the port scan, so the time a scan needs
 depends on the port count and `max_rps`. Per call:
@@ -352,8 +369,15 @@ in place of the plain script finding:
   Limitations. It names the host and says to add it to the engagement scope if
   it belongs to the client and is covered by the signed authorization.
 
-A same-host or relative redirect is reported as the ordinary `http-title`
-script finding.
+A same-host or relative redirect (another port or scheme on the scanned host
+included) is reported as the ordinary `http-title` script finding, plus a
+`redirect_not_followed` issue, which the report lists under Limitations:
+`http://203.0.113.10:80 answered with a redirect to https://203.0.113.10/; checks were not run past the redirect. The target is covered only if it was scanned separately.`
+nmap 7.93's `http-title` reports `redirect_url` only when the base URL answered
+with a redirect: `Requested resource was <location>` when it followed it (same
+host and port), `Did not follow redirect to <location>` otherwise. nuclei does
+not follow redirects at all, so in both cases its checks saw only the redirect
+response.
 
 **Never followed.** OP-06D records a cross-host redirect and does not follow
 it. nmap does not either: `http-title` follows a redirect only within the
