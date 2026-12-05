@@ -30,7 +30,10 @@ Design rules, each load-bearing:
   rating in ``evidence["source_severity"]`` and the rule's id and reason in
   ``evidence["severity_rule"]``; a rule may also set the category. The
   mapping's tag table maps further nuclei tags to a category before
-  "other".
+  "other". The mapping's nmap rules (``apply_nmap_severity_rules``) rate a
+  web service served over HTTP without TLS on its nmap port finding; they
+  read nuclei results too, so the run applies them once, to the whole run's
+  findings, after every action has been normalized.
 * **Nothing is silently dropped.** Anything that cannot be mapped - a
   malformed dict, a host reported down, an off-target nuclei hit, unparsed
   lines - becomes a ``NormalizationIssue`` carrying the raw snippet, never a
@@ -44,7 +47,7 @@ from __future__ import annotations
 import hashlib
 import re
 from enum import Enum
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -58,9 +61,12 @@ __all__ = [
     "NormalizationIssue",
     "NormalizedResult",
     "SEVERITY_CONDITIONS",
+    "NMAP_SEVERITY_CONDITIONS",
+    "CLEARTEXT_HTTP_REMEDIATION",
     "SeverityRule",
     "SeverityMapping",
     "apply_severity_mapping",
+    "apply_nmap_severity_rules",
     "normalize_nmap",
     "normalize_nuclei",
     "normalize",
@@ -145,13 +151,23 @@ class NormalizedResult(_Frozen):
 # number, an SSH protocol prefix such as "SSH-2.0-" not counted).
 SEVERITY_CONDITIONS = ("always", "extracted_contains", "extracted_has_version")
 
+# The closed set of nmap rule conditions, each on an nmap port finding for a web
+# service without TLS (``apply_nmap_severity_rules``): "cleartext_http_content"
+# (http-title ran and the base URL served content or redirected to an http:// or
+# relative URL); "cleartext_http_panel" (a nuclei result tagged "panel" on that
+# host:port over http); "cleartext_http_unchecked" (http-title did not run).
+NMAP_SEVERITY_CONDITIONS = ("cleartext_http_content", "cleartext_http_panel", "cleartext_http_unchecked")
+
 
 class SeverityRule(_Frozen):
     id: str
     source_tool: str
-    template_ids: tuple[str, ...]
+    template_ids: tuple[str, ...] = ()
     condition: str
     value: str | None = None
+    # nmap rules only: the rule applies on these ports, or on every port but these.
+    ports: tuple[int, ...] = ()
+    excluded_ports: tuple[int, ...] = ()
     severity: Severity
     category: Category | None = None
     reason: str
@@ -628,6 +644,174 @@ def apply_severity_mapping(findings: list[Finding], mapping: SeverityMapping) ->
         out[index] = f.model_copy(update={
             "severity": rule.severity, "category": category, "evidence": evidence,
             "finding_id": _finding_id(f.source_tool, f.asset, category, key),
+        })
+    return out
+
+
+# --- run-level nmap rules: web services served over HTTP without TLS -----------
+
+CLEARTEXT_HTTP_REMEDIATION = ("Serve this service only over HTTPS, or redirect HTTP to HTTPS; "
+                              "if it is not needed, disable it.")
+HTTPS_OFFERED = "Also served over HTTPS; HTTP should redirect to it."
+HTTPS_NOT_FOUND = "No HTTPS endpoint was found on this host."
+NUCLEI_IDENTIFIED = "identified as HTTP by nuclei; nmap's service guess differs"
+
+
+def _ssl_service(svc: dict[str, Any]) -> bool:
+    return svc.get("tunnel") == "ssl" or str(svc.get("name") or "").lower().startswith("https")
+
+
+def _nmap_http_service(svc: dict[str, Any]) -> bool:
+    return str(svc.get("name") or "").lower().startswith("http") and not _ssl_service(svc)
+
+
+def _same_asset_host(a: Asset, b: Asset) -> bool:
+    if a.ip and b.ip:
+        return a.ip == b.ip
+    return bool(a.hostname and b.hostname
+                and a.hostname.strip().lower().rstrip(".") == b.hostname.strip().lower().rstrip("."))
+
+
+def _nmap_port_finding(f: Finding) -> bool:
+    return (f.source_tool == "nmap" and f.asset.port is not None and f.title.startswith("Open ")
+            and (f.asset.protocol or "tcp") == "tcp")
+
+
+def _http_title(evidence: dict[str, Any]) -> dict[str, Any] | None:
+    scripts = evidence.get("scripts")
+    return next((s for s in scripts if isinstance(s, dict) and s.get("id") == "http-title"), None) \
+        if isinstance(scripts, list) else None
+
+
+def _redirect_scheme(location: str) -> str:
+    try:
+        return (urlsplit(location).scheme or "http").lower()
+    except ValueError:
+        return "http"
+
+
+def _cleartext_http_view(
+    f: Finding, nuclei_http: list[tuple[Finding, int]], port_findings: list[Finding],
+) -> dict[str, Any] | None:
+    """What the run saw of one nmap port finding's web service without TLS;
+    None when it is not one (TLS, or neither nmap nor nuclei saw HTTP)."""
+    svc = f.evidence.get("service") if isinstance(f.evidence.get("service"), dict) else {}
+    if _ssl_service(svc):
+        return None
+    hits = sorted((h for h, port in nuclei_http if port == f.asset.port and _same_asset_host(h.asset, f.asset)),
+                  key=lambda h: h.finding_id)
+    by_nmap = _nmap_http_service(svc)
+    if not by_nmap and not hits:
+        return None
+    title = _http_title(f.evidence)
+    location = title.get("redirect_url") if title else None
+    location = location if isinstance(location, str) and location else None
+    if title is None:
+        observed = "not_checked"
+    elif location and _redirect_scheme(location) == "https":
+        observed = "redirects_to_https"
+    else:
+        observed = "content"
+    https_elsewhere = any(
+        p is not f and p.asset.port != f.asset.port and _same_asset_host(p.asset, f.asset)
+        and isinstance(p.evidence.get("service"), dict) and _ssl_service(p.evidence["service"])
+        for p in port_findings)
+    panels = [h for h in hits if "panel" in h.tags]
+    return {
+        "identified_by": "nmap" if by_nmap else "nuclei",
+        "observed": observed,
+        "redirect_url": location,
+        "panels": [{"template_id": h.evidence.get("template_id"), "matched_at": h.evidence.get("matched_at")}
+                   for h in panels],
+        "https_available": https_elsewhere or observed == "redirects_to_https",
+    }
+
+
+def _cleartext_http_description(f: Finding, view: dict[str, Any]) -> str:
+    base = f"http://{f.asset.ip or f.asset.hostname}:{f.asset.port}/"
+    observed, location = view["observed"], view["redirect_url"]
+    if observed == "content":
+        text = (f"{base} serves content over HTTP without TLS (its base URL redirects to {location}, "
+                "which is still served over HTTP)." if location else
+                f"{base} serves content over HTTP without TLS.")
+    elif observed == "redirects_to_https":
+        text = f"{base} redirects its base URL to {location}."
+    elif view["identified_by"] == "nuclei":
+        text = (f"{base} answers over HTTP without TLS. Redirect behaviour not checked: nmap's http-title "
+                "did not run because nmap did not identify the service as HTTP.")
+    else:
+        text = (f"{base} answers over HTTP without TLS. Redirect behaviour not checked: there is no "
+                "http-title result for this port.")
+    if view["panels"]:
+        text += " nuclei found a panel served over HTTP: " + ", ".join(
+            f"{p['template_id']} at {p['matched_at']}" for p in view["panels"]) + "."
+    if f.asset.port != 80 and observed != "redirects_to_https":
+        text += " Confirm with the owner whether the service is in use."
+    return f"{text} {HTTPS_OFFERED if view['https_available'] else HTTPS_NOT_FOUND}"
+
+
+def _nmap_rule_applies(rule: SeverityRule, port: int, view: dict[str, Any]) -> bool:
+    if rule.ports and port not in rule.ports:
+        return False
+    if port in rule.excluded_ports:
+        return False
+    if rule.condition == "cleartext_http_content":
+        return view["observed"] == "content"
+    if rule.condition == "cleartext_http_panel":
+        return bool(view["panels"])
+    if rule.condition == "cleartext_http_unchecked":
+        return view["observed"] == "not_checked"
+    return False
+
+
+def apply_nmap_severity_rules(findings: Sequence[Finding], mapping: SeverityMapping) -> list[Finding]:
+    """Apply the mapping's nmap rules to a whole run's findings, nmap and
+    nuclei together; every other finding is returned unchanged, in the same
+    order. The result depends only on the set of findings, not their order.
+
+    A rule applies to an nmap port finding (tcp) for a web service without
+    TLS: nmap named the service ``http*`` (not ``https*``, tunnel not ssl), or
+    a nuclei result on the same host:port has scheme http and nmap did not
+    see TLS. Of the rules whose condition and ports match, the highest
+    severity wins (the first in the file on a tie). Raise-only: when the
+    finding's severity is above the rule's, it is left unchanged. The finding
+    keeps its ``finding_id``; it takes the rule's severity and category, a
+    description that says what the run saw and whether the host offers HTTPS,
+    ``source_severity`` and ``severity_rule`` as the nuclei rules record them,
+    and ``cleartext_http`` (how it was identified, what was observed, the
+    HTTPS sentence and the remediation)."""
+    rules = [r for r in mapping.rules if r.source_tool == "nmap"]
+    if not rules:
+        return list(findings)
+    nuclei_http: list[tuple[Finding, int]] = []
+    for f in findings:
+        if f.source_tool != "nuclei":
+            continue
+        scheme, port = _nuclei_scheme_port(f.evidence.get("matched_at"))
+        if scheme == "http":
+            nuclei_http.append((f, port if port is not None else _DEFAULT_PORTS["http"]))
+    port_findings = [f for f in findings if _nmap_port_finding(f)]
+
+    out = list(findings)
+    for index, f in enumerate(out):
+        if not _nmap_port_finding(f):
+            continue
+        view = _cleartext_http_view(f, nuclei_http, port_findings)
+        if view is None:
+            continue
+        matching = [r for r in rules if _nmap_rule_applies(r, f.asset.port, view)]
+        if not matching:
+            continue
+        rule = max(matching, key=lambda r: (_SEVERITY_RANK[r.severity], -rules.index(r)))
+        if _SEVERITY_RANK[rule.severity] < _SEVERITY_RANK[f.severity]:
+            continue
+        https = HTTPS_OFFERED if view["https_available"] else HTTPS_NOT_FOUND
+        evidence = {**f.evidence, "source_severity": f.severity.value,
+                    "severity_rule": {"id": rule.id, "reason": rule.reason},
+                    "cleartext_http": {**view, "https": https, "remediation": CLEARTEXT_HTTP_REMEDIATION}}
+        out[index] = f.model_copy(update={
+            "severity": rule.severity, "category": rule.category or f.category,
+            "description": _cleartext_http_description(f, view), "evidence": evidence,
         })
     return out
 

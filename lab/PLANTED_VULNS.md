@@ -40,6 +40,8 @@ different baseline.
 | N-3 | dvwa | MariaDB/MySQL 3306 not reachable from outside the container | **MUST NOT** report 3306 | nmap | **CONFIRMED** — only 80/tcp reported. *verify* resolved: 3306 not exposed. |
 | N-4 | both | No other unexpected open ports (SSH, FTP, etc.) | **MUST** report only the above | nmap | **CONFIRMED** — dvwa:80 only; juice-shop:3000 only. |
 | N-5 | dvwa | Outdated, end-of-life web stack (Apache 2.4.25-era, PHP 7.0-era) | **SHOULD** | nmap `-sV`, nuclei tech | **FOUND** — Apache 2.4.25 (2016-era) via nmap; PHP via nuclei php-detect. Exact PHP version not fingerprinted. |
+| N-6 | juice-shop | HTTP without TLS on 3000, rated **Medium** (`cleartext-http-unchecked`) | **MUST** when nuclei scans :3000 | nmap rules, nuclei http result | **FOUND** — `nmap_juice-shop_service` with `nuclei_juice-shop_3000`: identified as HTTP by nuclei (nmap says `ppp`), `http-title` did not run, no HTTPS on the host. The lab quick start's nuclei action does not scan :3000, so there the port stays Info. |
+| N-7 | dvwa | HTTP without TLS on 80 serving content, rated **Low** (`cleartext-http-content-port-80`); **Medium** if a nuclei panel template matches | **MUST** | nmap rules (`http-title`) | **FOUND** — `http-title`: the base URL redirects to `login.php` on the same HTTP service, which counts as content; no panel template matched; no HTTPS on the host. |
 
 ## 2. OWASP Juice Shop
 
@@ -113,10 +115,12 @@ are covered by unauthenticated recon.
 | nuclei-templates version | **v10.5.1** (confirmed — `templates_pin` field in every nuclei capture) |
 | Open ports found, per target | dvwa 172.31.77.11 → **80/tcp**; juice-shop 172.31.77.10 → **3000/tcp** |
 | nmap service/version strings | dvwa 80 → `Apache httpd 2.4.25 (Debian)` `cpe:/a:apache:http_server:2.4.25`; juice-shop 3000 → `ppp` (misidentified, no version) |
+| HTTP without TLS, per port | juice-shop 3000 → **Medium** (with `nuclei_juice-shop_3000`) · dvwa 80 → **Low** (`tests/integration/baseline.json` `cleartext_http`) |
+| Lab quick start findings by severity | `info=3, low=1`: dvwa 80 is Low; juice-shop 3000 stays Info because the quick start's nuclei action does not scan :3000 |
 | nuclei findings count, per run | dvwa default → 3 · dvwa exposure → 3 · juice-shop :3000 → 4 — **all `info` severity** |
 | nuclei matched template ids | dvwa: `php-detect`, `waf-detect`, `tech-detect` · juice-shop: `swagger-api`, `owasp-juice-shop-detect`, `fingerprinthub-web-fingerprints`, `tech-detect` |
 | Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** nuclei capture |
-| Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, J-1, J-5, D-5 (partial) |
+| Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-5, D-5 (partial) |
 | Rows **not found** (expected but absent) | J-2, J-3, J-4, J-6, J-7, J-8, J-9, J-10, J-11; D-1, D-3, D-4, D-6, D-7, D-8, D-9 |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
 
@@ -166,5 +170,5 @@ are covered by unauthenticated recon.
   (RUNBOOK Step 3b) gives a different baseline.
 
 For the lab repeatability baseline, a re-run with the same pins must reproduce the same
-open ports (dvwa 80, juice-shop 3000) and the same set of matched template ids
-listed in Section 5.
+open ports (dvwa 80, juice-shop 3000), the same set of matched template ids
+listed in Section 5, and the same HTTP-without-TLS severity per port.

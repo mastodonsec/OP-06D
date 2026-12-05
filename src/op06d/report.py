@@ -30,7 +30,9 @@ nothing Markdown-specific belongs in ``build_report``.
   Severity line names the tool's rating and the mapping rule's reason
   (``severity_note``), from the ``source_severity`` and ``severity_rule``
   evidence the store kept. Counts and grouping use the stored severity. The
-  report describes, it does not re-score.
+  report describes, it does not re-score: the mapping's nmap rules, which
+  read the whole run, are applied by the run before it is closed, and the
+  store holds their result.
 * Deterministic: rendering the same ``ReconstructedRun`` twice yields
   byte-identical Markdown. ``report_date`` is therefore derived from the run
   itself (``ended_at`` or ``started_at``), never from wall-clock "now" -
@@ -61,7 +63,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
-from op06d.normalize import Category, nmap_script_details, nmap_service_view
+from op06d.normalize import NUCLEI_IDENTIFIED, Category, nmap_script_details, nmap_service_view
 
 __all__ = [
     "SEVERITY_ORDER",
@@ -90,6 +92,7 @@ __all__ = [
 ]
 
 SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
+CLEARTEXT_HTTP_TITLE = "Served over HTTP without TLS"
 PREPARED_BY = "Mastodon Security"
 
 
@@ -254,6 +257,16 @@ def _nmap_port_view(source_tool: str, title: str, port: int | None, protocol: st
     if isinstance(scripts, list):
         details += nmap_script_details(scripts)
         shown.pop("scripts")
+    cleartext = evidence.get("cleartext_http")
+    if isinstance(cleartext, dict):
+        # The finding an nmap severity rule rated: a web service served over HTTP without TLS.
+        title = f"{CLEARTEXT_HTTP_TITLE}: {title}"
+        if cleartext.get("identified_by") == "nuclei":
+            details.append(("HTTP", NUCLEI_IDENTIFIED))
+        for label, key in (("HTTPS", "https"), ("Remediation", "remediation")):
+            if isinstance(cleartext.get(key), str) and cleartext[key]:
+                details.append((label, cleartext[key]))
+        shown.pop("cleartext_http")
     return title, details, shown
 
 

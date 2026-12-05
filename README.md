@@ -731,7 +731,7 @@ src/op06d/
   resolve.py             resolve-once DNS pinning (the only place DNS lookups happen)
   sanitize.py            tool-output sanitization against prompt injection
   scope.py               scope decision logic (deny wins, fail closed)
-  severity_mapping.json  bundled severity mapping: raise-only rules for common hardening findings, nuclei tag categories
+  severity_mapping.json  bundled severity mapping: raise-only rules for common hardening findings and for web services served over HTTP without TLS, nuclei tag categories
   severity_mapping.py    loads and checks the severity mapping (fail closed: op06d run refuses to start without it)
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools

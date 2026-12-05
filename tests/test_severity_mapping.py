@@ -148,7 +148,7 @@ def _one(*hits: dict, mapping=MAPPING):
 # --- the bundled file ------------------------------------------------------------
 
 def test_the_bundled_mapping_loads_with_the_approved_rules():
-    rules = {r.id: r for r in MAPPING.rules}
+    rules = {r.id: r for r in MAPPING.rules if r.source_tool == "nuclei"}
     assert set(rules) == {"version-disclosing-banner", "ssh-password-authentication", "ssh-sha1-hmac"}
     assert rules["version-disclosing-banner"].template_ids == (
         "apache-detect", "nginx-version", "microsoft-iis-version", "lighttpd-detect",
@@ -202,7 +202,8 @@ def test_a_corrupt_mapping_file_refuses(tmp_path, content):
     (_with_rule(reason="  "), "non-empty 'reason'"),
     (_with_rule(value=None), "needs a 'value'"),
     (_with_rule(value="pass word"), "needs a 'value'"),
-    (_with_rule(source_tool="nmap"), "source_tool"),
+    (_with_rule(source_tool="nessus"), "source_tool"),
+    (_with_rule(source_tool="nmap"), "used only in nuclei rules"),
     (_with_rule(templates="x"), "unknown key"),
     ({**_bundled(), "tag_categories": {"detect": "gadget"}}, "unknown category 'gadget'"),
     ({k: v for k, v in _bundled().items() if k != "tag_categories"}, "expected exactly the keys"),
@@ -370,7 +371,7 @@ def test_banners_on_different_ports_are_each_raised():
     assert [f.severity for f in found] == [Severity.LOW] * 3
 
 
-def test_nmap_service_findings_are_not_mapped():
+def test_nmap_service_findings_other_than_cleartext_http_are_not_mapped():
     from op06d.normalize import normalize
     nmap = {"hosts": [{"status": "up", "addresses": [{"address": IP, "type": "ipv4"}], "ports": [{
         "port": 22, "protocol": "tcp", "state": "open", "reason": "syn-ack",

@@ -2,7 +2,8 @@
 """Load the bundled severity mapping (``severity_mapping.json``).
 
 The file is reviewable data: rules that raise the severity of named nuclei
-templates' findings, and a tag -> category table. ``op06d.normalize`` applies
+templates' findings, rules that rate nmap port findings for web services
+served over HTTP without TLS, and a tag -> category table. ``op06d.normalize`` applies
 it (``SeverityMapping``, ``apply_severity_mapping``) and stays free of I/O;
 this module only reads and checks the file.
 
@@ -19,17 +20,28 @@ import os
 import re
 from typing import Any
 
-from op06d.normalize import SEVERITY_CONDITIONS, Category, Severity, SeverityMapping, SeverityRule
+from op06d.normalize import (
+    NMAP_SEVERITY_CONDITIONS,
+    SEVERITY_CONDITIONS,
+    Category,
+    Severity,
+    SeverityMapping,
+    SeverityRule,
+)
 
 __all__ = ["DEFAULT_SEVERITY_MAPPING_PATH", "SeverityMappingError", "load_severity_mapping"]
 
 DEFAULT_SEVERITY_MAPPING_PATH = os.path.join(os.path.dirname(__file__), "severity_mapping.json")
 
-_SOURCE_TOOLS = ("nuclei",)
-_RULE_KEYS = {"id", "source_tool", "template_ids", "condition", "value", "severity", "category", "reason"}
-_REQUIRED_RULE_KEYS = {"id", "source_tool", "template_ids", "condition", "severity", "reason"}
+_SOURCE_TOOLS = ("nuclei", "nmap")
+_RULE_KEYS = {"id", "source_tool", "template_ids", "condition", "value", "ports", "excluded_ports",
+              "severity", "category", "reason"}
+_REQUIRED_RULE_KEYS = {"id", "source_tool", "condition", "severity", "reason"}
+_NUCLEI_ONLY_KEYS = ("template_ids", "value")
+_NMAP_ONLY_KEYS = ("ports", "excluded_ports")
 _TOP_KEYS = {"description", "rules", "tag_categories"}
 _RAISING_SEVERITIES = tuple(s.value for s in Severity if s is not Severity.INFO)
+_NMAP_SEVERITIES = tuple(s.value for s in Severity)
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _TEMPLATE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _REFUSAL = "refusing to run rather than report severities without the mapping"
@@ -59,7 +71,21 @@ def _rule(entry: Any, where: str) -> SeverityRule:
     if entry["source_tool"] not in _SOURCE_TOOLS:
         raise SeverityMappingError(
             f"{where} has source_tool {entry['source_tool']!r}; expected one of {list(_SOURCE_TOOLS)}")
-    ids = entry["template_ids"]
+    category = entry.get("category")
+    if "category" in entry and category not in {c.value for c in Category}:
+        raise SeverityMappingError(f"{where} has unknown category {category!r}")
+    common = dict(id=entry["id"].strip(), source_tool=entry["source_tool"],
+                  category=Category(category) if category else None, reason=entry["reason"].strip())
+    if entry["source_tool"] == "nmap":
+        return _nmap_rule(entry, where, common)
+    return _nuclei_rule(entry, where, common)
+
+
+def _nuclei_rule(entry: dict, where: str, common: dict) -> SeverityRule:
+    misplaced = [k for k in _NMAP_ONLY_KEYS if k in entry]
+    if misplaced:
+        raise SeverityMappingError(f"{where}: {misplaced} are used only in nmap rules")
+    ids = entry.get("template_ids")
     if not isinstance(ids, list) or not ids:
         raise SeverityMappingError(f"{where} needs a non-empty template_ids list")
     for template_id in ids:
@@ -82,26 +108,55 @@ def _rule(entry: Any, where: str) -> SeverityRule:
     if entry["severity"] not in _RAISING_SEVERITIES:
         raise SeverityMappingError(
             f"{where} has severity {entry['severity']!r}; expected one of {list(_RAISING_SEVERITIES)}")
-    category = entry.get("category")
-    if "category" in entry and category not in {c.value for c in Category}:
-        raise SeverityMappingError(f"{where} has unknown category {category!r}")
     return SeverityRule(
-        id=entry["id"].strip(), source_tool=entry["source_tool"], template_ids=tuple(ids),
-        condition=condition, value=value.lower() if condition == "extracted_contains" else None,
-        severity=Severity(entry["severity"]), category=Category(category) if category else None,
-        reason=entry["reason"].strip(),
+        **common, template_ids=tuple(ids), condition=condition,
+        value=value.lower() if condition == "extracted_contains" else None,
+        severity=Severity(entry["severity"]),
     )
+
+
+def _port_list(entry: dict, key: str, where: str) -> tuple[int, ...]:
+    if key not in entry:
+        return ()
+    ports = entry[key]
+    if (not isinstance(ports, list) or not ports
+            or any(isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 65535 for p in ports)):
+        raise SeverityMappingError(f"{where}: {key!r} must be a non-empty list of port numbers (1-65535)")
+    if len(set(ports)) != len(ports):
+        raise SeverityMappingError(f"{where}: {key!r} lists a port twice")
+    return tuple(ports)
+
+
+def _nmap_rule(entry: dict, where: str, common: dict) -> SeverityRule:
+    misplaced = [k for k in _NUCLEI_ONLY_KEYS if k in entry]
+    if misplaced:
+        raise SeverityMappingError(f"{where}: {misplaced} are used only in nuclei rules")
+    condition = entry["condition"]
+    if condition not in NMAP_SEVERITY_CONDITIONS:
+        raise SeverityMappingError(
+            f"{where} has unknown condition {condition!r}; expected one of {list(NMAP_SEVERITY_CONDITIONS)}")
+    ports = _port_list(entry, "ports", where)
+    excluded = _port_list(entry, "excluded_ports", where)
+    if ports and excluded:
+        raise SeverityMappingError(f"{where}: use 'ports' or 'excluded_ports', not both")
+    if entry["severity"] not in _NMAP_SEVERITIES:
+        raise SeverityMappingError(
+            f"{where} has severity {entry['severity']!r}; expected one of {list(_NMAP_SEVERITIES)}")
+    return SeverityRule(**common, condition=condition, ports=ports, excluded_ports=excluded,
+                        severity=Severity(entry["severity"]))
 
 
 def load_severity_mapping(path: str = DEFAULT_SEVERITY_MAPPING_PATH) -> SeverityMapping:
     """Read and check the mapping. Raises ``SeverityMappingError`` if the file
     is missing, unreadable or not JSON, or if it is not exactly the expected
     shape: a ``description`` string, a ``rules`` list and a ``tag_categories``
-    object. Each rule needs ``id``, ``source_tool`` ("nuclei"), a non-empty
-    ``template_ids`` list of exact ids, a known ``condition`` (``value`` with
-    ``extracted_contains`` only), a ``severity`` above info, an optional known
-    ``category`` and a ``reason``. Rule ids are unique and a template id
-    belongs to one rule at most."""
+    object. Each rule needs ``id``, ``source_tool``, a known ``condition``, a
+    ``severity``, an optional known ``category`` and a ``reason``. A nuclei
+    rule also needs a non-empty ``template_ids`` list of exact ids (``value``
+    with ``extracted_contains`` only) and a severity above info. An nmap rule
+    takes no template ids, an nmap condition, any severity, and optionally
+    ``ports`` or ``excluded_ports`` (not both). Rule ids are unique and a
+    template id belongs to one rule at most."""
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
