@@ -1270,9 +1270,10 @@ action. The rules are in
 you would any other.
 
 A nuclei finding's links are labelled **Template references**: they come from the
-template's author, not from the target. A link that names a CVE the finding does not
-claim is left out of the report, so a detection finding does not read as a
-vulnerability. The evidence store keeps the full list
+template's author, not from the target. A detection (technology) finding shows none,
+and a link that names a CVE the finding does not claim is left out of the report, so a
+detection finding does not read as a vulnerability. The evidence store keeps the full
+list
 ([nuclei-tool.md](nuclei-tool.md#references-in-the-report)).
 
 ### Review and keep

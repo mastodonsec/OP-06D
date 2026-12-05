@@ -61,7 +61,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
-from op06d.normalize import nmap_script_details, nmap_service_view
+from op06d.normalize import Category, nmap_script_details, nmap_service_view
 
 __all__ = [
     "SEVERITY_ORDER",
@@ -192,14 +192,20 @@ class FindingView(_Frozen):
 _CVE_ID_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 
 
-def report_references(source_tool: str, references: list[str], cve: list[str]) -> list[str]:
-    """The references a finding shows in the report. For nuclei, a reference
-    that names a CVE id is kept only when every CVE id it names is in the
-    finding's own ``cve`` list (case-insensitive): a detection template's
-    reading list must not read as a vulnerability of the target. Every other
-    reference, and every reference of another tool, is kept as it is."""
+def report_references(source_tool: str, references: list[str], cve: list[str],
+                      category: str | None = None) -> list[str]:
+    """The references a finding shows in the report. A nuclei finding in
+    category ``technology`` (a detection template) shows none: its template's
+    reading list is about the product, not about the target. For any other
+    nuclei finding, a reference that names a CVE id is kept only when every
+    CVE id it names is in the finding's own ``cve`` list (case-insensitive): a
+    template's reading list must not read as a vulnerability of the target.
+    Every other reference, and every reference of another tool, is kept as it
+    is."""
     if source_tool != "nuclei":
         return list(references)
+    if category == Category.TECHNOLOGY:
+        return []
     claimed = {c.strip().upper() for c in cve}
     return [r for r in references
             if all(m.upper() in claimed for m in _CVE_ID_RE.findall(str(r)))]
@@ -885,7 +891,7 @@ def build_report(run: ReconstructedRun) -> Report:
                 category=f.category, source_tool=f.source_tool, hostname=f.hostname,
                 ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme, details=details,
                 description=f.description, evidence=_shown_evidence(evidence, note),
-                references=report_references(f.source_tool, f.references, f.cve),
+                references=report_references(f.source_tool, f.references, f.cve, f.category),
                 references_label=references_label(f.source_tool),
                 cve=f.cve, cvss_score=f.cvss_score, tags=f.tags,
             ))

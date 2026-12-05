@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A nuclei finding's references in the report: CVE references the finding does
-not claim are left out, the label says they are the template's, and the
-evidence store keeps the template's full list."""
+"""A nuclei finding's references in the report: a detection (technology)
+finding shows none, any other nuclei finding leaves out CVE references it does
+not claim, the label says they are the template's, and the evidence store
+keeps the template's full list."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from op06d.evidence import EvidenceStore
 from op06d.gate import ALLOWED, GateDecision
 from op06d.normalize import NormalizedResult, Provenance, normalize_nuclei
 from op06d.nuclei_tool import parse_nuclei_jsonl
+from op06d.severity_mapping import load_severity_mapping
 from op06d.report import build_report, references_label, render_markdown, report_references
 from op06d.report_render import render_html
 from op06d.tools import ExecutionResult, Outcome, Risk, ToolAction
@@ -66,6 +68,17 @@ CVE_LINE = {
 }
 
 
+# A misconfiguration template whose reading list names no CVE.
+MISCONFIG_REFERENCES = ["https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security"]
+MISCONFIG_LINE = {
+    "template-id": "hsts-missing-test",
+    "info": {"name": "HSTS Missing", "severity": "info", "reference": MISCONFIG_REFERENCES,
+             "tags": ["misconfig", "headers"]},
+    "type": "http", "host": "app.acme.com", "matched-at": "https://app.acme.com/", "ip": "203.0.113.5",
+    "timestamp": "2026-12-03T10:00:02Z",
+}
+
+
 def _executed(target: str) -> ExecutionResult:
     action = ToolAction("nuclei", target, {})
     decision = GateDecision(target, True, "ok", ALLOWED, ())
@@ -76,14 +89,15 @@ def _executed(target: str) -> ExecutionResult:
 @pytest.fixture
 def stored(tmp_path):
     """A run with both findings, recorded as a real nuclei run records them."""
-    parsed, bad = parse_nuclei_jsonl("\n".join(json.dumps(x) for x in (OPENSSH_LINE, CVE_LINE)))
+    parsed, bad = parse_nuclei_jsonl("\n".join(json.dumps(x) for x in (OPENSSH_LINE, CVE_LINE, MISCONFIG_LINE)))
     assert bad == 0
     raw = {"scanner": "nuclei", "out_of_band": "off", "findings": parsed, "target_hostname": "app.acme.com",
            "summary": {"findings": len(parsed), "off_target": 0, "unparsed_lines": 0}}
     with EvidenceStore.open(tmp_path / "evidence.db") as store:
         run_id = store.start_run(ENG, tool_versions={"nuclei": "v3.11.1"})
         action_id = store.record_action(run_id, _executed("app.acme.com"), iteration=1)
-        found, issues = normalize_nuclei(raw, provenance=Provenance(engagement=ENG.engagement, scanner="nuclei"))
+        found, issues = normalize_nuclei(raw, provenance=Provenance(engagement=ENG.engagement, scanner="nuclei"),
+                                         severity_mapping=load_severity_mapping())
         store.record_findings(run_id, action_id,
                               NormalizedResult(findings=found, issues=issues, provenance=found[0].provenance))
         store.finish_run(run_id, status="completed")
@@ -99,10 +113,17 @@ def _view(report, template_id: str):
     raise AssertionError(f"no finding for {template_id}")
 
 
-def test_detection_template_cve_references_are_left_out_of_the_report(stored):
+def test_a_detection_finding_shows_no_template_references(stored):
     view = _view(build_report(stored), "openssh-detect")
+    assert view.category == "technology"  # the bundled mapping puts detect/detection templates there
     assert view.cve == []
-    assert view.references == OPENSSH_REFERENCES[:3]
+    assert view.references == []
+
+
+def test_a_misconfiguration_finding_shows_its_references(stored):
+    view = _view(build_report(stored), "hsts-missing-test")
+    assert view.category == "misconfiguration"
+    assert view.references == MISCONFIG_REFERENCES
     assert view.references_label == "Template references"
 
 
@@ -127,12 +148,15 @@ def test_markdown_and_html_label_and_list_only_the_kept_references(stored):
         assert "CVE-2016-6210" not in text
         assert "CVE-2018-15473" not in text
         assert "CVE-2021-41617" not in text
-        assert "seclists.org/fulldisclosure/2016/Jul/51" in text
+        assert not [r for r in OPENSSH_REFERENCES if r in text]  # the detection finding's list
         assert "nvd.nist.gov/vuln/detail/CVE-2023-48795" in text
-    assert "- **Template references:** http://www.openwall.com/lists/oss-security/2016/08/01/2" in md
+        assert MISCONFIG_REFERENCES[0] in text
+    assert "- **Template references:** https://terrapin-attack.com/" in md
     assert "**References:**" not in md
     assert "<dt>Template references</dt>" in html
     assert "<dt>References</dt>" not in html
+    # the label appears only on the findings with references to show: the CVE and misconfiguration ones
+    assert md.count("**Template references:**") == 2 and html.count("<dt>Template references</dt>") == 2
 
 
 @pytest.mark.parametrize(("references", "cve", "kept"), [
@@ -145,6 +169,14 @@ def test_markdown_and_html_label_and_list_only_the_kept_references(stored):
 ])
 def test_nuclei_reference_filter_rule(references, cve, kept):
     assert report_references("nuclei", references, cve) == kept
+
+
+def test_a_technology_category_drops_only_nuclei_references():
+    refs = ["https://example.com/advisory"]
+    assert report_references("nuclei", refs, [], "technology") == []
+    assert report_references("nuclei", refs, [], "vulnerability") == refs
+    assert report_references("nuclei", refs, [], "exposure") == refs
+    assert report_references("nmap", refs, [], "technology") == refs
 
 
 def test_other_tools_keep_their_references_and_label():
