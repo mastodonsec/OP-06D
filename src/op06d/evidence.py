@@ -44,7 +44,7 @@ from typing import Any, Iterator
 from pydantic import BaseModel, ConfigDict
 
 from op06d.engagement import Engagement
-from op06d.normalize import NormalizedResult
+from op06d.normalize import Finding, NormalizedResult
 from op06d.redaction import scrub
 from op06d.sanitize import sha256_of
 from op06d.tools import ExecutionResult, redact_parameters
@@ -524,6 +524,20 @@ class EvidenceStore:
                         run_id, action_id, issue.kind, issue.detail,
                         json.dumps(issue.raw, default=repr) if issue.raw is not None else None,
                     )),
+                )
+
+    def update_findings(self, run_id: str, findings: list[Finding]) -> None:
+        """Replace the severity, category, description and evidence of findings
+        already recorded in the run, matched on ``finding_id``; the action that
+        recorded each finding and its other fields stay as they are. A finding
+        not in the run is ignored."""
+        with self._write() as conn:
+            for f in findings:
+                conn.execute(
+                    "UPDATE findings SET severity=?, category=?, description=?, evidence_json=? "
+                    "WHERE run_id=? AND finding_id=?",
+                    scrub((f.severity.value, f.category.value, f.description,
+                           json.dumps(f.evidence, default=repr), run_id, f.finding_id)),
                 )
 
     def record_planner(self, run_id: str, planner: dict[str, Any]) -> None:
