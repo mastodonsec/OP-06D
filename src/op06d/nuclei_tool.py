@@ -339,15 +339,15 @@ def failure_cause(stderr: str) -> str:
 
 def nuclei_failed(target: str, hostname: str | None, returncode: int, stderr: str, stdout: str) -> ToolOutput:
     """The ``nuclei_failed`` tool error: ``error.message`` is the sentence the
-    report's Limitations and the planner show; ``error.stderr`` keeps nuclei's
-    stderr (clipped to ``MAX_FAILED_STDERR_CHARS``), which normalization stores
-    with the issue in the evidence store."""
+    report's Limitations and the planner show. nuclei's stderr (clipped to
+    ``MAX_FAILED_STDERR_CHARS``) travels only in ``raw``, which the planner
+    never sees: ``raw`` is ``{"stdout": ..., "stderr": ...}``, and
+    normalization stores the stderr with the issue in the evidence store."""
     where = f"{hostname} ({target})" if hostname else target
     message = (f"nuclei on {where} exited with code {returncode}: {failure_cause(stderr)}. "
                "No results from this action should be relied on.")
-    out = _error("nuclei_failed", message, raw=stdout)
-    out.findings["error"]["stderr"] = _clip(stderr, MAX_FAILED_STDERR_CHARS)
-    return out
+    return _error("nuclei_failed", message,
+                  raw={"stdout": stdout, "stderr": _clip(stderr, MAX_FAILED_STDERR_CHARS)})
 
 
 _STATS_TEMPLATES_RE = re.compile(r"[Tt]emplates loaded for scan:\s*(\d+)")

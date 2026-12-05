@@ -256,8 +256,9 @@ else, when nuclei's stats show that no template matched the selection
 (`"templates":"n/a"`),
 `no templates matched the selected tags/severity/template ids`; else
 `nuclei reported an error (details are kept in the evidence)`. The message never
-contains nuclei's stats JSON. nuclei's stderr, clipped to 4000 characters, is
-kept beside it in `error.stderr`; normalization stores the error record as the
+contains nuclei's stats JSON. nuclei's stderr, clipped to 4000 characters,
+travels only in the wrapper's raw output (`{"stdout": ..., "stderr": ...}`),
+which the planner never sees. Normalization adds it as `stderr` to the
 `nuclei_failed` issue's raw data in the evidence store (`issues.raw_json`),
 which the report does not print.
 

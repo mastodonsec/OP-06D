@@ -1,23 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A nuclei run that exits non-zero: the report and the planner get a plain
-sentence (never nuclei's stats JSON), and nuclei's stderr is kept with the
-issue in the evidence store."""
+sentence (never nuclei's stats JSON). nuclei's stderr travels only in the
+wrapper's raw output, which the planner never sees, and is kept with the issue
+in the evidence store."""
 
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
+from op06d.audit import AuditLog
 from op06d.engagement import load_engagement
 from op06d.evidence import EvidenceStore
-from op06d.gate import ALLOWED, GateDecision
+from op06d.gate import ALLOWED, Gate, GateDecision
 from op06d.normalize import normalize_execution_result
+from op06d.orchestrator import Orchestrator
 from op06d.nuclei_tool import MAX_FAILED_STDERR_CHARS, NucleiTool
 from op06d.report import build_report, render_markdown
 from op06d.report_render import render_html
 from op06d.sanitize import sanitize_tool_output
 from op06d.severity_mapping import load_severity_mapping
-from op06d.tools import ExecutionResult, Outcome, ProcessResult, Risk, ToolAction
+from op06d.tools import ExecutionResult, GatedToolbox, Outcome, ProcessResult, Risk, ToolAction
 
 ENG = load_engagement(Path(__file__).parent.parent / "examples" / "engagement.yaml")
 HOST, IP = "app.acme.com", "203.0.113.5"
@@ -115,9 +119,10 @@ def test_without_a_hostname_the_target_is_named_alone():
 
 # --- stderr is kept -----------------------------------------------------------------------
 
-def test_the_full_stderr_is_kept_in_the_error_record_and_the_evidence_store(tmp_path):
+def test_the_full_stderr_is_kept_in_the_raw_output_and_the_evidence_store(tmp_path):
     out = _run(ZERO_MATCH)
-    assert out.findings["error"]["stderr"] == ZERO_MATCH
+    assert out.raw == {"stdout": "", "stderr": ZERO_MATCH}
+    assert "stderr" not in out.findings["error"]
     run = _stored(tmp_path, out)
     [issue] = [i for i in run.issues if i.kind == "nuclei_failed"]
     assert issue.detail == _message(out)
@@ -125,7 +130,7 @@ def test_the_full_stderr_is_kept_in_the_error_record_and_the_evidence_store(tmp_
 
 
 def test_a_long_stderr_is_clipped():
-    stderr = _run("x" * (MAX_FAILED_STDERR_CHARS * 2)).findings["error"]["stderr"]
+    stderr = _run("x" * (MAX_FAILED_STDERR_CHARS * 2)).raw["stderr"]
     assert stderr.startswith("x" * MAX_FAILED_STDERR_CHARS) and len(stderr) < MAX_FAILED_STDERR_CHARS * 2
 
 
@@ -159,8 +164,28 @@ def test_an_old_store_renders_its_message_as_stored(tmp_path):
     assert "- **nuclei_failed:** nuclei exited with 1: [FTL] could not run" in render_markdown(report)
 
 
-def test_the_planner_observation_carries_the_sentence(tmp_path):
-    out = _run(ZERO_MATCH)
-    text = _result(out).sanitized.text
-    assert "no templates matched the selected tags/severity/template ids" in text
-    assert json.loads(json.dumps(out.findings))["error"]["code"] == "nuclei_failed"
+# --- the planner -------------------------------------------------------------------------------
+
+def test_the_planner_sees_the_sentence_and_no_stderr(tmp_path):
+    start, _ = ENG.authorization.window
+    wall = start + timedelta(hours=1)
+    gate = Gate(ENG, resolver=lambda h: [IP], now=lambda: wall)
+    tool = NucleiTool.from_engagement(ENG, template_dir="/opt/nuclei-templates", runner=Runner(ZERO_MATCH),
+                                      which=lambda n: "/usr/bin/nuclei", isdir=lambda p: True)
+    log = AuditLog.for_engagement(ENG, tmp_path)
+    box = GatedToolbox(ENG, gate, log, [tool])
+    seen: list[str] = []
+
+    class LLM:
+        replies = [json.dumps({"type": "action", "tool": "nuclei", "target": HOST, "reason": "x",
+                               "parameters": {"tags": ["tech"], "severity": ["critical"]}}),
+                   json.dumps({"type": "done", "summary": "s"})]
+
+        def complete(self, system, messages):
+            seen.extend(m["content"] for m in messages if m["role"] == "user")
+            return self.replies.pop(0)
+
+    Orchestrator(ENG, LLM(), box, log, now=lambda: wall, sleep=lambda s: None).run()
+    [observation] = [m for m in seen if "nuclei_failed" in m]
+    assert "no templates matched the selected tags/severity/template ids" in observation
+    assert "startedAt" not in observation and "n/a" not in observation and "stderr" not in observation
