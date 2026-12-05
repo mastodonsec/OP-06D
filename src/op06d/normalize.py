@@ -808,6 +808,15 @@ def normalize_execution_result(
             findings=[], issues=[_malformed("not_executed", str(reason), None)], provenance=provenance,
         )
 
-    return normalize(tool, findings_dict if findings_dict is not None else {}, provenance=provenance,
-                     in_scope=host_in_scope(scope) if scope is not None else None,
-                     severity_mapping=severity_mapping)
+    normalized = normalize(tool, findings_dict if findings_dict is not None else {}, provenance=provenance,
+                           in_scope=host_in_scope(scope) if scope is not None else None,
+                           severity_mapping=severity_mapping)
+    stderr = raw_output.get("stderr") if tool == "nuclei" and isinstance(raw_output, dict) else None
+    if isinstance(stderr, str):
+        # nuclei's stderr from a failed run travels in the raw output, which the
+        # planner never sees, and is kept with the nuclei_failed issue as evidence.
+        normalized = normalized.model_copy(update={"issues": [
+            i.model_copy(update={"raw": {**i.raw, "stderr": stderr}})
+            if i.kind == "nuclei_failed" and isinstance(i.raw, dict) else i
+            for i in normalized.issues]})
+    return normalized

@@ -246,6 +246,22 @@ exclusion list could not be loaded - fail-closed), `wrapper_error`. No findings
 with exit 0 is a normal `ok`
 result with an empty list, unlike nmap where a down host is an error.
 
+A `nuclei_failed` result's `error.message` is a plain sentence, the one the
+planner sees and Limitations shows:
+`nuclei on <target> (<pinned ip>) exited with code <N>: <cause>. No results from this action should be relied on.`
+The cause is nuclei's own fatal (`[FTL]`) or error (`[ERR]`) line, without
+colour codes and cut to one sentence (for a selection that matches no
+template, nuclei 3.11.1 prints `Could not run nuclei: no templates provided for scan`);
+else, when nuclei's stats show that no template matched the selection
+(`"templates":"n/a"`),
+`no templates matched the selected tags/severity/template ids`; else
+`nuclei reported an error (details are kept in the evidence)`. The message never
+contains nuclei's stats JSON. nuclei's stderr, clipped to 4000 characters,
+travels only in the wrapper's raw output (`{"stdout": ..., "stderr": ...}`),
+which the planner never sees. Normalization adds it as `stderr` to the
+`nuclei_failed` issue's raw data in the evidence store (`issues.raw_json`),
+which the report does not print.
+
 ## Resolve-once
 
 nuclei has no `-n`-style flag to turn off its own DNS the way nmap does, so
@@ -378,7 +394,11 @@ loaded could not be read, so it is not known what the scan checked.
 A selection that matches no template at all does not get this far: nuclei
 3.11.1 exits 1 (its stats report `"templates":"n/a"`), the wrapper returns
 `nuclei_failed`, the action counts as a tool error, and Limitations lists the
-`nuclei_failed` issue.
+`nuclei_failed` issue, for example:
+
+```
+nuclei_failed: nuclei on dvwa.lab (172.31.77.11) exited with code 1: Could not run nuclei: no templates provided for scan. No results from this action should be relied on.
+```
 
 The audit log's `action_executed` entry for every nuclei action carries the
 count in its reason, `templates_loaded=<N>` (`unknown` when it could not be
