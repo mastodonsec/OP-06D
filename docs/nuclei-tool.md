@@ -315,13 +315,22 @@ Normalization takes a finding's port from `matched_at`: the port of a URL
 ### References in the report
 
 A nuclei finding's references are the template author's reading list, not
-evidence about the target. The report labels them **Template references**
-(nmap findings keep **References**) and leaves out every reference that names
-a CVE id the finding does not itself claim in its `cve` list
-(case-insensitive). A detection template such as `openssh-detect` lists
-OpenSSH CVE advisories among its references without claiming any CVE, so
-those advisories are not shown. A CVE template keeps the references that name
-its own CVE. The evidence store keeps the template's full list.
+evidence about the target. The report shows them as follows:
+
+- A finding in category `technology` (a detection template; the bundled
+  severity mapping puts templates tagged `detect` or `detection` there) shows
+  no references. A detection template such as `openssh-detect` lists advisories
+  about old OpenSSH versions, some naming no CVE, that say nothing about the
+  version found.
+- Any other nuclei finding (`vulnerability`, `misconfiguration`, `exposure`,
+  `other`) shows its references labelled **Template references**, leaving out
+  every reference that names a CVE id the finding does not itself claim in its
+  `cve` list (case-insensitive). A CVE template keeps the references that name
+  its own CVE.
+- nmap findings keep **References**, shown as they are.
+
+A finding with no references to show has no references line in any report
+format. The evidence store keeps the template's full list.
 
 ### Template-coverage instrumentation
 
