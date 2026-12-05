@@ -304,7 +304,8 @@ def test_a_path_redirect_on_the_same_origin_says_only_the_base_response_was_read
     report = build_report(_stored(tmp_path, [_nmap_result("172.31.77.12", REDIRECT_XML)]))
     assert _redirect_note(report) == f"http://172.31.77.12:80/ {PATH_NOTE}"
     assert f"**redirect_not_followed:** http://172.31.77.12:80/ {PATH_NOTE}" in render_markdown(report)
-    assert any("http-title" in f.title for g in report.findings.groups for f in g.findings)  # finding kept
+    [port] = [f for g in report.findings.groups for f in g.findings if f.title.startswith("Open 80/tcp")]
+    assert any(label == "HTTP title" for label, _ in port.details)  # shown on the port finding
 
 
 def test_a_scheme_change_this_run_assessed_says_so(tmp_path):

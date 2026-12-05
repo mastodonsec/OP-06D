@@ -265,13 +265,13 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or
 05:02:10Z  brief    RUN NOW from prompt (answer: "run"): 4 action(s), plan sha256 d115ed4bfb9d
 05:02:10Z  gate     [1/4] allowed nmap juice-shop.lab
 05:02:10Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-05:02:42Z  done     [1/4] nmap ok 32s findings: info=2
+05:02:42Z  done     [1/4] nmap ok 32s findings: info=1
 05:02:42Z  gate     [2/4] allowed nuclei juice-shop.lab
 05:02:42Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
 05:02:53Z  done     [2/4] nuclei ok 11s findings: none
 05:02:53Z  gate     [3/4] allowed nmap dvwa.lab
 05:02:53Z  start    [3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
-05:03:20Z  done     [3/4] nmap ok 26s findings: info=3
+05:03:20Z  done     [3/4] nmap ok 26s findings: info=1
 05:03:20Z  gate     [4/4] allowed nuclei dvwa.lab
 05:03:20Z  start    [4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
 05:04:09Z  done     [4/4] nuclei ok 49s findings: info=2
@@ -279,7 +279,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or
 run_id: 21688add-9f8a-4e0f-a071-0826b048dcad
 status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
-findings by severity: info=7
+findings by severity: info=4
 report (html): /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl
@@ -305,7 +305,9 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
   Methodology sections, then Assessment coverage (what each action assessed: the top
   1000 TCP ports with service detection, and nuclei's default tags, for each target),
   Findings, Assessment Activity (every action and the gate's decision) and Limitations
-  & Notes. The lab gives 7 info findings. Limitations & Notes includes a
+  & Notes. The lab gives 4 info findings: an open-port finding for each target, with
+  nmap's script output (such as the HTTP title) as lines on it, and two nuclei
+  findings on `dvwa.lab`. Limitations & Notes includes a
   `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric` on
   `dvwa.lab`: that match is a known false positive, so it is not a finding. It includes a
   `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a

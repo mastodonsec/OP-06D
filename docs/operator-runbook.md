@@ -666,7 +666,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or
 05:02:10Z  brief    RUN NOW from prompt (answer: "run"): 4 action(s), plan sha256 d115ed4bfb9d
 05:02:10Z  gate     [1/4] allowed nmap juice-shop.lab
 05:02:10Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-05:02:42Z  done     [1/4] nmap ok 32s findings: info=2
+05:02:42Z  done     [1/4] nmap ok 32s findings: info=1
 05:02:42Z  gate     [2/4] allowed nuclei juice-shop.lab
 05:02:42Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
 05:02:53Z  done     [2/4] nuclei ok 11s findings: none
@@ -716,7 +716,7 @@ The run ends with a summary like this one (lab quick start, Docker Desktop):
 run_id: fe58117c-2efa-4db7-9985-e5648c97bf2e
 status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
-findings by severity: info=7
+findings by severity: info=4
 report (html): /out/rc-lab-2026-11-fe58117c-2efa-4db7-9985-e5648c97bf2e.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl

@@ -61,7 +61,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
-from op06d.normalize import nmap_service_view
+from op06d.normalize import nmap_script_details, nmap_service_view
 
 __all__ = [
     "SEVERITY_ORDER",
@@ -230,14 +230,25 @@ def _shown_evidence(evidence: dict[str, Any], note: str | None) -> dict[str, Any
 
 def _nmap_port_view(source_tool: str, title: str, port: int | None, protocol: str | None,
                     evidence: dict[str, Any]) -> tuple[str, list[tuple[str, str]], dict[str, Any]]:
-    """An nmap port finding's title and detail lines, rebuilt from the stored
-    ``service`` (so a store written before the current rule renders the same
-    way), and the evidence without ``service``, which the detail lines label."""
-    svc = evidence.get("service")
-    if source_tool != "nmap" or not isinstance(svc, dict) or not title.startswith("Open "):
+    """An nmap finding's title and detail lines, rebuilt from the stored
+    ``service`` and ``scripts`` (so a store written before the current rule
+    renders the same way), and the evidence without them, since the detail
+    lines label them. A port finding's title and service lines come from
+    ``service``; the script lines from ``scripts``, on a port finding or a
+    host details finding."""
+    if source_tool != "nmap":
         return title, [], evidence
-    new_title, details = nmap_service_view(port, protocol, svc)
-    return new_title, details, {k: v for k, v in evidence.items() if k != "service"}
+    svc = evidence.get("service")
+    scripts = evidence.get("scripts")
+    details: list[tuple[str, str]] = []
+    shown = dict(evidence)
+    if title.startswith("Open ") and (isinstance(svc, dict) or isinstance(scripts, list)):
+        title, details = nmap_service_view(port, protocol, svc if isinstance(svc, dict) else None)
+        shown.pop("service", None)
+    if isinstance(scripts, list):
+        details += nmap_script_details(scripts)
+        shown.pop("scripts")
+    return title, details, shown
 
 
 def references_label(source_tool: str) -> str:

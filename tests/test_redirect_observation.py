@@ -113,7 +113,9 @@ def test_without_a_scope_check_the_target_is_reported_as_not_assessed():
 def test_same_host_or_no_redirect_gives_no_redirect_finding(xml):
     found, issues = _normalize(xml, in_scope=lambda host: False)
     assert _redirects(found) == [] and _not_assessed(issues) == []
-    assert [f.title for f in found if f.title == "nmap script http-title"] == ["nmap script http-title"]
+    assert not [f for f in found if f.title == "nmap script http-title"]
+    [port] = [f for f in found if f.title.startswith("Open ")]
+    assert "http-title" in [s["id"] for s in port.evidence["scripts"]]  # folded into the port finding
 
 
 @pytest.mark.parametrize("location", [

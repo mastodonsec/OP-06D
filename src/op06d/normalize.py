@@ -196,9 +196,6 @@ def _malformed(kind: str, detail: str, raw: object) -> NormalizationIssue:
 
 # --- nmap ---------------------------------------------------------------------
 
-_MISCONFIG_SCRIPT_MARKERS = ("security-headers", "cors")
-
-
 def nmap_service_confirmed(svc: dict[str, Any]) -> bool:
     """nmap identified the service from a probe response with confidence 10.
     A service recorded before method and conf were kept counts as confirmed."""
@@ -259,17 +256,25 @@ def nmap_service_view(
     return title, details
 
 
-def _nmap_script_finding(script: dict[str, Any], asset: Asset, provenance: Provenance) -> Finding:
-    script_id = str(script.get("id") or "")
-    category = (
-        Category.MISCONFIGURATION
-        if any(marker in script_id for marker in _MISCONFIG_SCRIPT_MARKERS)
-        else Category.SCRIPT_OUTPUT
-    )
-    return _finding(
-        "nmap", category, f"nmap script {script_id}", Severity.INFO, asset,
-        None, {"output": script.get("output")}, [], [], None, [], provenance, key=script_id,
-    )
+# Readable labels for nmap scripts whose output a client reads as-is.
+_SCRIPT_LABELS = {"http-title": "HTTP title"}
+NMAP_HOST_DETAILS_TITLE = "Host details (nmap)"
+
+
+def nmap_script_details(scripts: object) -> list[tuple[str, str]]:
+    """nmap script results as labelled detail lines: ``HTTP title: <output>``
+    for http-title, ``nmap script <id>: <output>`` for any other script. A
+    multi-line output is joined into one line with ``; ``; the parser has
+    already clipped it."""
+    details: list[tuple[str, str]] = []
+    for script in scripts if isinstance(scripts, list) else []:
+        if not isinstance(script, dict):
+            continue
+        script_id = str(script.get("id") or "")
+        lines = [line.strip() for line in str(script.get("output") or "").splitlines() if line.strip()]
+        details.append((_SCRIPT_LABELS.get(script_id, f"nmap script {script_id}"),
+                        "; ".join(lines) or "(no output)"))
+    return details
 
 
 # Redirect observation: an HTTP redirect to another host is reported, never followed.
@@ -412,6 +417,12 @@ def normalize_nmap(
             if not isinstance(port, dict):
                 issues.append(_malformed("malformed_nmap_port", "a port entry is not a dict", port))
                 continue
+            scripts: list[dict[str, Any]] = []
+            for script in port.get("scripts", []) or []:
+                if isinstance(script, dict):
+                    scripts.append(script)
+                else:
+                    issues.append(_malformed("malformed_nmap_script", "a script entry is not a dict", script))
             svc = port.get("service") if isinstance(port.get("service"), dict) else None
             port_asset = Asset(hostname=target_hostname, ip=ip, port=port.get("port"),
                                 protocol=port.get("protocol"), scheme=None)
@@ -422,6 +433,9 @@ def normalize_nmap(
                 evidence: dict[str, Any] = {"reason": port.get("reason")}
                 if svc:
                     evidence["service"] = svc
+                if scripts:
+                    # Script output is detail on the port it ran against, never a finding of its own.
+                    evidence["scripts"] = scripts
                 # The ID keys on the asset, port and protocol only: not on the title
                 # or the fingerprint, which can differ between two scans of one port.
                 out.append(_finding(
@@ -429,13 +443,19 @@ def normalize_nmap(
                     None, evidence, [], [], None, [], provenance,
                     key=f"open {port.get('port')}/{port.get('protocol')}", id_category=Category.OPEN_PORT,
                 ))
-            for script in port.get("scripts", []) or []:
-                if not isinstance(script, dict):
-                    issues.append(_malformed("malformed_nmap_script", "a script entry is not a dict", script))
-                    continue
+            elif scripts:
+                where = f"{ip or target_hostname or 'unknown host'}:{port.get('port')}/{port.get('protocol')}"
+                issues.append(_malformed(
+                    "nmap_script_without_open_port",
+                    f"nmap script output for {where} (port state {port.get('state')!r}) has no open-port "
+                    "finding to attach to: " + "; ".join(
+                        f"{label}: {value}" for label, value in nmap_script_details(scripts)),
+                    {"port": port.get("port"), "protocol": port.get("protocol"),
+                     "state": port.get("state"), "scripts": scripts},
+                ))
+            for script in scripts:
                 redirect = _redirect_observation(script, port_asset, provenance, in_scope)
                 if redirect is None:
-                    out.append(_nmap_script_finding(script, port_asset, provenance))
                     same_host = _same_host_redirect(script, port_asset, svc)
                     if same_host is not None:
                         issues.append(same_host)
@@ -445,11 +465,18 @@ def normalize_nmap(
                     issues.append(redirect[1])
 
         host_asset = Asset(hostname=target_hostname, ip=ip, port=None, protocol=None, scheme=None)
+        host_scripts: list[dict[str, Any]] = []
         for script in host.get("host_scripts", []) or []:
-            if not isinstance(script, dict):
+            if isinstance(script, dict):
+                host_scripts.append(script)
+            else:
                 issues.append(_malformed("malformed_nmap_host_script", "a host_script entry is not a dict", script))
-                continue
-            out.append(_nmap_script_finding(script, host_asset, provenance))
+        if host_scripts:
+            # One finding per host for all its host scripts, keyed on the host only.
+            out.append(_finding(
+                "nmap", Category.SCRIPT_OUTPUT, NMAP_HOST_DETAILS_TITLE, Severity.INFO, host_asset,
+                None, {"scripts": host_scripts}, [], [], None, [], provenance, key="host details",
+            ))
 
     for warning in findings.get("warnings") or []:
         issues.append(_malformed("nmap_warning", str(warning), warning))
