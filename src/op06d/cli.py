@@ -77,7 +77,7 @@ from op06d.llm import (
     build_llm,
     validate_local_endpoint,
 )
-from op06d.normalize import SeverityMapping, normalize_execution_result
+from op06d.normalize import Finding, SeverityMapping, apply_nmap_severity_rules, normalize_execution_result
 from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN
 from op06d.preflight import Preflight, compute_preflight, llm_summary, preflight_for, render_preflight
 from op06d.redaction import scrub_text
@@ -603,6 +603,9 @@ def run_engagement(
         })
 
     executed = denied = declined = tool_errors = 0
+    # The run's findings as the store holds them (one per finding_id, the last
+    # recorded), for the nmap severity rules applied once every action is done.
+    run_findings: dict[str, Finding] = {}
 
     def record(result, i: int) -> None:
         nonlocal executed, denied, declined, tool_errors
@@ -621,6 +624,7 @@ def run_engagement(
             normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope,
                                                     severity_mapping=severity_mapping)
             store.record_findings(run_id, action_id, normalized)
+            run_findings.update((f.finding_id, f) for f in normalized.findings)
             if activity is not None:
                 counts: dict[str, int] = {}
                 for f in normalized.findings:
@@ -734,6 +738,12 @@ def run_engagement(
             except AuditError:
                 pass  # the run is still closed below; the log hash records what was written
             store.record_interruption(run_id, interruption)
+
+        # The nmap rules read nmap and nuclei results together, so they are applied
+        # once, to the whole run, before it is closed (also for a stopped run).
+        current = list(run_findings.values())
+        settled = apply_nmap_severity_rules(current, severity_mapping)
+        store.update_findings(run_id, [new for old, new in zip(current, settled) if new is not old])
 
         audit_sha256 = hashlib.sha256(Path(log.path).read_bytes()).hexdigest()
         store.finish_run(run_id, status=status, audit_log_sha256=audit_sha256)

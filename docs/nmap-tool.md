@@ -263,6 +263,56 @@ Limitations as `nmap_script_without_open_port`, with the port, its state and
 the script lines. A cross-host redirect is still a finding of its own; see
 [Redirect observation](#redirect-observation).
 
+**Web services served over HTTP without TLS.** Every open TCP port that serves
+HTTP without TLS is rated on its open-port finding, from data the run already
+collected. The bundled severity mapping's nmap rules
+(`src/op06d/severity_mapping.json`, `source_tool: "nmap"`) do the rating.
+A port counts when nmap named the service `http*` (`http`, `http-proxy`,
+`http-alt` and the like), or when a nuclei result on the same host and port
+has scheme `http`. In both cases the port must not be TLS: a tunnel of `ssl`
+or a service name starting with `https` is never rated.
+
+What the run saw on the port decides the severity:
+
+| Seen | Port 80 | Any other port |
+|---|---|---|
+| `http-title` ran and the base URL redirected to an `https://` URL (same host or another) | not rated | not rated |
+| `http-title` ran and the base URL served content, or redirected to an `http://` or relative URL | Low | Medium |
+| a nuclei result tagged `panel` on that host and port over `http` | Medium | Medium |
+| `http-title` did not run | Info | Medium |
+
+When more than one row applies, the highest severity wins. A rated finding
+keeps its `finding_id` and takes category `misconfiguration`. It keeps nmap's
+`info` in `source_severity` and the rule in `severity_rule`, as the nuclei
+rules do ([nuclei-tool.md](nuclei-tool.md#severity-mapping)). A port the
+rules do not rate keeps nmap's `info` and its open-port or service category.
+The rules do not affect the cross-host redirect finding or the
+`redirect_not_followed` limitation ([Redirect observation](#redirect-observation)).
+
+The report shows a rated port as `Served over HTTP without TLS: <title>`,
+with its Severity line (`nmap rated info; raised by OP-06D severity mapping:
+<reason>` when the severity went up). The description says what was seen,
+names any nuclei panel, and, on a port other than 80, asks you to confirm
+with the owner whether the service is in use. When `http-title` did not run,
+it says `Redirect behaviour not checked`; if only nuclei saw HTTP there, it
+adds that nmap's `http-title` did not run because nmap did not identify the
+service as HTTP. The detail lines add:
+
+- `HTTP: identified as HTTP by nuclei; nmap's service guess differs`, when
+  only nuclei saw HTTP on the port (nmap's own guess stays on its `Possible:`
+  line);
+- `HTTPS: Also served over HTTPS; HTTP should redirect to it.`, when another
+  port on the same host has tunnel `ssl` or an `https*` service name, or the
+  base URL redirected to `https://`; otherwise
+  `HTTPS: No HTTPS endpoint was found on this host.`;
+- `Remediation: Serve this service only over HTTPS, or redirect HTTP to HTTPS; if it is not needed, disable it.`
+
+The rules read nmap and nuclei results together, so the run applies them
+once, after its last action and before it is closed (a stopped run too), and
+updates the stored port findings. The `done` lines of the activity stream
+come from each action's own results and show these ports as `info`; the run
+summary and the report show the rated severity.
+
 The parser uses the standard library after rejecting DTD entities and oversized
 documents. Every string field is clipped (2000 characters; fewer for short
 fields), and host, port and script counts are capped.

@@ -151,3 +151,22 @@ def test_scan_set_is_repeatable(lab_stack):
     first = _run_scan_set("repeat1")
     second = _run_scan_set("repeat2")
     assert lab_asserts.fingerprint(first) == lab_asserts.fingerprint(second)
+
+
+def test_cleartext_http_severities_match_the_baseline(lab_stack):
+    """Each lab web port's severity under the bundled nmap rules, from one nmap
+    and one nuclei run of the scan set normalized together."""
+    from op06d.normalize import Provenance, apply_nmap_severity_rules, normalize_nmap, normalize_nuclei
+    from op06d.severity_mapping import load_severity_mapping
+
+    mapping = load_severity_mapping()
+    runs = {row["name"]: row["findings"] for row in _run_scan_set("cleartext")["runs"]}
+    for expected in BASELINE["cleartext_http"]:
+        nmap, _ = normalize_nmap(runs[expected["nmap_run"]], provenance=Provenance(engagement="lab", scanner="nmap"))
+        nuclei, _ = normalize_nuclei(runs[expected["nuclei_run"]], severity_mapping=mapping,
+                                     provenance=Provenance(engagement="lab", scanner="nuclei"))
+        rated = apply_nmap_severity_rules(nmap + nuclei, mapping)
+        port = next(f for f in rated if f.source_tool == "nmap" and f.asset.port == expected["port"]
+                    and f.title.startswith("Open "))
+        assert (port.severity.value, port.evidence.get("severity_rule", {}).get("id")) == (
+            expected["severity"], expected["rule"]), expected
