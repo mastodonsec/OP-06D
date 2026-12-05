@@ -1077,6 +1077,15 @@ incomplete" sentence. Then read Assessment coverage, for what was and was not
 assessed, and Limitations & Notes
 ([Read Limitations before calling a target clean](#read-limitations-before-calling-a-target-clean)).
 
+An nmap open-port finding's title states only what nmap confirmed, for example
+`Open 80/tcp - HTTP (Apache httpd 2.4.25)`. A service nmap only guessed is a
+`Possible:` line under the finding, with how it guessed and its confidence, for
+example `Possible: ppp (nmap port-number guess, confidence 3/10)`; the title then
+leaves the name out. nmap's script output (the HTTP title and the rest) is shown as
+lines on the port's finding, not as findings of its own; host-level script output is
+one `Host details (nmap)` finding per host. Details are in
+[nmap-tool.md](nmap-tool.md#output).
+
 ### Check the audit log against the report
 
 When a run completes, OP-06D stores the SHA-256 of the whole audit log file in the

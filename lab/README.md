@@ -305,9 +305,13 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
   Methodology sections, then Assessment coverage (what each action assessed: the top
   1000 TCP ports with service detection, and nuclei's default tags, for each target),
   Findings, Assessment Activity (every action and the gate's decision) and Limitations
-  & Notes. The lab gives 4 info findings: an open-port finding for each target, with
-  nmap's script output (such as the HTTP title) as lines on it, and two nuclei
-  findings on `dvwa.lab`. Limitations & Notes includes a
+  & Notes. The lab gives 4 findings, 3 Info and 1 Low: an open-port finding for each
+  target, with nmap's script output (such as the HTTP title) as lines on it, and two
+  nuclei findings on `dvwa.lab`. The `dvwa.lab` port finding is the Low one, titled
+  `Served over HTTP without TLS: Open 80/tcp - HTTP (Apache httpd 2.4.25)`: it serves
+  content over HTTP and the host offers no HTTPS. The `juice-shop.lab` port finding,
+  `Open 3000/tcp`, stays Info: nmap guessed `ppp` from the port number (shown as a
+  `Possible:` line) and the run's nuclei action does not scan port 3000. Limitations & Notes includes a
   `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric` on
   `dvwa.lab`: that match is a known false positive, so it is not a finding. It includes a
   `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a
