@@ -279,7 +279,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or
 run_id: 21688add-9f8a-4e0f-a071-0826b048dcad
 status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
-findings by severity: info=4
+findings by severity: info=3, low=1
 report (html): /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl

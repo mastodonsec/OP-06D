@@ -1,5 +1,5 @@
 {
-  "description": "Severity mapping for common hardening findings. A rule names nuclei template ids and a condition on the result's extracted values; when it matches, the finding's severity is raised to the rule's severity (never lowered) and, if the rule names one, its category is set. Each rule raises at most one finding per host:port in an action. The report shows the tool's own rating and the rule's reason next to the raised severity. tag_categories maps further nuclei tags to a category before 'other'.",
+  "description": "Severity mapping for common hardening findings. A nuclei rule names template ids and a condition on the result's extracted values; when it matches, the finding's severity is raised to the rule's severity (never lowered) and, if the rule names one, its category is set. Each nuclei rule raises at most one finding per host:port in an action. An nmap rule rates the nmap port finding of a web service served over HTTP without TLS, from what the whole run saw of it (nmap's service and http-title result, nuclei's http results); of the nmap rules that match a port, the highest severity applies, never lowering the finding's. The report shows the tool's own rating and the rule's reason next to the raised severity. tag_categories maps further nuclei tags to a category before 'other'.",
   "rules": [
     {
       "id": "version-disclosing-banner",
@@ -36,6 +36,50 @@
       "severity": "low",
       "category": "misconfiguration",
       "reason": "The SSH server offers message authentication based on SHA-1, a weak hash; disable the hmac-sha1 algorithms."
+    },
+    {
+      "id": "cleartext-http-content-port-80",
+      "source_tool": "nmap",
+      "condition": "cleartext_http_content",
+      "ports": [80],
+      "severity": "low",
+      "category": "misconfiguration",
+      "reason": "The web service on port 80 serves content over HTTP without TLS instead of redirecting to HTTPS, so traffic to it can be read and changed in transit."
+    },
+    {
+      "id": "cleartext-http-content",
+      "source_tool": "nmap",
+      "condition": "cleartext_http_content",
+      "excluded_ports": [80],
+      "severity": "medium",
+      "category": "misconfiguration",
+      "reason": "A web service on a port other than 80 serves content over HTTP without TLS, so traffic to it can be read and changed in transit; confirm with the owner whether the service is in use."
+    },
+    {
+      "id": "cleartext-http-panel",
+      "source_tool": "nmap",
+      "condition": "cleartext_http_panel",
+      "severity": "medium",
+      "category": "misconfiguration",
+      "reason": "nuclei found a login or administration panel served over HTTP without TLS, so what is entered there can be read in transit."
+    },
+    {
+      "id": "cleartext-http-unchecked-port-80",
+      "source_tool": "nmap",
+      "condition": "cleartext_http_unchecked",
+      "ports": [80],
+      "severity": "info",
+      "category": "misconfiguration",
+      "reason": "The web service on port 80 answers over HTTP without TLS; redirect behaviour not checked."
+    },
+    {
+      "id": "cleartext-http-unchecked",
+      "source_tool": "nmap",
+      "condition": "cleartext_http_unchecked",
+      "excluded_ports": [80],
+      "severity": "medium",
+      "category": "misconfiguration",
+      "reason": "A web service on a port other than 80 answers over HTTP without TLS and its redirect behaviour was not checked; confirm with the owner whether the service is in use."
     }
   ],
   "tag_categories": {

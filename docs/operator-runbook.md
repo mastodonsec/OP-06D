@@ -701,7 +701,8 @@ evidence store and in the report's file name. The fixed planner labels its steps
 
 Every line except `plan`, the run brief, `start`, `running`, the approval request and `report` is an
 audit log entry as it is written, with that entry's time; the finding counts on a
-`done` line come from the normalized results. Text from targets and from the model
+`done` line come from the normalized results, before the run-end rating of web
+services served over HTTP without TLS; the summary shows the rated counts. Text from targets and from the model
 is shown without control characters or terminal escape sequences, long values are
 cut short with `...`, and secrets are redacted as in the audit log. Colour is used
 only when the output is a terminal and `NO_COLOR` is not set; lines are never
@@ -716,7 +717,7 @@ The run ends with a summary like this one (lab quick start, Docker Desktop):
 run_id: fe58117c-2efa-4db7-9985-e5648c97bf2e
 status: completed
 actions: executed=4 denied=0 declined=0 tool_errors=0
-findings by severity: info=4
+findings by severity: info=3, low=1
 report (html): /out/rc-lab-2026-11-fe58117c-2efa-4db7-9985-e5648c97bf2e.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
@@ -1275,6 +1276,19 @@ mapping only raises, and raises each banner once per host and port in an
 action. The rules are in
 [nuclei-tool.md](nuclei-tool.md#severity-mapping). Review a raised finding as
 you would any other.
+
+A web service served over HTTP without TLS is rated on its nmap open-port
+finding, titled `Served over HTTP without TLS: Open <port>/tcp ...`, in
+category misconfiguration. Content over HTTP on port 80 is Low; on any other
+port, Medium, and the finding asks you to confirm with the owner whether the
+service is in use. A nuclei panel over HTTP is Medium. When nmap's
+`http-title` did not run, port 80 is Info with `Redirect behaviour not
+checked` and any other port is Medium. A port whose base URL redirects to
+HTTPS is not rated. The finding says whether the host also offers HTTPS and
+how to fix it; the full rule is in
+[nmap-tool.md](nmap-tool.md#output) under "Web services served over HTTP
+without TLS". This rating is applied when the run ends, so the stream's
+`done` lines show these ports as `info`.
 
 A nuclei finding's links are labelled **Template references**: they come from the
 template's author, not from the target. A detection (technology) finding shows none,

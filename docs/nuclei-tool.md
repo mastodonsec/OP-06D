@@ -452,21 +452,32 @@ nuclei rates most hardening findings `info`. `src/op06d/severity_mapping.json`,
 shipped with the package, raises a few of them to the severity they are
 usually reported at, and maps two more nuclei tags to a category.
 Normalization applies it (`op06d.normalize`), after the false-positive list:
-a suppressed result is never mapped.
+a suppressed result is never mapped. The same file holds the nmap rules that
+rate web services served over HTTP without TLS; they also read nuclei
+results and are described in
+[nmap-tool.md](nmap-tool.md#output) under "Web services served over HTTP
+without TLS".
 
-Each rule has:
+Each nuclei rule has:
 
 | Field | Meaning |
 |---|---|
 | `id` | the rule's name, unique in the file |
-| `source_tool` | `nuclei` |
+| `source_tool` | `nuclei` (`nmap` for an nmap rule) |
 | `template_ids` | the template ids the rule covers, each spelled out exactly (no wildcards); a template id belongs to one rule at most |
 | `condition` | `always`; `extracted_contains` with a `value`: one of the result's extracted values contains `value` as a whole word (letters and digits, case-insensitive); `extracted_has_version`: an extracted value contains a dotted version number, an SSH protocol prefix such as `SSH-2.0-` not counted |
 | `severity` | `low`, `medium`, `high` or `critical` |
 | `category` | optional: the finding's category when the rule applies |
 | `reason` | one plain sentence for the client, shown in the report |
 
-The bundled rules:
+An nmap rule has `id`, `source_tool` (`nmap`), `condition`, `severity`,
+`category` and `reason` as above, and no `template_ids` or `value`. Its
+`condition` is `cleartext_http_content`, `cleartext_http_panel` or
+`cleartext_http_unchecked`; it may limit itself to `ports` or to every port
+but `excluded_ports` (a list of port numbers, not both); its `severity` may
+be `info`, which sets the category and finding text without raising.
+
+The bundled nuclei rules:
 
 | Rule | Templates | Condition | Severity | Category |
 |---|---|---|---|---|
@@ -486,8 +497,9 @@ The rules:
    `template_ids` is raised and the others stay as nuclei rated them. Each
    action is normalized on its own, so two actions in one run that both find
    the same banner each raise one.
-3. Only nuclei findings are mapped. nmap's open-port, service and script
-   findings stay `info`.
+3. These rules map only nuclei findings. nmap's open-port and service
+   findings stay `info`, except a web service served over HTTP without TLS,
+   which the nmap rules rate.
 4. A raised finding keeps nuclei's rating in its evidence as
    `source_severity`, and the rule as `severity_rule` (`id` and `reason`). A
    category change changes the finding's `finding_id`, which stays
@@ -513,6 +525,8 @@ Loading is fail-closed. If the file is missing, unreadable or not JSON, has
 keys other than `description`, `rules` and `tag_categories`, or has a rule
 with an unknown key, condition, severity or category, an empty or wildcard
 `template_ids`, a missing `value` for `extracted_contains`, or no `reason`,
+or an nmap rule with `template_ids` or `value`, both `ports` and
+`excluded_ports`, or a port that is not a number from 1 to 65535,
 `op06d run` refuses to start: it prints `error: ...` naming the file and the
 problem and exits with status 2, before anything is written to the output
 directory.

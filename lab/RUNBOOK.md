@@ -106,7 +106,9 @@ OP06D_LAB=1 python lab/validation_harness.py
 **The gated repeatability test**
 (`tests/integration/test_lab_repeatability.py`) covers Steps 4, 8 and 9: the
 isolation precondition, the real scan set, and comparison with
-`tests/integration/baseline.json`. It is not part of the default suite.
+`tests/integration/baseline.json`, including the severity each lab web port
+gets as HTTP without TLS (juice-shop 3000 Medium, dvwa 80 Low). It is not part
+of the default suite.
 
 PowerShell 7:
 
