@@ -148,9 +148,9 @@ def test_markdown_and_html_label_and_list_only_the_kept_references(stored):
         assert "CVE-2016-6210" not in text
         assert "CVE-2018-15473" not in text
         assert "CVE-2021-41617" not in text
-        assert "openwall.com" not in text and "seclists.org" not in text  # the detection finding's list
+        assert not [r for r in OPENSSH_REFERENCES if r in text]  # the detection finding's list
         assert "nvd.nist.gov/vuln/detail/CVE-2023-48795" in text
-        assert "developer.mozilla.org" in text
+        assert MISCONFIG_REFERENCES[0] in text
     assert "- **Template references:** https://terrapin-attack.com/" in md
     assert "**References:**" not in md
     assert "<dt>Template references</dt>" in html
