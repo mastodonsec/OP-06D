@@ -302,6 +302,54 @@ def parse_nuclei_jsonl(text: str) -> tuple[list[dict[str, Any]], int]:
     return findings, bad
 
 
+# A failed run: a plain sentence for the report and the planner; nuclei's own
+# stderr (stats JSON included) is kept beside it as evidence.
+MAX_FAILED_STDERR_CHARS = 4_000
+NO_TEMPLATES_CAUSE = "no templates matched the selected tags/severity/template ids"
+UNKNOWN_FAILURE_CAUSE = "nuclei reported an error (details are kept in the evidence)"
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_LOG_LEVEL_RE = re.compile(r"\[(FTL|ERR)\]\s*(.*)")
+
+
+def failure_cause(stderr: str) -> str:
+    """Why nuclei exited non-zero, as words: its own fatal ([FTL]) or error
+    ([ERR]) line, cleaned of colour codes and cut to one sentence; else, when
+    its stats say no template matched the selection, that; else a general
+    cause. Never JSON: the stats are parsed only to decide."""
+    lines = [_ANSI_RE.sub("", line).strip() for line in stderr.splitlines()]
+    for level in ("FTL", "ERR"):
+        for line in lines:
+            m = _LOG_LEVEL_RE.search(line)
+            if m and m.group(1) == level:
+                text = m.group(2).split("{", 1)[0].split(". ", 1)[0].strip().rstrip(".:;,")
+                text = re.sub(r"\s+", " ", text)
+                if text:
+                    return text if len(text) <= 200 else text[:197].rstrip() + "..."
+    for line in lines:
+        if not line.startswith("{"):
+            continue
+        try:
+            stats = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(stats, dict) and str(stats.get("templates", "")).strip().lower() in ("n/a", "0"):
+            return NO_TEMPLATES_CAUSE
+    return UNKNOWN_FAILURE_CAUSE
+
+
+def nuclei_failed(target: str, hostname: str | None, returncode: int, stderr: str, stdout: str) -> ToolOutput:
+    """The ``nuclei_failed`` tool error: ``error.message`` is the sentence the
+    report's Limitations and the planner show; ``error.stderr`` keeps nuclei's
+    stderr (clipped to ``MAX_FAILED_STDERR_CHARS``), which normalization stores
+    with the issue in the evidence store."""
+    where = f"{hostname} ({target})" if hostname else target
+    message = (f"nuclei on {where} exited with code {returncode}: {failure_cause(stderr)}. "
+               "No results from this action should be relied on.")
+    out = _error("nuclei_failed", message, raw=stdout)
+    out.findings["error"]["stderr"] = _clip(stderr, MAX_FAILED_STDERR_CHARS)
+    return out
+
+
 _STATS_TEMPLATES_RE = re.compile(r"[Tt]emplates loaded for scan:\s*(\d+)")
 
 
@@ -722,8 +770,7 @@ class NucleiTool:
             return _error("output_too_large", f"nuclei output exceeded {MAX_RAW_BYTES} bytes",
                           raw=stdout[:MAX_RAW_BYTES])
         if proc.returncode != 0:
-            return _error("nuclei_failed", f"nuclei exited with {proc.returncode}: {_clip(stderr, 300)}",
-                          raw=stdout)
+            return nuclei_failed(target, hostname, proc.returncode, stderr, stdout)
         findings, bad = parse_nuclei_jsonl(stdout)
         if bad and not findings:
             return _error("malformed_output", f"{bad} output line(s) were not nuclei JSON results",

@@ -1212,7 +1212,14 @@ Look for these in particular:
   or
   `nuclei on <target>: the number of templates loaded could not be read, so it is not known what this scan checked. "No findings" from this action does not mean the target is clean.`
 - `nuclei_failed`: nuclei exited with an error and its results are missing:
-  `nuclei exited with <code>: <nuclei's error output>`.
+  `nuclei on <target> (<pinned ip>) exited with code <code>: <cause>. No results from this action should be relied on.`
+  The cause is nuclei's own error line (for a selection that matches no template,
+  `Could not run nuclei: no templates provided for scan`). Without one it is
+  `no templates matched the selected tags/severity/template ids` when nuclei's stats
+  show the selection matched no template, and otherwise
+  `nuclei reported an error (details are kept in the evidence)`. nuclei's full error
+  output is kept with the entry in the evidence store
+  ([nuclei-tool.md](nuclei-tool.md#carried-over-from-the-nmap-wrapper)).
 - `nmap_degraded`: nmap ran in a reduced mode. On Docker Desktop this is the connect
   scan (step 2). When nmap gave up on hosts it reads, with the fixed planner,
   `nmap skipped <n> host(s) (<addresses>) at --host-timeout <seconds>s before the scan finished (profile '<profile>', <ports> ports per host, max_rps <max_rps>). No port or service results were recorded for them, so the absence of findings does not mean no ports are open. Raise the engagement's max_rps, and if the scanning host is a VM, check that it uses bridged networking, not the hypervisor's NAT.`
