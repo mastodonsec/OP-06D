@@ -423,11 +423,23 @@ _STATUS_CAUSES = {
     "off_target_activity": "results from hosts other than the target were withheld",
     "output_too_large": "the tool's output was too large to keep",
     "malformed_output": "the tool's output could not be read",
+    "deadline_reached": "stopped at the authorization window end",
 }
+_WALL_CLOCK_CAUSE = "stopped at the run's wall-clock limit"
 # The host-timeout sentence nmap_tool writes into nmap_degraded when nmap
 # skipped hosts but at least one completed (status stays ok).
 _SKIPPED_HOSTS_RE = re.compile(r"nmap skipped \d+ host\(s\) \((?P<hosts>[^)]*)\) at --host-timeout")
 _PROFILE_TOO_SLOW = "deny: profile_too_slow:"
+_WINDOW_TOO_SHORT = "deny: window_too_short:"
+_DEADLINE_REACHED = "deadline_reached"
+
+
+def _deadline_cause(a: ActionRow, issues: list[IssueRow]) -> str:
+    """Which end stopped an action with status deadline_reached: its
+    deadline_reached issue names it."""
+    wall = any(i.kind == _DEADLINE_REACHED and i.action_id == a.action_id and "run wall-clock end" in i.detail
+               for i in issues)
+    return _WALL_CLOCK_CAUSE if wall else _STATUS_CAUSES[_DEADLINE_REACHED]
 _SEE_LIMITATIONS = "see Limitations & Notes"
 
 
@@ -464,7 +476,8 @@ def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
     """Actions on in-scope targets whose results are missing or cut: an
     executed action whose status is not ok; an ok nmap action that skipped
     hosts at --host-timeout; an action the operator did not approve; an action
-    refused as profile_too_slow. Scope, window and rate refusals are the
+    refused as profile_too_slow or window_too_short. An executed action stopped
+    at its deadline (deadline_reached) is a gap that ran. Scope, window and rate refusals are the
     guardrail working, and a connect-scan fallback still recorded results, so
     neither is a gap. A declined or profile_too_slow action is not a gap when a
     later action with the same tool on the same target ran with status ok.
@@ -487,7 +500,9 @@ def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
     for n, a in enumerate(actions):
         if a.executed:
             status = a.status or "ok"
-            if status != "ok":
+            if status == _DEADLINE_REACHED:
+                gaps.append(_gap(a, a.target, _deadline_cause(a, run.issues), ran=True))
+            elif status != "ok":
                 cause = _STATUS_CAUSES.get(status, f"the tool failed ({status.replace('_', ' ')})")
                 gaps.append(_gap(a, a.target, cause, ran=True))
             elif a.action_id in skipped:
@@ -498,6 +513,9 @@ def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
             gaps.append(_gap(a, a.target, "approval not granted", ran=False))
         elif a.gate_reason.startswith(_PROFILE_TOO_SLOW) and _in_scope(a.target, run.run.scope):
             gaps.append(_gap(a, a.target, "refused: too slow to finish at the engagement's max_rps",
+                             ran=False))
+        elif a.gate_reason.startswith(_WINDOW_TOO_SHORT) and _in_scope(a.target, run.run.scope):
+            gaps.append(_gap(a, a.target, "refused: would not finish before the authorization window end",
                              ran=False))
     return gaps
 
@@ -649,6 +667,12 @@ def _nuclei_coverage(c: dict[str, Any] | None) -> str:
 def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> CoverageSection:
     entries: list[CoverageEntry] = []
     for a in sorted(run.actions, key=_action_sort_key):
+        target = f"{a.target} ({a.scanned_ip})" if a.scanned_ip and a.scanned_ip != a.target else a.target
+        if a.executed and a.status == _DEADLINE_REACHED:
+            entries.append(CoverageEntry(target=target, tool=a.tool, text=(
+                f"{_deadline_cause(a, run.issues).capitalize()} before it finished: what it would have assessed "
+                "was not covered, and its partial output is not used. See Limitations & Notes.")))
+            continue
         if not a.executed or (a.status or "ok") != "ok":
             continue
         if a.tool == "nmap":
@@ -657,7 +681,6 @@ def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> Coverag
             text = _nuclei_coverage(a.coverage)
         else:
             text = _NOT_RECORDED
-        target = f"{a.target} ({a.scanned_ip})" if a.scanned_ip and a.scanned_ip != a.target else a.target
         entries.append(CoverageEntry(target=target, tool=a.tool, text=text))
     note = (f"{len(gaps)} action(s) did not complete or did not run and are not covered above; "
             "the Executive Summary lists them." if gaps else "")

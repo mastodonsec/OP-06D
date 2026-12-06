@@ -110,7 +110,7 @@ tool runs:
   everything (fail-closed); anything malformed or ambiguous is denied.
 - **Rate cap** — actions are throttled to the engagement's `max_rps`, and each tool is
   also invoked with its own rate limit so the *actual* packet/request rate is bounded.
-- **Time window** — actions outside the authorized window are refused.
+- **Time window** — actions outside the authorized window are refused, and every action must finish before the window ends: one that would not fit is refused (`window_too_short`), and one still running at the end is stopped (`deadline_reached`).
 - **Audit log** — every decision (allow and deny) is written to an append-only,
   hash-chained, per-engagement log. This is the liability record and the report evidence.
 - **Output sanitization** — tool output (banners, HTTP bodies) is treated as hostile and
@@ -366,7 +366,8 @@ docker run --rm -it \
 ```
 
 `op06d plan` is the preflight. It checks the engagement file as `run` does, then
-prints the window (open, not open yet or closed), the intensity in force and, for the
+prints the window (open, not open yet or closed), the time left before it ends (while it is
+open or not open yet), the intensity in force and, for the
 fixed planner, every action in run order: tool, target, the address it would scan,
 parameters, risk and what the run would decide before the tool runs (allowed, needs
 approval, refused, or denied at the gate, with the reason), then a one-line count. It

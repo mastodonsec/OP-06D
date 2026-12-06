@@ -8,9 +8,11 @@ the script exits non-zero.
 
 Runs inside the scanner (PyYAML and op06d are installed there):
 
-    python3 /lab/make_lab_engagement.py <out.yaml> [--hours N] [--template /lab/engagement.yaml]
+    python3 /lab/make_lab_engagement.py <out.yaml> [--hours N | --minutes M] [--template /lab/engagement.yaml]
 
-``N`` defaults to 4 and must be greater than 0 and at most 24.
+``N`` defaults to 4 and must be greater than 0 and at most 24. ``--minutes M``
+sets the length in minutes instead (greater than 0, at most 1440), for a window
+that ends soon, such as one too short for the scans to fit.
 
 The template is only read, never written. ``<out.yaml>`` goes under the
 writable ``/captures`` mount.
@@ -102,10 +104,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Write a run-specific lab engagement with a window around now.")
     parser.add_argument("out", type=pathlib.Path)
     parser.add_argument("--template", type=pathlib.Path, default=pathlib.Path("/lab/engagement.yaml"))
-    parser.add_argument("--hours", type=float, default=DEFAULT_HOURS)
+    length = parser.add_mutually_exclusive_group()
+    length.add_argument("--hours", type=float, default=None)
+    length.add_argument("--minutes", type=float, default=None)
     args = parser.parse_args(argv)
+    if args.minutes is not None:
+        if not (math.isfinite(args.minutes) and 0 < args.minutes <= MAX_HOURS * 60):
+            print(f"ERROR: could not generate {args.out}: minutes must be a finite number in "
+                  f"(0, {MAX_HOURS * 60:g}], got {args.minutes!r}", file=sys.stderr)
+            return 1
+        hours = args.minutes / 60
+    else:
+        hours = DEFAULT_HOURS if args.hours is None else args.hours
     try:
-        generated = write_engagement(args.template, args.out, hours=args.hours)
+        generated = write_engagement(args.template, args.out, hours=hours)
     except Exception as exc:
         print(f"ERROR: could not generate {args.out}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

@@ -42,9 +42,11 @@ planner: {"type":"action","tool":"nuclei","target":"app.acme.com","parameters":{
    v  GatedToolbox.execute
    |- allowed parameters only (severity, tags, template_ids); NucleiTool.validate_parameters
    |- risk_for(params) -> invocation risk;  destructive_for(params)
+   |- window_refusal   -> window_too_short with less than 90 s left (before the gate)
    |- Gate.check       -> window / scope / rate
    |- approval         -> only if invocation risk >= threshold (default INTRUSIVE)
-   |- NucleiTool.run   -> argv list, no shell, -jsonl, -rate-limit <max_rps>
+   |- NucleiTool.run   -> argv list, no shell, -jsonl, -rate-limit <max_rps>,
+   |                      timeout capped at the time left before the deadline
    |- parse JSONL      -> structured findings; drop and flag anything off the approved target
    |- false positives  -> mark results on the known false-positive list as suppressed
    |- sanitize         -> wrapped for the planner
@@ -239,12 +241,34 @@ therefore structural:
 | Errors do not crash the loop | `run` never raises; failures return a structured non-ok result |
 
 Statuses: `invalid_input`, `nuclei_not_found`, `templates_not_found`, `timeout`
-(partial output kept), `exec_failed`, `nuclei_failed` (non-zero exit),
+(partial output kept), `deadline_reached` and `window_too_short` (see
+[The window bounds every call](#the-window-bounds-every-call)), `exec_failed`, `nuclei_failed` (non-zero exit),
 `malformed_output` (only non-JSON lines), `output_too_large` (over 5 MB),
 `off_target_activity`, `method_exclusions_unavailable` (the write-method
 exclusion list could not be loaded - fail-closed), `wrapper_error`. No findings
 with exit 0 is a normal `ok`
 result with an empty list, unlike nmap where a down host is an error.
+
+### The window bounds every call
+
+Each call has a deadline: the authorization window end, or the LLM planner's
+wall-clock end when that is earlier
+([gate-rate-and-window.md](gate-rate-and-window.md#the-window-bounds-every-action)).
+The time left is the time to the deadline less 3 s, the stop grace.
+
+- **Minimum: 90 s.** With less than 90 s left, the action is refused as
+  `window_too_short` through the wrapper's `window_refusal` hook, before the
+  gate: a denied `gate_decision`, no rate-limit slot, no approval prompt, and
+  the same line in `op06d plan` and the run brief. `run` refuses it again
+  (status `window_too_short`, nuclei not started). 90 s covers the
+  default-tag selection against one host in the lab (median 49 s, 95th
+  percentile 63 s); with less, most calls would be cut off.
+- **Timeout capped.** The subprocess timeout is `run_timeout_s` (default
+  900 s) capped at the time left.
+- **Cut off at the deadline.** If the capped timeout fires, or nuclei is still
+  running at the deadline and is stopped there, the action ends with status
+  `deadline_reached`; its partial output is not used as findings, and the
+  report lists it as stopped at the authorization window end.
 
 A `nuclei_failed` result's `error.message` is a plain sentence, the one the
 planner sees and Limitations shows:
@@ -599,5 +623,6 @@ uv run --extra dev pytest tests/test_nuclei_tool.py
   its tags suggest. Review what goes in the pinned directory; the tag mapping is
   a classification, not a sandbox.
 - The off-target check detects after the fact; it cannot stop a request.
-- The window is checked between actions; a run is bounded by `run_timeout_s`
-  (default 900 s) and the per-request timeout.
+- The 90 s minimum is measured for the default-tag selection on the lab
+  targets. A larger selection, or a slower target, can still be cut off at
+  the deadline; plan the window with margin.

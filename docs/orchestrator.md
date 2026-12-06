@@ -123,7 +123,19 @@ LLM call.
 
 `max_iterations` (default 25, hard limit 1000, validated) counts planner calls.
 The window is checked before every LLM call, so no tokens are spent after it
-closes. Context is capped (`max_context_chars`, default 200,000): the oldest
+closes.
+
+Time also bounds each action. The loop's wall-clock end is the start of the loop
+plus `RunLimits.max_wall_clock_seconds`, on the injected clock, and it passes that
+end to `GatedToolbox.execute(action, iteration=n, not_after=<end>)`; each action's
+deadline is the window end or that end, whichever comes first
+([gate-rate-and-window.md](gate-rate-and-window.md#the-window-bounds-every-action)).
+Before each LLM call, and again before running the action it returned, the loop ends
+when less than 60 s (`op06d.tools.MIN_ACTION_SECONDS`, nmap's smallest estimate) are
+left before that deadline, less the 3 s stop lead: `window_ending` when the window end is the
+nearer, `max_wall_clock` when the wall-clock end is. An action refused as
+`window_too_short` is a tool refusal like any other: the model is told why and the
+run goes on, so a shorter action may still fit. Context is capped (`max_context_chars`, default 200,000): the oldest
 observations are replaced by a one-line elision; the opening message is kept.
 
 | Termination | When |
@@ -131,13 +143,14 @@ observations are replaced by a one-line elision; the opening message is kept.
 | `objective_met` | planner replies `{"type": "done", ...}` |
 | `window_expired` | now is at or after the window end (see [gate-rate-and-window.md](gate-rate-and-window.md): `[start, end)`) |
 | `window_not_open` | now is before the window start |
+| `window_ending` | less than 60 s are left before the window end for another action |
 | `operator_stop` | the injected `stop()` returns true (or raises) |
 | `max_iterations` | cap reached |
 | `planner_failure` | `max_planner_failures` (default 3) consecutive LLM errors or invalid replies |
 | `gate_unusable` | window/rate config unusable or clock failure |
 | `audit_failure` | an audit record could not be written |
 | `max_actions` | `RunLimits.max_actions` tool invocations reached |
-| `max_wall_clock` | `RunLimits.max_wall_clock_seconds` elapsed |
+| `max_wall_clock` | `RunLimits.max_wall_clock_seconds` elapsed, or less than 60 s are left of it for another action |
 | `max_tokens` | the next call could not fit, or reported usage crossed `RunLimits.max_tokens`; each request's output is capped to the remaining budget |
 | `max_cost` | same, for `RunLimits.max_cost_usd` |
 | `model_failure` | the adapter raised `LLMError` (non-retryable API error, retries exhausted) |

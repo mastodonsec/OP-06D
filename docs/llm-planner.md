@@ -24,6 +24,7 @@ at run time. In the lab:
 ```
 preflight: rc-lab-2026-11, llm planner; the model is not called, nothing is sent to the targets and nothing is written
 window: open, closes in 3h57m (at 2026-12-02T06:33:54+00:00)
+time left: 3h57m (14260s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint http://127.0.0.1:11434), context 8192 tokens
 limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
@@ -44,6 +45,7 @@ above, started without a terminal and without `--run-now` (`--quiet`):
 run_id: a42c3ef4-aff2-46e0-9016-71979065690a
 brief: rc-lab-2026-11, llm planner; nothing has been sent to the targets yet and the model has not been called
 window: open, closes in 3h57m (at 2026-12-02T07:45:48+00:00)
+time left: 3h57m (14260s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint http://127.0.0.1:11434), context 8192 tokens
 limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
@@ -198,7 +200,8 @@ evidence store and the report, and the HTML report is still produced.
 | Termination | Meaning |
 |---|---|
 | `objective_met` | the model replied `{"type": "done", ...}` |
-| `max_iterations`, `max_actions`, `max_wall_clock` | that limit was reached |
+| `max_iterations`, `max_actions`, `max_wall_clock` | that limit was reached; for `max_wall_clock`, also when less than 60 s of it are left for another action |
+| `window_ending` | less than 60 s are left before the window end for another action |
 | `max_tokens`, `max_cost` | the next call could not fit the remaining budget, or the reported usage crossed it. A reply that crosses the budget is never acted on. |
 | `model_failure` | non-retryable API error, or retries exhausted |
 | `model_refused` | the model declined the request (`stop_reason: refusal`). Not retried. |
@@ -337,6 +340,11 @@ never reaches the prompt: for example an nmap scan too slow to finish at the
 engagement's `max_rps` (`full` with `scripts` at 50 rps) is refused as
 `profile_too_slow` first, and the model is told it was refused and why
 (`Step <n> was refused by the gate and was NOT run: deny: profile_too_slow: ...`).
+In the same way, an action that would not finish before its deadline, the window
+end or the run's wall-clock end (`--max-wall-clock`) if that comes first, is refused
+as `window_too_short` and the run goes on; one still running at the deadline is
+stopped there (`deadline_reached`,
+[gate-rate-and-window.md](gate-rate-and-window.md#the-window-bounds-every-action)).
 
 A declined action is not run, and the run goes on: the model is told, in place
 of a result,

@@ -415,7 +415,7 @@ def test_secrets_are_redacted_everywhere_for_a_tool_with_sensitive_parameters(tm
         allowed_parameters = frozenset({"creds_ref", "mode"})
         sensitive_parameters = frozenset({"creds_ref"})
 
-        def run(self, target, parameters, *, hostname=None):
+        def run(self, target, parameters, *, hostname=None, deadline=None):
             return "ok"
 
     eng = ENG

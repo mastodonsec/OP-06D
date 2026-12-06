@@ -56,6 +56,32 @@ reason. Declined, timed-out, errored or unrecordable approvals all mean the
 action does not run. Default threshold: ``Risk.INTRUSIVE``; see
 docs/orchestrator.md.
 
+Deadline: the authorization window bounds every action
+-----------------------------------------------------
+No tool may send traffic at or after the end of the authorization window
+(``[start, end)``, as in ``op06d.limits``), or after the LLM planner's
+wall-clock end. Each action's deadline is the window end, capped by the
+caller's ``not_after`` (the orchestrator passes its wall-clock end; the fixed
+planner passes none), read on the gate's clock. Its time budget is the time to
+the deadline less ``DEADLINE_STOP_LEAD_S``, so a stop that needs the
+terminate-then-kill grace still ends before the deadline.
+
+* Before the gate, a tool's optional ``window_refusal(parameters,
+  seconds_left)`` hook may refuse an action that would not fit
+  (``window_too_short``): audited and denied like ``refusal_for``, with no rate
+  slot and no approval prompt, and shown the same way by ``preview``. An
+  action that waited for operator approval is checked again before it runs.
+  Once the window has closed, the gate's window denial decides instead; once
+  the wall-clock end has passed, the action is refused (``deadline_passed``).
+* The tool gets the deadline as ``run(..., deadline=...)`` and sizes its own
+  timeouts to the budget.
+* Hard backstop: the tool runs inside ``op06d.interrupt.deadline_guard``,
+  which terminates its processes when the budget runs out. A run the guard
+  cut off, or that the tool itself reports as ``deadline_reached``, ends with
+  status ``deadline_reached`` (a ``deadline_reached`` audit entry, then
+  ``action_executed``); its partial output is not used as findings. The
+  deadline and the seconds left are in the ``action_executed`` detail.
+
 Tool wrappers must: use argv, never a shell; declare only ``allowed_parameters``
 that cannot carry a second target (the gate checks ``target`` only); validate
 parameter values in ``validate_parameters``; and bound the traffic the tool
@@ -80,6 +106,7 @@ import json
 import re
 import subprocess
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from enum import Enum, IntEnum
 from typing import Any, Iterable, Mapping, Protocol
 
@@ -88,6 +115,7 @@ from op06d.activity import clip_answer
 from op06d.audit import (
     EVENT_ACTION_INTERRUPTED,
     EVENT_APPROVAL,
+    EVENT_DEADLINE_REACHED,
     EVENT_INJECTION_FLAG,
     AuditError,
     AuditLog,
@@ -99,6 +127,18 @@ from op06d.sanitize import SanitizedOutput, sanitize_tool_output, sha256_of
 
 STAGE_TOOL = "tool"  # denied before the gate: unknown tool, bad parameters, destructive
 STAGE_APPROVAL = "approval"
+
+# Deadlines. A tool's time budget ends this long before the deadline, so the
+# terminate-then-kill stop (op06d.interrupt.TERMINATE_GRACE_S) finishes by it.
+DEADLINE_STOP_LEAD_S = interrupt.TERMINATE_GRACE_S
+# The least time any action needs: nmap's smallest estimate (its fixed slack).
+# The LLM planner proposes no action with less left.
+MIN_ACTION_SECONDS = 60
+WINDOW_TOO_SHORT = "window_too_short"  # refused: the action would not finish in the time left
+DEADLINE_PASSED = "deadline_passed"  # refused: the wall-clock end has passed
+DEADLINE_REACHED = "deadline_reached"  # status: stopped at its deadline
+WINDOW_END = "authorization window end"
+WALL_CLOCK_END = "run wall-clock end"
 
 MAX_PARAMETERS_CHARS = 4_000
 MAX_TARGET_CHARS = 253
@@ -131,6 +171,10 @@ class Tool(Protocol):
     without operator input, from the tool's own settings such as the rate
     (e.g. "profile_too_slow: ..."), or None. Asked before the gate and any
     approval prompt; a hook that raises refuses the action.
+    ``window_refusal(parameters, seconds_left) -> str | None``: why this
+    invocation would not finish in ``seconds_left`` (``window_too_short: ...``),
+    or None. Asked after ``refusal_for``, before the gate, while the deadline
+    is still ahead; a hook that raises refuses the action.
     ``parameter_schema() -> dict[str, dict]``: for each parameter the planner
     may be offered, a JSON-schema fragment for its value, in agreement with
     ``validate_parameters``. It is guidance for the planner (the prompt and
@@ -144,13 +188,17 @@ class Tool(Protocol):
     destructive: bool
     allowed_parameters: frozenset[str]
 
-    def run(self, target: str, parameters: Mapping[str, Any], *, hostname: str | None = None) -> object: ...
+    def run(self, target: str, parameters: Mapping[str, Any], *, hostname: str | None = None,
+            deadline: datetime | None = None) -> object: ...
     # ``target``: the address to actually scan - the IP the gate resolved and
     # approved (resolve-once), or the original target unchanged if it was already an
     # IP/CIDR. ``hostname``: the original hostname when ``target`` is its
     # pinned IP, else None. A tool must never resolve ``target`` itself; it
     # may use ``hostname`` only for vhost/SNI correctness (nuclei), never as
-    # something to connect to or re-resolve.
+    # something to connect to or re-resolve. ``deadline``: the time the
+    # action must be over by, on the system clock (``seconds_left`` gives its
+    # budget); the toolbox always passes it, and stops the tool's processes
+    # when it is reached.
 
 
 @dataclass(frozen=True)
@@ -273,6 +321,12 @@ def redact_parameters(
 _TARGET_CHARS_RE = re.compile(r"[A-Za-z0-9:][A-Za-z0-9.:/_-]*")
 
 
+def seconds_left(deadline: datetime, now: datetime) -> float:
+    """A tool's time budget: the seconds from ``now`` to ``deadline``, less
+    ``DEADLINE_STOP_LEAD_S``."""
+    return (deadline - now).total_seconds() - DEADLINE_STOP_LEAD_S
+
+
 def clip(value: object, limit: int = 2_000) -> str:
     text = "" if value is None else str(value)
     return text if len(text) <= limit else text[:limit] + "...[truncated]"
@@ -326,8 +380,13 @@ def run_subprocess(
     The process is registered with the active stop controller
     (``op06d.interrupt``): an operator stop terminates it, and this raises
     ``RunInterrupted`` instead of returning its partial output. On a timeout
-    the process is killed and ``subprocess.TimeoutExpired`` is raised."""
+    the process is killed and ``subprocess.TimeoutExpired`` is raised. The
+    action's deadline guard terminates it too; then, or when the deadline has
+    already been reached, ``subprocess.TimeoutExpired`` is raised and the
+    partial output is not returned."""
     interrupt.checkpoint()
+    if interrupt.deadline_reached():
+        raise subprocess.TimeoutExpired(argv, 0)  # the deadline has passed: nothing is started
     with subprocess.Popen(
         argv,
         stdout=subprocess.PIPE,
@@ -349,6 +408,8 @@ def run_subprocess(
                 proc.wait()
                 raise
     interrupt.checkpoint()  # stopped by the operator: the partial output is discarded
+    if interrupt.deadline_reached():  # stopped at the deadline: the partial output is not a result
+        raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr)
     return ProcessResult(proc.returncode, stdout or b"", stderr or b"")
 
 
@@ -413,6 +474,7 @@ class GatedToolbox:
         self.__gate = gate
         self.__log = log
         self.__destructive_ok = bool(engagement.intensity.destructive)
+        self.__window = engagement.authorization.window
         self.__approver: ApprovalHook = approver or DenyAllApprover()
         self.__threshold = approval_threshold
 
@@ -437,10 +499,13 @@ class GatedToolbox:
         return redact_parameters(action.parameters, sensitive)
 
     # -- the only door --------------------------------------------------------
-    def execute(self, action: ToolAction, *, iteration: int) -> ExecutionResult:
-        """Gate, (approve), run, sanitize, record. Never raises."""
+    def execute(self, action: ToolAction, *, iteration: int,
+                not_after: datetime | None = None) -> ExecutionResult:
+        """Gate, (approve), run, sanitize, record. Never raises. ``not_after``
+        caps the action's deadline (the LLM planner's wall-clock end); the
+        authorization window end always bounds it."""
         try:
-            return self.__execute(action, iteration)
+            return self.__execute(action, iteration, not_after)
         except Exception as exc:  # fail closed: nothing ran unless we got past the gate
             return ExecutionResult(
                 action, Outcome.DENIED,
@@ -450,7 +515,7 @@ class GatedToolbox:
             )
 
     # -- preview: the same decision, nothing done ---------------------------------
-    def preview(self, action: ToolAction) -> ActionPreview:
+    def preview(self, action: ToolAction, *, not_after: datetime | None = None) -> ActionPreview:
         """What ``execute`` would decide for ``action`` now, before its tool
         runs: the same checks in the same order (validation, destructive
         check, ``refusal_for``, approval reasons, then the gate's window and
@@ -459,18 +524,18 @@ class GatedToolbox:
         the operator's answer are decided only when the action runs. Never
         raises: an error refuses the action."""
         try:
-            return self.__preview(action)
+            return self.__preview(action, not_after)
         except Exception as exc:
             return ActionPreview(
                 str(getattr(action, "tool", "")), str(getattr(action, "target", "")), {},
                 PREVIEW_REFUSED, f"deny: toolbox error ({type(exc).__name__})", stage=STAGE_TOOL,
             )
 
-    def __preview(self, action: ToolAction) -> ActionPreview:
+    def __preview(self, action: ToolAction, not_after: datetime | None) -> ActionPreview:
         tool_name = action.tool if isinstance(action, ToolAction) and isinstance(action.tool, str) else ""
         target = action.target if isinstance(action, ToolAction) and isinstance(action.target, str) else ""
         params = self.redact(action) if isinstance(action, ToolAction) else {}
-        refusal, _tool, risk, needs = self.__before_gate(action)
+        refusal, _tool, risk, needs = self.__before_gate(action, not_after)
         if refusal:
             return ActionPreview(tool_name, target, params, PREVIEW_REFUSED, refusal, risk, stage=STAGE_TOOL)
         decision = self.__gate.preview_decision(action.target)  # no audit, no rate token
@@ -545,9 +610,45 @@ class GatedToolbox:
         except Exception:
             return True
 
-    def __before_gate(self, action: ToolAction) -> tuple[str | None, Tool | None, Risk | None, tuple[str, ...]]:
+    def __deadline(self, not_after: datetime | None) -> tuple[datetime, str, float]:
+        """``(deadline, which end, seconds left)`` for an action starting now
+        (or at the window start, before it opens), on the gate's clock."""
+        start, end = self.__window
+        deadline, which = end, WINDOW_END
+        if not_after is not None and not_after < end:
+            deadline, which = not_after, WALL_CLOCK_END
+        now = self.__gate.now()
+        return deadline, which, seconds_left(deadline, max(now, start))
+
+    def __window_refusal(self, tool: Tool, params: dict[str, Any],
+                         not_after: datetime | None) -> str | None:
+        """Why the action does not fit before its deadline, or None. Once the
+        window has closed the gate's window denial decides, so this says
+        nothing then; once the wall-clock end has passed it refuses."""
+        deadline, which, left = self.__deadline(not_after)
+        if left + DEADLINE_STOP_LEAD_S <= 0:
+            if which == WINDOW_END:
+                return None  # the gate denies it: outside the authorized window
+            return f"{DEADLINE_PASSED}: the {which} ({deadline.isoformat()}) has passed"
+        hook = getattr(tool, "window_refusal", None)
+        if hook is None:
+            return None
+        try:
+            why = hook(dict(params), max(0.0, left))
+        except Exception:
+            return f"{WINDOW_TOO_SHORT}: deadline check failed"
+        if why is None:
+            return None
+        text = " ".join(why.split()) if isinstance(why, str) else ""
+        if not (text and text.isprintable()):
+            return f"{WINDOW_TOO_SHORT}: deadline check failed"
+        return clip(f"{text} (deadline: the {which}, {deadline.isoformat()})", 500)
+
+    def __before_gate(self, action: ToolAction, not_after: datetime | None = None,
+                      ) -> tuple[str | None, Tool | None, Risk | None, tuple[str, ...]]:
         """The checks before the gate, in order: validation, the destructive
-        check, the tool's ``refusal_for``, then the approval reasons. Returns
+        check, the tool's ``refusal_for``, its ``window_refusal`` for the time
+        left before the deadline, then the approval reasons. Returns
         ``(refusal, tool, risk, needs)``; ``refusal`` is the ``deny: ...``
         reason when the action is refused here. ``execute`` and ``preview``
         both use it, so they cannot disagree on the order."""
@@ -560,15 +661,16 @@ class GatedToolbox:
                 and not self.__destructive_ok):
             return ("deny: action is destructive and the engagement does not permit destructive actions",
                     tool, risk, ())
-        refusal = self.__tool_refusal(tool, action.parameters)
+        refusal = (self.__tool_refusal(tool, action.parameters)
+                   or self.__window_refusal(tool, action.parameters, not_after))
         if refusal:  # before the gate: no rate slot, no approval prompt
             return f"deny: {refusal}", tool, risk, ()
         return None, tool, risk, self.__approval_reasons(tool, action.parameters, risk)
 
-    def __execute(self, action: ToolAction, iteration: int) -> ExecutionResult:
+    def __execute(self, action: ToolAction, iteration: int, not_after: datetime | None) -> ExecutionResult:
         sink = self.__sink(action, iteration)
 
-        refusal, tool, risk, needs = self.__before_gate(action)
+        refusal, tool, risk, needs = self.__before_gate(action, not_after)
         if refusal:
             return self.__refuse(action, sink, refusal)
         assert tool is not None and risk is not None
@@ -593,6 +695,21 @@ class GatedToolbox:
                     )
                 decision = dataclasses.replace(
                     decision, reason=f"{decision.reason}; operator approved ({why})")
+                # The wait for the operator used some of the time: check the fit again.
+                late = self.__window_refusal(tool, action.parameters, not_after)
+                if late:
+                    reason = f"deny: {late} (after operator approval)"
+                    try:
+                        sink(decision.target, False, reason)
+                    except Exception:
+                        reason = "deny: audit logging failed"
+                    return ExecutionResult(
+                        action, Outcome.DENIED,
+                        GateDecision(decision.target, False, reason, STAGE_TOOL, decision.resolved_ips),
+                        executed=False, risk=risk,
+                    )
+
+            deadline, which, budget = self.__deadline(not_after)
 
             # Resolve-once: scan exactly the IP the gate approved, never the
             # hostname. ``resolved_ips`` is populated only when ``action.target``
@@ -611,19 +728,24 @@ class GatedToolbox:
                     )
                 except Exception:
                     pass  # the console never stops an action
-            try:
-                produced = tool.run(scan_target, dict(action.parameters), hostname=hostname)
-            except Exception as exc:
-                produced = ToolOutput(
-                    {"status": "error", "error": {"code": "tool_exception",
-                                                  "message": f"{type(exc).__name__}: {exc}"}},
-                    raw=f"tool error: {type(exc).__name__}: {exc}", status="error",
-                )
+            started = self.__gate.now()
+            with interrupt.deadline_guard(budget) as guard:  # the hard backstop
+                try:
+                    produced = tool.run(scan_target, dict(action.parameters), hostname=hostname,
+                                        deadline=self.__tool_deadline(budget))
+                except Exception as exc:
+                    produced = ToolOutput(
+                        {"status": "error", "error": {"code": "tool_exception",
+                                                      "message": f"{type(exc).__name__}: {exc}"}},
+                        raw=f"tool error: {type(exc).__name__}: {exc}", status="error",
+                    )
             interrupt.checkpoint()  # stopped while it ran: its output is discarded
         except interrupt.RunInterrupted as stop:
             self.__record_interrupted(action, iteration, phase, stop)
             raise
 
+        if guard.fired or (isinstance(produced, ToolOutput) and produced.status == DEADLINE_REACHED):
+            produced = self.__deadline_output(action, iteration, produced, deadline, which, started)
         outcome, status = Outcome.EXECUTED, "ok"
         raw: object
         findings: object
@@ -647,6 +769,7 @@ class GatedToolbox:
                 detail=f"risk={risk.name} output={sanitized.original_length} chars "
                        f"sha256={sanitized.sha256} raw_sha256={sha256_of(raw)}"
                        + (f" scanned_ip={scan_target}" if hostname else "")
+                       + f" deadline={deadline.isoformat()} seconds_left={max(0, int(budget))}"
                        + _coverage_detail(findings)
                        + (" flagged" if sanitized.flagged else ""),
             )
@@ -654,6 +777,41 @@ class GatedToolbox:
             recorded = False
         return ExecutionResult(action, outcome, decision, True, raw, sanitized, status,
                                recorded, findings, risk)
+
+    @staticmethod
+    def __tool_deadline(budget: float) -> datetime:
+        """The deadline as the tool reads it: the same budget, on the system
+        clock the wrappers size their timeouts by (in a run, the gate's clock
+        is the system clock, so this is the window or wall-clock end)."""
+        return datetime.now(timezone.utc) + timedelta(seconds=budget + DEADLINE_STOP_LEAD_S)
+
+    def __deadline_output(self, action: ToolAction, iteration: int, produced: object,
+                          deadline: datetime, which: str, started: datetime) -> ToolOutput:
+        """The result of an action stopped at its deadline: status
+        ``deadline_reached``, a ``deadline_reached`` audit entry, and no
+        findings from its partial output (kept as raw evidence only)."""
+        try:
+            ran = max(0, int((self.__gate.now() - started).total_seconds()))
+        except Exception:
+            ran = 0
+        message = (f"{action.tool} on {action.target} was stopped at the {which} "
+                   f"({deadline.isoformat()}) after {ran}s, before it finished. Its partial output "
+                   f"is not used, so what this action would have assessed on {action.target} was "
+                   "not covered.")
+        try:
+            self.__log.record(
+                EVENT_DEADLINE_REACHED, target=action.target, tool=action.tool,
+                parameters={"iteration": iteration, "params": self.redact(action),
+                            "deadline": deadline.isoformat(), "deadline_of": which, "ran_s": ran},
+                reason=f"stopped at the {which} ({deadline.isoformat()}) after {ran}s",
+            )
+        except AuditError:
+            pass  # the action_executed entry below fails the same way and ends the run
+        raw = produced.raw if isinstance(produced, ToolOutput) else produced
+        return ToolOutput(
+            {"status": "error", "error": {"code": DEADLINE_REACHED, "message": message}},
+            raw=raw, status=DEADLINE_REACHED,
+        )
 
     def __record_interrupted(self, action: ToolAction, iteration: int, phase: str,
                              stop: interrupt.RunInterrupted) -> None:

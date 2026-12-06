@@ -165,3 +165,25 @@ def test_committed_template_itself_is_unchanged_by_generation(tmp_path):
     before = TEMPLATE_PATH.read_bytes()
     mle.write_engagement(TEMPLATE_PATH, tmp_path / "e.yaml", now=NOW)
     assert TEMPLATE_PATH.read_bytes() == before
+
+
+def test_cli_minutes_sets_a_short_window(tmp_path, capsys):
+    out = tmp_path / "short.yaml"
+    assert mle.main([str(out), "--template", str(TEMPLATE_PATH), "--minutes", "1.5"]) == 0
+    capsys.readouterr()
+    start_s, end_s = yaml.safe_load(out.read_text(encoding="utf-8"))["authorization"]["window"]
+    length = _parse(end_s) - _parse(start_s)
+    assert dt.timedelta(minutes=6, seconds=29) <= length <= dt.timedelta(minutes=6, seconds=31)
+
+
+@pytest.mark.parametrize("minutes", ["0", "-1", "1441", "nan", "inf"])
+def test_cli_rejects_out_of_range_minutes_and_writes_nothing(tmp_path, capsys, minutes):
+    out = tmp_path / "never.yaml"
+    assert mle.main([str(out), "--template", str(TEMPLATE_PATH), "--minutes", minutes]) == 1
+    assert "minutes must be" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_cli_hours_and_minutes_are_exclusive(tmp_path):
+    with pytest.raises(SystemExit):
+        mle.main([str(tmp_path / "x.yaml"), "--hours", "1", "--minutes", "5"])

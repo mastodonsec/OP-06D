@@ -71,7 +71,7 @@ class FakeTool:
     def risk_for(self, parameters):
         return Risk.INTRUSIVE if parameters.get("profile") == "aggressive" else Risk.ACTIVE_RECON
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((target, dict(parameters)))
         if len(self.calls) == self.on_call:
             signal.raise_signal(self.signal_on)
@@ -364,10 +364,10 @@ def test_run_id_is_printed_and_audited_before_the_first_action(tmp_path):
     seen_before_first_call = []
     real_run = tool.run
 
-    def run(target, parameters, *, hostname=None):
+    def run(target, parameters, *, hostname=None, deadline=None):
         if not tool.calls:
             seen_before_first_call.extend(lines)
-        return real_run(target, parameters, hostname=hostname)
+        return real_run(target, parameters, hostname=hostname, deadline=deadline)
 
     tool.run = run
     summary = _fixed(tmp_path, tool, lines)

@@ -67,7 +67,7 @@ class NeverRun:
     def __init__(self, name):
         self.name, self.description = name, f"never-run {name}"
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         pytest.fail(f"{self.name}.run was called during a preflight")
 
 
@@ -78,7 +78,7 @@ class Recording(NeverRun):
         super().__init__(name)
         self.calls = []
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((target, dict(parameters)))
         return ToolOutput({"hosts": []}, raw="raw", status="ok")
 
@@ -171,8 +171,11 @@ def test_lab_preflight_lists_exactly_the_actions_a_fixed_run_executes(tmp_path):
 
     text = render_preflight(pre)
     assert text[1].startswith("window: open, closes in ")
-    assert text[2] == "intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false"
-    assert text[3] == ("dns: resolved as the run resolves them, once per name: "
+    assert re.match(r"time left: 3h5\dm \(\d+s from now\); every action must finish before the window "
+                    r"end: one that would not fit when it starts is refused \(window_too_short\), and one "
+                    r"still running at the end is stopped \(deadline_reached\)$", text[2])
+    assert text[3] == "intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false"
+    assert text[4] == ("dns: resolved as the run resolves them, once per name: "
                        "juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11")
     assert sum(line.startswith("scope: ") for line in text) == 2
     assert "plan: 2 nmap + 2 nuclei" in text

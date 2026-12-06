@@ -40,10 +40,12 @@ planner: {"type":"action","tool":"nmap","target":"203.0.113.5","parameters":{"pr
    v  GatedToolbox.execute
    |- allowed parameters only (profile, ports, scripts); NmapTool.validate_parameters
    |- risk_for(params)  -> invocation risk;   destructive_for(params)
+   |- refusal_for, window_refusal -> profile_too_slow, window_too_short (before the gate)
    |- Gate.check        -> window / scope / rate
    |- approval          -> if invocation risk >= threshold (default INTRUSIVE)
    |                       or more ports per host than approve_ports_over (default 1000)
-   |- NmapTool.run      -> argv list, no shell, -oX -, --max-rate <max_rps>
+   |- NmapTool.run      -> argv list, no shell, -oX -, --max-rate <max_rps>,
+   |                       timeouts capped at the time left before the deadline
    |- parse XML         -> structured findings   (raw XML kept as evidence)
    |- sanitize findings -> wrapped for the planner
    `- audit record      -> status, risk, output sha256, raw sha256
@@ -165,6 +167,8 @@ and a structured error that the loop feeds back to the planner as a tool error:
 | `invalid_input` | target or parameters rejected by the wrapper |
 | `nmap_not_found` | nmap is not installed or not executable (clear message, nothing runs) |
 | `timeout` | the subprocess exceeded this call's run timeout (`--host-timeout` + 60 s, at least `run_timeout_s`, default 900 s); partial output kept as evidence |
+| `deadline_reached` | the run was cut off at its deadline (the authorization window end, or the LLM planner's wall-clock end); see [The window bounds every call](#the-window-bounds-every-call) |
+| `window_too_short` | the estimate is longer than the time left before the deadline; nmap is not started. Through the toolbox it is a refusal before the gate, not a tool error |
 | `profile_too_slow` | the scan cannot finish at the engagement's `max_rps` within `max_host_timeout_s` (default 3600 s); nmap is not started. The toolbox refuses such an action before the gate and the approval prompt (see [Host timeouts and timeout sizing](#host-timeouts-and-timeout-sizing)), so through the toolbox it is a refusal, not a tool error |
 | `host_timeout` | every host that responded was skipped at `--host-timeout`; the result is also `degraded` |
 | `resolution_failed` | nmap reported it could not resolve the target (defense in depth; `-n` means this should not occur in practice, see [Resolve-once](#resolve-once)) |
@@ -424,6 +428,9 @@ allowance = 120 s for -sV, 300 s for -A, plus 180 s when 'scripts' is given
 subprocess timeout = max(run_timeout_s, --host-timeout + 60) # run_timeout_s defaults to 900
 ```
 
+Both are then capped by the time left before the deadline (see
+[The window bounds every call](#the-window-bounds-every-call)).
+
 | Profile | `--host-timeout` at `max_rps` 5 | at 20 | at 50 |
 |---|---|---|---|
 | `ping`, `quick` | 300 s | 300 s | 300 s |
@@ -447,6 +454,33 @@ depends on the rate and not on the parameter values alone. At `max_rps` 50,
 `full` fits (3488 s) but `full` with `scripts` does not (3713 s). The estimate is per host: a CIDR target shares
 `--max-rate` between the hosts nmap scans in parallel, so a range with many
 live hosts can still hit `--host-timeout`; that is then reported as above.
+
+### The window bounds every call
+
+Each call has a deadline: the authorization window end, or the LLM planner's
+wall-clock end when that is earlier
+([gate-rate-and-window.md](gate-rate-and-window.md#the-window-bounds-every-action)).
+The time left is the time to the deadline less 3 s, the stop grace.
+
+- **Refused if the estimate does not fit.** When `estimate` is longer than the
+  time left, the action is refused as `window_too_short`, through the
+  wrapper's `window_refusal(parameters, seconds_left)` hook, asked after
+  `refusal_for` and before the gate: a `gate_decision` entry with
+  `allowed: false`, no rate-limit slot, no approval prompt, and the same line
+  in `op06d plan` and the run brief. The message names the profile, port
+  count, rate, estimate and time left, and suggests the `quick` profile, a
+  shorter `ports` list or a longer window. `run` refuses the same call again
+  (status `window_too_short`, nmap not started). Every nmap call needs at
+  least 60 s (the estimate's fixed slack); at `max_rps` 50, `quick` needs
+  about 65 s and `service` about 260 s.
+- **Timeouts capped.** Otherwise the subprocess timeout is capped at the time
+  left, and `--host-timeout` is kept below it by what the estimate leaves of
+  it, at least 5 s and at most 60 s, so nmap reaches `--host-timeout` and
+  writes its XML before the process is stopped.
+- **Cut off at the deadline.** If the capped subprocess timeout fires, or nmap
+  is still running at the deadline and is stopped there, the action ends with
+  status `deadline_reached`. Its partial XML is not used as findings, and the
+  report lists the action as stopped at the authorization window end.
 
 A host timeout on a remote target can also come from the scanning host's network
 rather than the port count or the rate. A VM behind its hypervisor's NAT slows raw
@@ -558,9 +592,6 @@ does, so nothing else is done with it.
 - Some options (`-A`, OS detection, SYN scans) need root or administrator rights;
   without them nmap falls back or fails, and the failure comes back as a tool
   error.
-- The window is checked between actions; a long scan is bounded by its sized
-  `--host-timeout` (at most `max_host_timeout_s`, unless `host_timeout_s` is
-  set higher) and the subprocess timeout, not by the end of the window.
 - `tests/fixtures/nmap_host_timeout.xml` is hand-written in nmap 7.93's format
   (the live run's raw XML was not kept, only its hash).
 - The secret-key pattern is name-based. A secret in a parameter with an innocuous

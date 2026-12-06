@@ -15,6 +15,12 @@ ask the operator; ``compute_preflight`` also writes nothing. The caller builds t
 audit log this module hands it: a log that refuses every write. Only
 ``preview`` and ``describe`` are called on that toolbox.
 
+Time: the preview shows the time left before the window end (from the
+window start when it has not opened yet), less the stop lead every action's
+budget leaves (``op06d.tools.DEADLINE_STOP_LEAD_S``). Each planned action is
+judged as if it started now, so one that would not fit is shown as refused
+``window_too_short``, in the run's own wording.
+
 DNS: inside the window, the fixed planner's names are resolved exactly as a
 run resolves them (``Gate.preview``, resolve-once), so the plan groups entries
 by address as the run will. Outside the window nothing is resolved and every
@@ -37,6 +43,7 @@ from op06d.limits import window_problem
 from op06d.orchestrator import CHARS_PER_TOKEN, Orchestrator, RunLimits
 from op06d.targets import TargetPlan, plan_targets
 from op06d.tools import (
+    DEADLINE_STOP_LEAD_S,
     PREVIEW_ALLOWED,
     PREVIEW_APPROVAL,
     PREVIEW_DENIED,
@@ -48,7 +55,7 @@ from op06d.tools import (
 __all__ = [
     "WINDOW_OPEN", "WINDOW_NOT_OPEN", "WINDOW_CLOSED", "WINDOW_UNUSABLE",
     "Preflight", "compute_preflight", "preflight_for", "llm_summary", "render_preflight",
-    "window_state",
+    "time_left", "window_state",
 ]
 
 WINDOW_OPEN = "open"
@@ -120,12 +127,26 @@ class Preflight:
     actions: tuple[ActionPreview, ...]  # fixed planner, in run order
     tools: tuple[dict[str, Any], ...]  # what the toolbox offers (the LLM planner's tools)
     llm: dict[str, Any] | None = None  # LLM planner: provider, model, endpoint, context, limits
+    time_left: float | None = None  # seconds an action starting now has (window open or not open yet)
 
     def counts(self) -> dict[str, int]:
         out = {PREVIEW_ALLOWED: 0, PREVIEW_APPROVAL: 0, PREVIEW_REFUSED: 0, PREVIEW_DENIED: 0}
         for a in self.actions:
             out[a.decision] = out.get(a.decision, 0) + 1
         return out
+
+
+def time_left(engagement: Engagement, now: datetime) -> float | None:
+    """The time budget of an action starting now (at the window start, before
+    it opens): seconds to the window end less the stop lead. None when the
+    window is closed or unusable."""
+    window = engagement.authorization.window
+    if window_problem(window):
+        return None
+    start, end = window
+    if now >= end:
+        return None
+    return max(0.0, (end - max(now, start)).total_seconds() - DEADLINE_STOP_LEAD_S)
 
 
 def _intensity(engagement: Engagement) -> dict[str, Any]:
@@ -164,13 +185,15 @@ def preflight_for(
     if (plan is None) == (llm is None):
         raise ValueError("pass the fixed planner's plan or the LLM planner's summary")
     state, text = window_state(engagement, at)
+    left = time_left(engagement, at)
     described = tuple(box.describe())
     if plan is not None:
         actions = tuple(box.preview(a) for a in plan.actions)
         return Preflight(engagement, at, "fixed", state, text, _intensity(engagement), state == WINDOW_OPEN,
-                         tuple((h, tuple(ips)) for h, ips in pins), plan, actions, described)
+                         tuple((h, tuple(ips)) for h, ips in pins), plan, actions, described,
+                         time_left=left)
     return Preflight(engagement, at, "llm", state, text, _intensity(engagement), False, (), None, (),
-                     described, llm)
+                     described, llm, time_left=left)
 
 
 def compute_preflight(
@@ -285,6 +308,11 @@ def render_preflight(p: Preflight, *, run: bool = False) -> list[str]:
         lines.append(f"preflight: {name}, llm planner; the model is not called, "
                      "nothing is sent to the targets and nothing is written")
     lines.append(f"window: {p.window_text}")
+    if p.time_left is not None:
+        since = "from now" if p.window == WINDOW_OPEN else "from the window start"
+        lines.append(f"time left: {_span(p.time_left)} ({int(p.time_left)}s {since}); every action must "
+                     "finish before the window end: one that would not fit when it starts is refused "
+                     "(window_too_short), and one still running at the end is stopped (deadline_reached)")
     lines.append(f"intensity: max_rps={i['max_rps']} approve_ports_over={i['approve_ports_over']} "
                  f"name_and_ip={i['name_and_ip']} destructive={str(i['destructive']).lower()}")
 

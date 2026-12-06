@@ -58,7 +58,7 @@ class FakeNmapTool:
     def risk_for(self, parameters):
         return Risk.ACTIVE_RECON
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         port = {"port": 80, "protocol": "tcp", "state": "open", "reason": "syn-ack",
                 "service": {"name": "http", "product": "FakeHTTP", "version": "1.0"}}
         findings = {"scanner": "nmap", "version": "7.93",
@@ -81,7 +81,7 @@ class FakeNucleiTool:
         self.hit = hit
         self.calls: list[str] = []
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append(target)
         result = {**_hit(self.hit.get("template_id", "fake-tech-detect"),
                          extracted=self.hit.get("extracted", ()), name=self.hit.get("name"),
