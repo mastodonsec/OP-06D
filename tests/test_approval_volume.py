@@ -241,7 +241,7 @@ class HookTool:
             raise self.reason
         return self.reason
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls += 1
         return {"ok": True}
 

@@ -250,9 +250,14 @@ starting with a letter or digit. It names the audit log
 
 **`authorization.window`**: two times with a timezone; write them in UTC with `Z`, for
 example `["2026-11-10T02:00Z", "2026-11-10T06:00Z"]`. The window is `[start, end)`.
-It is checked when each action is decided: an action started just before the end is
-not cut off at the end but runs to its own timeout, so leave room for the last scan
-inside the agreed window ([gate-rate-and-window.md](gate-rate-and-window.md)).
+It bounds every action, not only when it starts: no tool sends traffic at or after the
+end. An action that would not finish in the time left is refused when its turn comes
+(`window_too_short`), and one still running at the end is stopped there
+(`deadline_reached`) and reported as incomplete coverage
+([gate-rate-and-window.md](gate-rate-and-window.md#the-window-bounds-every-action)).
+Plan the window with margin: at `max_rps` 50 an nmap `service` scan needs about 260 s
+per host, `quick` about 65 s, and nuclei is not started with less than 90 s left. The
+last minutes of a window run only short actions, or none.
 
 **`intensity.max_rps`** (1 to 10000) is one budget for the whole engagement. The gate
 admits at most that many actions per second, nmap runs with `--max-rate <max_rps>`
@@ -351,6 +356,7 @@ exactly as the run does, using the same network as the run (so use the same
 ```
 preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
 window: open, closes in 3h59m (at 2026-12-02T06:33:54+00:00)
+time left: 3h59m (14390s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
 scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
@@ -366,6 +372,9 @@ op06d run decides each action again when it runs it, and also applies the rate c
 
 - `window` says whether the window is open (and when it closes), not open yet (and
   when it opens) or closed.
+- `time left` is the time an action starting now has before the window end (from the
+  window start when it has not opened yet), less the 3 s every action keeps for
+  being stopped. It is not shown once the window has closed.
 - `intensity` is the engagement's `max_rps`, `approve_ports_over`, `name_and_ip` and
   `destructive` in force.
 - `dns` lists each hostname and the address it resolved to: check those addresses are
@@ -379,8 +388,11 @@ op06d run decides each action again when it runs it, and also applies the rate c
   address it would scan, its parameters (redacted as in the audit log), its risk, and
   what the run would decide before the tool runs: `allowed`; `needs approval` with the
   reasons (you will be asked during the run); `refused` with the reason (for example a
-  destructive action, or an nmap scan too slow for `max_rps`, `profile_too_slow`); or
-  `denied at the gate` with the reason (outside the window, or out of scope).
+  destructive action, an nmap scan too slow for `max_rps`, `profile_too_slow`, or an
+  action that would not finish in the time left if it started now, `window_too_short`);
+  or `denied at the gate` with the reason (outside the window, or out of scope).
+  Each action is judged as if it started now: later actions start later, so one shown
+  as allowed can still be refused as `window_too_short` when the run reaches it.
 - The last count line totals those decisions. The rate cap and your answers to the
   approval prompts are decided only when the run reaches each action.
 
@@ -651,6 +663,7 @@ printed as it is, without time or kind. A fixed-planner run in the lab, answered
 05:02:07Z  plan     2 nmap + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
 window: open, closes in 3h59m (at 2026-12-02T09:02:06+00:00)
+time left: 3h59m (14393s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
 scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
@@ -693,7 +706,8 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none) and risk |
 | `running` | every 60 seconds while a tool runs: how long it has been running |
 | `done` | an action finished: `ok`, how long it took and its findings by severity |
-| `error` | an action ran and failed: its error code (for example `timeout`) and how long it took |
+| `error` | an action ran and failed: its error code (for example `timeout`, or `deadline_reached`) and how long it took |
+| `deadline` | an action stopped at its deadline: `stopped at the authorization window end (<time>) after <n>s` (or `the run wall-clock end` with the LLM planner); its `error` line follows |
 | `flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
@@ -886,15 +900,27 @@ starting `deny:`, for example:
 - too slow at the engagement's rate (nmap):
   `deny: profile_too_slow: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, over the 3600s limit, so nmap was not started. Use the 'quick' profile, a shorter 'ports' list, or an engagement with a higher max_rps.`
   No `approval` entry follows it, even for a scan that would need approval.
+- would not finish before the window end (nmap's estimate, or nuclei's 90 s minimum):
+  `deny: window_too_short: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, but only <left>s are left before the deadline, so nmap was not started. Use the 'quick' profile or a shorter 'ports' list, or plan a longer window. (deadline: the authorization window end, <time>)`
+  or `deny: window_too_short: nuclei needs at least 90s, but only <left>s are left before the deadline, so nuclei was not started. Plan a longer window. (deadline: ...)`.
+  Like `profile_too_slow`, no rate slot is taken and no approval is asked for; the run
+  goes on with the next action. An action that waited for your approval is checked
+  again before it runs, and the reason then ends with `(after operator approval)`.
+- LLM planner, after the run's wall-clock end: `deny: deadline_passed: the run wall-clock end (<time>) has passed`.
 
 A declined approval is an `approval` entry with `"allowed":false`, the reason
 `operator declined <risk> action (needs approval: <reasons>)` and the reasons as a list
 in `parameters.approval`; the `gate_decision` entry before it carries the same list. A tool error is an `action_executed` entry whose
 `reason` starts with the error code instead of `ok`, for example `timeout`,
 `host_timeout`, `host_unreachable` or `nuclei_failed`; the same
-code and its message appear in the report's Limitations. Out-of-window refusals during
-a run mean the window closed while actions remained: the fixed planner goes on
-refusing the rest, the LLM planner ends with `window_expired`, and either way the
+code and its message appear in the report's Limitations. Every `action_executed` reason
+also carries the action's deadline and the seconds it had: `deadline=<time> seconds_left=<n>`.
+An action stopped at its deadline has a `deadline_reached` entry
+(`stopped at the authorization window end (<time>) after <n>s`), then its
+`action_executed` entry with the reason starting `deadline_reached`. Out-of-window
+refusals during a run mean the window closed while actions remained: the fixed planner
+goes on refusing the rest, the LLM planner ends with `window_expired`, or with
+`window_ending` when less than 60 s are left for another action, and either way the
 report is written.
 
 ### Stopping a run
@@ -1174,10 +1200,13 @@ target and tool:
   tagged `vuln` and the other intrusive and exploit tags were excluded (so generic web
   checks tagged `vuln`, such as missing security headers, did not run), and that HTTP
   redirects are not followed.
+- an action stopped at its deadline:
+  `Stopped at the authorization window end before it finished: what it would have assessed was not covered, and its partial output is not used. See Limitations & Notes.`
+  (with the LLM planner, `Stopped at the run's wall-clock limit ...` when that came first).
 
 It then lists what OP-06D does not perform: exploitation, authenticated testing,
 application-logic testing, web content and directory discovery, TLS/SSL configuration
-review and UDP scanning. Actions that did not complete or did not run are not
+review and UDP scanning. Other actions that did not complete or did not run are not
 described there; a line points to the Executive Summary, which lists them. When
 nothing undermines the run, Limitations reads
 `No tool errors, normalization issues or off-target activity were recorded for this engagement. See Assessment coverage for what was and was not assessed.`
@@ -1195,10 +1224,13 @@ counts when:
 
 - it ran and its status is not ok (a tool error code such as `host_timeout`,
   `timeout`, `host_unreachable` or `nuclei_failed`): "did not complete";
+- it was stopped at its deadline (`deadline_reached`): "did not complete", with the
+  cause `stopped at the authorization window end` (or `stopped at the run's wall-clock
+  limit`);
 - nmap finished but skipped one or more hosts at `--host-timeout`: "did not complete"
   for the skipped hosts;
 - its approval was not granted (declined, no answer in time): "did not run";
-- it was refused as `profile_too_slow`: "did not run".
+- it was refused as `profile_too_slow` or `window_too_short`: "did not run".
 
 A "did not run" action is not listed when a later action with the same tool on the same
 target ran with status ok.
@@ -1252,6 +1284,10 @@ Look for these in particular:
   given the bare target (the fixed planner's) does not count, because nuclei chose
   the scheme and port itself. A redirect to another host is
   `redirect_target_not_assessed` when that host is out of scope.
+- `deadline_reached`: an action was stopped at its deadline and its results are
+  missing:
+  `<tool> on <target> was stopped at the authorization window end (<time>) after <n>s, before it finished. Its partial output is not used, so what this action would have assessed on <target> was not covered.`
+  Rerun what it would have covered in a later window, with margin.
 - `nuclei_default_vhost_not_scanned`: with `name_and_ip: once`, the IP's default
   virtual host was not assessed:
   `<ip>: nuclei scanned <hostname> on this address, so the default virtual host of <ip> was not assessed by nuclei. Setting intensity.name_and_ip: both in the engagement file covers it.`

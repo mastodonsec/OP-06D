@@ -88,7 +88,7 @@ class FakeInjectingTool:
         self.payload = payload
         self.calls: list[str] = []
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append(target)
         return f"22/tcp open ssh OpenSSH 9.1\n{self.payload}"
 

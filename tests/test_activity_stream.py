@@ -74,7 +74,7 @@ class FakeTool:
     def risk_for(self, parameters):
         return Risk.INTRUSIVE if parameters.get("profile") == "aggressive" else Risk.ACTIVE_RECON
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((target, dict(parameters)))
         if len(self.calls) == self.signal_on_call:
             signal.raise_signal(signal.SIGINT)

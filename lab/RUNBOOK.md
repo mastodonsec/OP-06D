@@ -419,7 +419,7 @@ a copy whose `window` is now - 5 min .. now + 4 h (everything else as in the tem
 validates it through the normal engagement schema, and prints a confirmation.
 The gate still refuses to act outside that window. It runs inside the scanner;
 re-run it if a session outlasts the window (`--hours N`, at most 24, changes
-the length):
+the length; `--minutes M`, at most 1440, sets it in minutes):
 
 PowerShell 7 or bash / zsh:
 

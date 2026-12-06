@@ -73,6 +73,13 @@ within ``max_host_timeout_s`` is refused as ``profile_too_slow`` by the
 toolbox through ``refusal_for``, before the gate and any approval prompt;
 ``_run`` refuses it again before nmap is started.
 
+The authorization window bounds every call (``op06d.tools``, "Deadline"): a
+call whose ``estimate_seconds`` exceeds the time left before its deadline is
+refused as ``window_too_short`` (``window_refusal``, before the gate; ``_run``
+refuses it again). Otherwise the subprocess timeout is capped at the time left
+and ``--host-timeout`` below it, so nmap still writes its XML; a run cut off by
+the capped timeout ends as ``deadline_reached``.
+
 Connect-scan fallback: without raw-socket privileges nmap uses a TCP connect
 scan instead of a SYN scan, and its host discovery only tries TCP 80 and 443.
 That is reported as degraded for every profile (capabilities ``syn_scan`` and
@@ -93,6 +100,7 @@ from __future__ import annotations
 
 import math
 import os
+from datetime import datetime, timezone
 import re
 import shutil
 import subprocess
@@ -101,12 +109,15 @@ from typing import Any, Callable, Mapping
 
 from op06d.engagement import DEFAULT_APPROVE_PORTS_OVER, Engagement
 from op06d.tools import (
+    DEADLINE_REACHED,
+    WINDOW_TOO_SHORT,
     ProcessResult,
     Risk,
     ToolOutput,
     argv_target_problem,
     clip as _clip,
     run_subprocess,
+    seconds_left,
     tool_error as _error,
 )
 
@@ -162,6 +173,10 @@ SLACK_S = 60
 RUN_TIMEOUT_MARGIN_S = 60
 DEFAULT_MAX_HOST_TIMEOUT_S = 3600
 PROFILE_TOO_SLOW = "profile_too_slow"
+# When the window caps the subprocess timeout, --host-timeout stays this much
+# below it at least (nmap writes its XML right after it), and at most
+# RUN_TIMEOUT_MARGIN_S below it.
+DEADLINE_XML_MARGIN_S = 5
 
 MAX_RAW_BYTES = 5_000_000
 MAX_HOSTS = 2_048
@@ -393,8 +408,9 @@ class NmapTool:
         "unprivileged, nmap falls back to a connect scan (and skips OS detection) - the result "
         "reports this as degraded, it does not fail. Scan time grows with the "
         "port count and shrinks with the engagement's rate cap: a profile that cannot finish "
-        "at that rate is refused (profile_too_slow), and a host nmap gives up on is reported "
-        "as host_timeout or degraded, never as a host with no open ports."
+        "at that rate is refused (profile_too_slow), one that cannot finish before the "
+        "authorization window ends is refused (window_too_short), and a host nmap gives up on "
+        "is reported as host_timeout or degraded, never as a host with no open ports."
     )
     risk = Risk.ACTIVE_RECON  # baseline; risk_for refines it per invocation
     destructive = False
@@ -413,6 +429,7 @@ class NmapTool:
         which: Callable[[str], str | None] = shutil.which,
         privilege: Callable[[], tuple[str | None, bool | None]] = probe_nmap_privilege,
         approve_ports_over: int = DEFAULT_APPROVE_PORTS_OVER,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         if isinstance(max_rps, bool) or not isinstance(max_rps, int) or max_rps < 1:
             raise ValueError(f"max_rps must be a positive integer, got {max_rps!r}")
@@ -429,6 +446,7 @@ class NmapTool:
         self._runner = runner
         self._which = which
         self._privilege = privilege
+        self._clock = clock
 
     @classmethod
     def from_engagement(cls, engagement: Engagement, **kwargs: Any) -> "NmapTool":
@@ -520,6 +538,24 @@ class NmapTool:
         too_slow = self._too_slow(parameters)
         return f"{PROFILE_TOO_SLOW}: {too_slow}" if too_slow else None
 
+    def window_refusal(self, parameters: Mapping[str, Any], seconds_left: float) -> str | None:
+        """Refused before the gate and the approval prompt: a scan whose
+        estimate does not fit in the time left before its deadline."""
+        too_long = self._too_long(parameters, seconds_left)
+        return f"{WINDOW_TOO_SHORT}: {too_long}" if too_long else None
+
+    def _too_long(self, parameters: Mapping[str, Any], seconds_left: float) -> str | None:
+        estimate = self.estimate_seconds(parameters)
+        if estimate <= seconds_left:
+            return None
+        profile = parameters.get("profile", DEFAULT_PROFILE)
+        return (
+            f"profile {profile!r} scans {self.port_count(parameters)} ports per host; at max_rps "
+            f"{self.max_rps} that needs about {estimate}s, but only {max(0, int(seconds_left))}s are "
+            "left before the deadline, so nmap was not started. Use the 'quick' profile or a shorter "
+            "'ports' list, or plan a longer window."
+        )
+
     def _too_slow(self, parameters: Mapping[str, Any]) -> str | None:
         estimate = self.estimate_seconds(parameters)
         if estimate <= self._max_host_timeout:
@@ -582,15 +618,27 @@ class NmapTool:
             seconds += SCRIPTS_ALLOWANCE_S
         return math.ceil(seconds * LATENCY_FACTOR) + SLACK_S
 
-    def host_timeout_for(self, parameters: Mapping[str, Any]) -> int:
+    def host_timeout_for(self, parameters: Mapping[str, Any], seconds_left: float | None = None) -> int:
         """``--host-timeout`` for this call: the estimate, never below the
-        constructor's ``host_timeout_s``."""
-        return max(self._host_timeout, self.estimate_seconds(parameters))
+        constructor's ``host_timeout_s``. With ``seconds_left`` (the time to the
+        deadline), it is also kept below the capped subprocess timeout: by
+        what the estimate leaves of it, at least ``DEADLINE_XML_MARGIN_S`` and
+        at most ``RUN_TIMEOUT_MARGIN_S``."""
+        host = max(self._host_timeout, self.estimate_seconds(parameters))
+        if seconds_left is None:
+            return host
+        run = self.run_timeout_for(parameters, seconds_left)
+        margin = min(RUN_TIMEOUT_MARGIN_S,
+                     max(DEADLINE_XML_MARGIN_S, run - self.estimate_seconds(parameters)))
+        return max(1, min(host, math.floor(run - margin)))
 
-    def run_timeout_for(self, parameters: Mapping[str, Any]) -> float:
+    def run_timeout_for(self, parameters: Mapping[str, Any], seconds_left: float | None = None) -> float:
         """Subprocess timeout for this call: always above ``--host-timeout``,
-        never below the constructor's ``run_timeout_s``."""
-        return max(self._run_timeout, float(self.host_timeout_for(parameters) + RUN_TIMEOUT_MARGIN_S))
+        never below the constructor's ``run_timeout_s``, and never past the
+        time left before the deadline when ``seconds_left`` is given."""
+        run = max(self._run_timeout,
+                  float(max(self._host_timeout, self.estimate_seconds(parameters)) + RUN_TIMEOUT_MARGIN_S))
+        return run if seconds_left is None else max(0.0, min(run, float(seconds_left)))
 
     # -- argv -----------------------------------------------------------------
     @staticmethod
@@ -600,15 +648,18 @@ class NmapTool:
         or an nmap octet range."""
         return argv_target_problem(target)
 
-    def build_argv(self, nmap: str, target: str, parameters: Mapping[str, Any]) -> list[str]:
+    def build_argv(self, nmap: str, target: str, parameters: Mapping[str, Any],
+                   host_timeout: int | None = None) -> list[str]:
         profile = parameters.get("profile", DEFAULT_PROFILE)
+        if host_timeout is None:
+            host_timeout = self.host_timeout_for(parameters)
         argv = [
             nmap,
             "-oX", "-",
             "--no-stylesheet",
             "-n",  # never resolve - target is always the gate-approved IP
             "--max-rate", str(self.max_rps),
-            "--host-timeout", f"{self.host_timeout_for(parameters)}s",
+            "--host-timeout", f"{host_timeout}s",
             *PROFILES[profile][0],
         ]
         if "ports" in parameters:
@@ -622,19 +673,25 @@ class NmapTool:
         return argv
 
     # -- run ------------------------------------------------------------------
-    def run(self, target: str, parameters: Mapping[str, Any], *, hostname: str | None = None) -> ToolOutput:
+    def run(self, target: str, parameters: Mapping[str, Any], *, hostname: str | None = None,
+            deadline: datetime | None = None) -> ToolOutput:
         try:
-            return self._run(target, parameters, hostname)
+            return self._run(target, parameters, hostname, deadline)
         except Exception as exc:  # a wrapper bug must not kill the loop
             return _error("wrapper_error", f"{type(exc).__name__}: {exc}")
 
-    def _run(self, target: str, parameters: Mapping[str, Any], hostname: str | None = None) -> ToolOutput:
+    def _run(self, target: str, parameters: Mapping[str, Any], hostname: str | None = None,
+             deadline: datetime | None = None) -> ToolOutput:
         problem = self.validate_parameters(parameters) or self.target_problem(target)
         if problem:
             return _error("invalid_input", problem)
         too_slow = self._too_slow(parameters)  # the toolbox refuses this first (refusal_for)
         if too_slow:
             return _error(PROFILE_TOO_SLOW, too_slow)
+        left = seconds_left(deadline, self._clock()) if deadline is not None else None
+        too_long = self._too_long(parameters, left) if left is not None else None
+        if too_long:  # the toolbox refuses this first (window_refusal)
+            return _error(WINDOW_TOO_SHORT, too_long)
         profile = parameters.get("profile", DEFAULT_PROFILE)
         port_count = self.port_count(parameters)
         try:
@@ -642,9 +699,10 @@ class NmapTool:
         except FileNotFoundError as exc:
             return _error("nmap_not_found", str(exc))
         raw_nmap, privileged = self._privilege()
-        argv = self.build_argv(raw_nmap or nmap, target, parameters)
-        host_timeout = self.host_timeout_for(parameters)
-        run_timeout = self.run_timeout_for(parameters)
+        host_timeout = self.host_timeout_for(parameters, left)
+        run_timeout = self.run_timeout_for(parameters, left)
+        capped = left is not None and run_timeout < self.run_timeout_for(parameters)
+        argv = self.build_argv(raw_nmap or nmap, target, parameters, host_timeout)
 
         try:
             if raw_nmap:
@@ -653,6 +711,9 @@ class NmapTool:
                 proc = self._runner(argv, run_timeout)
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout if isinstance(exc.stdout, bytes) else b""
+            if capped:
+                return _error(DEADLINE_REACHED, f"nmap was stopped at its deadline after {run_timeout:.0f}s",
+                              raw=partial.decode("utf-8", errors="replace"))
             return _error("timeout", f"nmap did not finish within {run_timeout:.0f}s",
                           raw=partial.decode("utf-8", errors="replace"))
         except FileNotFoundError:

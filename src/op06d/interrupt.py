@@ -25,6 +25,14 @@ outcome do not swallow a stop.
 Code that runs a tool or calls the model uses the module-level helpers
 (``checkpoint``, ``interruptible``, ``tracking``); with no controller active
 (a library caller, a test) they do nothing.
+
+Deadline: ``deadline_guard(seconds)`` is the hard backstop for an action's
+time limit (``op06d.tools.GatedToolbox``: the authorization window end, or the
+LLM planner's wall-clock end). When the seconds run out it terminates every
+process registered with ``tracking`` inside it, through the same
+terminate-then-kill path as an operator stop, and a process started after that
+is stopped at once. It works with or without a stop controller. Unlike a
+stop, it raises nothing: ``fired`` tells the toolbox the action was cut off.
 """
 
 from __future__ import annotations
@@ -40,8 +48,8 @@ from typing import Any, Callable, ContextManager, Iterator, Protocol
 from op06d.activity import format_line, paint, use_colour
 
 __all__ = [
-    "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController",
-    "active", "checkpoint", "interruptible", "tracking",
+    "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
+    "active", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "tracking",
 ]
 
 EXIT_CODES = {signal.SIGINT: 130, signal.SIGTERM: 143}
@@ -112,6 +120,7 @@ def _say(at: datetime, text: str) -> None:
 
 
 _active: StopController | None = None
+_deadline: DeadlineGuard | None = None
 
 
 class StopController:
@@ -189,21 +198,66 @@ class StopController:
             self._procs.discard(proc)
 
     def _stop_process(self, proc: Process) -> None:
-        try:
-            proc.terminate()
-        except OSError:
-            return
+        _terminate(proc, self.grace)
 
-        def kill() -> None:
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
 
-        timer = threading.Timer(self.grace, kill)
-        timer.daemon = True
-        timer.start()
+def _terminate(proc: Process, grace: float) -> None:
+    """Terminate ``proc``, and kill it if it is still running after ``grace`` seconds."""
+    try:
+        proc.terminate()
+    except OSError:
+        return
+
+    def kill() -> None:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    timer = threading.Timer(grace, kill)
+    timer.daemon = True
+    timer.start()
+
+
+class DeadlineGuard:
+    """Stops the tool processes of one action when its time runs out."""
+
+    def __init__(self, seconds: float, *, grace: float = TERMINATE_GRACE_S) -> None:
+        self.grace = grace
+        self.fired = False
+        self._lock = threading.Lock()
+        self._procs: set[Process] = set()
+        self._timer: threading.Timer | None = None
+        if seconds <= 0:
+            self.fired = True
+        else:
+            self._timer = threading.Timer(seconds, self.fire)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def fire(self) -> None:
+        """The time is up: stop every tracked process."""
+        with self._lock:
+            self.fired = True
+            procs = list(self._procs)
+        for proc in procs:
+            _terminate(proc, self.grace)
+
+    def cancel(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+
+    def add(self, proc: Process) -> None:
+        with self._lock:
+            self._procs.add(proc)
+            fired = self.fired
+        if fired:
+            _terminate(proc, self.grace)
+
+    def discard(self, proc: Process) -> None:
+        with self._lock:
+            self._procs.discard(proc)
 
 
 # -- helpers for the code that runs tools and calls the model ---------------------
@@ -223,6 +277,34 @@ def interruptible() -> ContextManager[None]:
     return _active.interruptible() if _active is not None else nullcontext()
 
 
-def tracking(proc: Process) -> ContextManager[None]:
-    """Register a tool process, so a stop terminates it."""
-    return _active.tracking(proc) if _active is not None else nullcontext()
+@contextmanager
+def tracking(proc: Process) -> Iterator[None]:
+    """Register a tool process, so a stop, or the action's deadline, terminates it."""
+    guard = _deadline
+    if guard is not None:
+        guard.add(proc)
+    try:
+        with (_active.tracking(proc) if _active is not None else nullcontext()):
+            yield
+    finally:
+        if guard is not None:
+            guard.discard(proc)
+
+
+@contextmanager
+def deadline_guard(seconds: float, *, grace: float = TERMINATE_GRACE_S) -> Iterator[DeadlineGuard]:
+    """The hard backstop for one action: after ``seconds``, every process it
+    registered with ``tracking`` is terminated (and killed after ``grace``)."""
+    global _deadline
+    guard = DeadlineGuard(seconds, grace=grace)
+    previous, _deadline = _deadline, guard
+    try:
+        yield guard
+    finally:
+        _deadline = previous
+        guard.cancel()
+
+
+def deadline_reached() -> bool:
+    """True when the current action's deadline guard has fired."""
+    return _deadline is not None and _deadline.fired

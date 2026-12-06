@@ -65,6 +65,9 @@ EVENT_RUN_STARTED = "run_started"
 EVENT_ACTION_INTERRUPTED = "action_interrupted"
 # The operator stopped the run (SIGINT or SIGTERM); the run is closed as interrupted.
 EVENT_RUN_INTERRUPTED = "run_interrupted"
+# An action was stopped at its deadline (the authorization window end, or the
+# LLM planner's wall-clock end); its action_executed entry follows.
+EVENT_DEADLINE_REACHED = "deadline_reached"
 # The operator's answer at the run brief, before any action: RUN NOW (allowed)
 # or EXIT (not allowed), where it came from, and the plan it covered.
 EVENT_RUN_BRIEF = "run_brief"

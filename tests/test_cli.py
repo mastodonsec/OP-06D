@@ -47,7 +47,7 @@ class FakeNmapTool:
     def risk_for(self, parameters):
         return Risk.INTRUSIVE if parameters.get("profile") == "aggressive" else Risk.ACTIVE_RECON
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((target, dict(parameters), hostname))
         findings = {
             "scanner": "nmap", "version": "7.93",
@@ -78,7 +78,7 @@ class FakeNucleiTool:
     def __init__(self):
         self.calls: list[tuple[str, dict, str | None]] = []
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((target, dict(parameters), hostname))
         findings = {
             "scanner": "nuclei", "templates_pin": "v10.5.1",
@@ -168,7 +168,7 @@ def test_run_engagement_end_to_end_produces_report_evidence_and_valid_audit_log(
 class MixedSeverityNucleiTool(FakeNucleiTool):
     """Three findings at three severities, so the count comparison covers more than info."""
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         out = super().run(target, parameters, hostname=hostname)
         base = out.findings["findings"][0]
         out.findings["findings"] = [

@@ -77,7 +77,7 @@ class FakeNmap:
     destructive = False
     allowed_parameters = frozenset({"profile", "ports"})
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         ports = [int(p) for p in str(parameters.get("ports") or "80").split(",")]
         return ToolOutput({
             "scanner": "nmap", "version": "7.93",

@@ -104,6 +104,39 @@ Times are compared as timezone-aware instants. The engagement loader already nor
 file's window to UTC, and the clock may use any offset. A naive clock value, a clock
 that raises, or a non-datetime result denies.
 
+## The window bounds every action
+
+The gate decides when an action starts; the window end also bounds how long it
+runs. No tool sends traffic at or after `end`.
+
+- **Deadline.** Each action's deadline is the window end. With the LLM
+  planner it is capped by the run's wall-clock end (`--max-wall-clock` from the
+  start of the planner loop). `GatedToolbox` reads the time on the gate's
+  clock and gives the tool a budget: the time to the deadline less 3 s, so
+  stopping a tool (terminate, then kill after 3 s) is over by the deadline.
+- **Refused if it would not fit.** Before the gate, a tool may refuse an
+  action that would not finish in that budget: `window_too_short`. nmap
+  refuses when its estimate is longer than the budget; nuclei refuses with
+  less than 90 s left. Like `profile_too_slow`, the refusal is audited as a
+  denied `gate_decision`, takes no rate slot, asks for no approval, and is
+  shown by `op06d plan` and the run brief. An action that waited for operator
+  approval is checked again before it runs. Once the window has closed, the
+  gate's own window denial applies (`outside authorized window`).
+- **Timeouts capped.** The wrappers cap their timeouts at the budget (see
+  [nmap-tool.md](nmap-tool.md#host-timeouts-and-timeout-sizing) and
+  [nuclei-tool.md](nuclei-tool.md#the-window-bounds-every-call)).
+- **Stopped at the deadline.** If a tool is still running when the budget runs
+  out, its processes are terminated at once, through the same path an operator
+  stop uses. The action ends with status `deadline_reached`: a
+  `deadline_reached` audit entry, then `action_executed`, and its partial output
+  is not used. The report lists it in Assessment coverage and Limitations, and
+  the Executive Summary counts it as incomplete coverage.
+- **Audit.** Every executed action's `action_executed` detail carries
+  `deadline=<time> seconds_left=<n>`.
+
+Plan the window with margin: an action has to fit in the time left when it
+starts, so the last minutes of a window run only short actions, or none.
+
 ## Rate semantics
 
 A sliding one-second log: at most `max_rps` actions are admitted in **any**
@@ -171,11 +204,7 @@ uv run --extra dev pytest tests/test_gate.py
   `max_rps` (the nmap and nuclei wrappers do). Otherwise the cap limits how often scans start, not
   packets per second. A `cost` parameter could be added if needed.
 - Gate state is in memory: restarting the process resets the rate history.
-- The window is checked at decision time. A long-running action started just
-  before `end` is not cancelled when the window ends; it is bounded by its
-  tool's own timeouts (nmap: the sized `--host-timeout` and the subprocess
-  timeout, see [nmap-tool.md](nmap-tool.md#host-timeouts-and-timeout-sizing);
-  nuclei: `run_timeout_s`, default 900 s). The orchestrator checks the window
-  again before the next LLM call and action (see
-  [orchestrator.md](orchestrator.md#known-limits)).
+- The hard stop at the deadline reaches tool processes started through the
+  shared runner (`op06d.tools.run_subprocess`). A tool that sends traffic any
+  other way must stop itself by the `deadline` it is given.
 - Single process; no cross-process rate sharing.

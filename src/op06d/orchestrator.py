@@ -16,6 +16,12 @@ Properties this module is built around:
   re-proposing a refused action is short-circuited.
 * Bounded: hard iteration cap, window checked before every LLM call, operator
   stop, consecutive planner-failure cap, context-size cap.
+* Time: each action's deadline is the window end capped by the run's
+  wall-clock end (``max_wall_clock_seconds`` from the start, on the injected
+  clock), passed to ``GatedToolbox.execute`` as ``not_after``. With less than
+  ``MIN_ACTION_SECONDS`` left before that, the loop asks for no further
+  action and does not run one it has been given: it ends as
+  ``window_ending`` (the window end is nearer) or ``max_wall_clock``.
 * Enforcement is outside the model. Nothing the model emits can widen scope,
   extend the window or raise the rate; it only proposes.
 * Every iteration, decision, approval, execution and the termination reason is
@@ -34,7 +40,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
@@ -45,7 +51,14 @@ from op06d.gate import DENIED_AUDIT, DENIED_LIMITS, DENIED_WINDOW
 from op06d.limits import evaluate_window
 from op06d.llm import LLMError, LLMRefused, Usage
 from op06d.sanitize import BLOCK_NAME, UNTRUSTED_DATA_NOTICE
-from op06d.tools import ExecutionResult, GatedToolbox, Outcome, ToolAction
+from op06d.tools import (
+    DEADLINE_STOP_LEAD_S,
+    MIN_ACTION_SECONDS,
+    ExecutionResult,
+    GatedToolbox,
+    Outcome,
+    ToolAction,
+)
 
 MAX_ITERATIONS_HARD_LIMIT = 1_000
 MAX_REPLY_CHARS = 20_000
@@ -81,6 +94,7 @@ class Termination(str, Enum):
     MODEL_FAILURE = "model_failure"
     MODEL_REFUSED = "model_refused"
     INTERRUPTED = "interrupted"  # the operator stopped the run (SIGINT/SIGTERM)
+    WINDOW_ENDING = "window_ending"  # too little time left in the window for another action
 
 
 @dataclass(frozen=True)
@@ -372,6 +386,7 @@ class Orchestrator:
         self._in_tokens = 0
         self._out_tokens = 0
         self._started: float | None = None
+        self._wall_end: datetime | None = None
         self._begun = 0  # iterations that reached the model call
 
     # ---- helpers ----
@@ -452,6 +467,21 @@ class Orchestrator:
         except Exception:
             return True
 
+    def _time_short(self) -> Termination | None:
+        """``window_ending`` or ``max_wall_clock`` when less than
+        ``MIN_ACTION_SECONDS`` are left before the nearer of the window end and
+        the wall-clock end; None while an action still fits."""
+        try:
+            now = self._now()
+            end = self._engagement.authorization.window[1]
+            which = Termination.WINDOW_ENDING
+            if self._wall_end is not None and self._wall_end < end:
+                end, which = self._wall_end, Termination.MAX_WALL_CLOCK
+            left = (end - now).total_seconds() - DEADLINE_STOP_LEAD_S
+            return which if left < MIN_ACTION_SECONDS else None
+        except Exception:
+            return Termination.GATE_UNUSABLE
+
     def _estimate_input(self, messages: list[dict[str, str]]) -> int:
         chars = len(self.system_prompt) + sum(len(m["content"]) for m in messages)
         return chars // CHARS_PER_TOKEN + 1
@@ -515,6 +545,8 @@ class Orchestrator:
         self._actions = self._in_tokens = self._out_tokens = 0
         try:
             self._started = self._monotonic()
+            limit = self._limits.max_wall_clock_seconds
+            self._wall_end = None if limit is None else self._now() + timedelta(seconds=limit)
         except Exception:
             return self._end(Termination.GATE_UNUSABLE, steps, 0)
 
@@ -527,6 +559,9 @@ class Orchestrator:
                 return self._end(closed, steps, n - 1)
             if self._clock_exceeded():
                 return self._end(Termination.MAX_WALL_CLOCK, steps, n - 1)
+            short = self._time_short()
+            if short:
+                return self._end(short, steps, n - 1)
             cap = self._reply_cap(self._estimate_input(messages))
             if isinstance(cap, Termination):
                 return self._end(cap, steps, n - 1)
@@ -605,6 +640,9 @@ class Orchestrator:
 
             if self._clock_exceeded():
                 return self._end(Termination.MAX_WALL_CLOCK, steps, n)
+            short = self._time_short()  # the model call used some of the time
+            if short:
+                return self._end(short, steps, n)
 
             fp = _fingerprint(action)
             if fp in refused:
@@ -667,7 +705,7 @@ class Orchestrator:
         the same action (bounded). Any other outcome is returned as is."""
         attempts = 0
         while True:
-            result = self._toolbox.execute(action, iteration=n)
+            result = self._toolbox.execute(action, iteration=n, not_after=self._wall_end)
             if result.outcome is not Outcome.RATE_LIMITED or attempts >= self._max_rate_retries:
                 return result
             attempts += 1

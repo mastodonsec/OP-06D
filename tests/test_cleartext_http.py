@@ -344,7 +344,7 @@ class FakeNmapTool:
     def risk_for(self, parameters):
         return Risk.ACTIVE_RECON
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         findings = {"scanner": "nmap", "version": "7.93",
                     "hosts": [{"status": "up", "addresses": [{"address": target, "type": "ipv4"}],
                                "ports": self.ports}]}
@@ -363,7 +363,7 @@ class FakeNucleiTool:
     def __init__(self, path: str, tags: tuple[str, ...]):
         self.path, self.tags = path, tags
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         hit = {"template_id": "fake-hit", "name": "Fake hit", "severity": "info", "tags": list(self.tags),
                "description": "", "type": "http", "host": target, "matched_at": f"http://{target}{self.path}",
                "ip": target, "matcher_name": "", "extracted": [], "references": [], "cve": "",

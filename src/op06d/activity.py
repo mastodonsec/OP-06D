@@ -472,6 +472,10 @@ class ActivityStream:
             self._starts.pop(it, None)
             self._audit(e, "stop", f"{label} {tool} {target}: {reason}", outcome="interrupted", colour="red",
                         **common)
+        elif ev == "deadline_reached":
+            self._stop_heartbeat()
+            self._audit(e, "deadline", f"{label} {tool} {target}: {reason}", outcome="deadline_reached",
+                        colour="red", deadline=p.get("deadline"), deadline_of=p.get("deadline_of"), **common)
         elif ev == "loop_terminated":
             stats = " ".join(f"{k}={p[k]}" for k in ("actions", "input_tokens", "output_tokens") if k in p)
             self._audit(e, "end", f"planner stopped: {reason} (iterations={it}{' ' + stats if stats else ''})",

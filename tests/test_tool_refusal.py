@@ -68,7 +68,7 @@ class FakeTool:
         if refusal is not None:
             self.refusal_for = refusal
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((target, dict(parameters)))
         return ToolOutput({"ok": True}, raw="raw", status="ok")
 

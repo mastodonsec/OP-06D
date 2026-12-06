@@ -83,7 +83,7 @@ class FakeNmap:
     def risk_for(self, parameters):
         return Risk.INTRUSIVE if parameters.get("profile") == "aggressive" else Risk.ACTIVE_RECON
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((target, dict(parameters)))
         findings = {
             "scanner": "nmap", "version": "7.93",
@@ -547,7 +547,7 @@ class StoppingNmap(FakeNmap):
         super().__init__()
         self.stop_on = stop_on
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         if self.stop_on is not None and len(self.calls) + 1 == self.stop_on:
             raise KeyboardInterrupt
         if parameters.get("ports") == "fail":

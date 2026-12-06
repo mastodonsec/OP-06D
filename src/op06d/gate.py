@@ -106,6 +106,11 @@ class Gate:
         except Exception as exc:
             self._config_error = f"{type(exc).__name__}: {exc}"
 
+    def now(self) -> datetime:
+        """The gate's clock: the time its window decisions are made at. The
+        toolbox sizes each action's deadline by the same clock."""
+        return self._now()
+
     def check(self, target: object, *, audit: AuditSink) -> GateDecision:
         """Decide, audit, return. Never raises."""
         try:

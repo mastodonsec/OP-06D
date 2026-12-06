@@ -121,6 +121,12 @@ write-method template is ever selectable in the default pass, synthetic-tree
 tested so it is not vacuous. Loading the bundled list is fail-closed: if it
 cannot be read/parsed, every run is refused (``method_exclusions_unavailable``)
 rather than silently running without the backstop.
+
+The authorization window bounds every call (``op06d.tools``, "Deadline"): the
+subprocess timeout is capped at the time left before the call's deadline, and
+a call with less than ``MIN_RUN_SECONDS`` left is refused as
+``window_too_short`` (``window_refusal``, before the gate; ``_run`` refuses it
+again). A run cut off by the capped timeout ends as ``deadline_reached``.
 """
 
 from __future__ import annotations
@@ -132,19 +138,29 @@ import re
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from op06d.engagement import PUBLIC_INTERACTSH_DOMAINS, Engagement
 from op06d.tools import (
+    DEADLINE_REACHED,
+    WINDOW_TOO_SHORT,
     ProcessResult,
     Risk,
     ToolOutput,
     argv_target_problem,
     clip as _clip,
     run_subprocess,
+    seconds_left,
     tool_error as _error,
 )
+
+# The least time left before the deadline that a call is started with. The
+# default-tag selection against one host took 49 s at the median and 63 s at
+# the 95th percentile over 156 lab runs (2 took more than 90 s); with less
+# time, most calls would be cut off and report a partial scan.
+MIN_RUN_SECONDS = 90
 
 # --- curated vocabulary -----------------------------------------------------
 
@@ -464,6 +480,7 @@ class NucleiTool:
         runner: Callable[..., ProcessResult] = run_subprocess,
         which: Callable[[str], str | None] = shutil.which,
         isdir: Callable[[str], bool] = os.path.isdir,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         if isinstance(max_rps, bool) or not isinstance(max_rps, int) or max_rps < 1:
             raise ValueError(f"max_rps must be a positive integer, got {max_rps!r}")
@@ -524,6 +541,7 @@ class NucleiTool:
         self._run_timeout = float(run_timeout_s)
         self._request_timeout = int(request_timeout_s)
         self._runner, self._which, self._isdir = runner, which, isdir
+        self._clock = clock
         # A deterministic, no-I/O placeholder so build_argv() always
         # shows a wrapper-owned -config even when called directly, without
         # ever touching the filesystem itself (build_argv stays pure). The
@@ -627,6 +645,24 @@ class NucleiTool:
             self._curated[i] >= Risk.EXPLOIT for i in parameters.get("template_ids", []) or []
         )
 
+    def window_refusal(self, parameters: Mapping[str, Any], seconds_left: float) -> str | None:
+        """Refused before the gate and the approval prompt: less than
+        ``MIN_RUN_SECONDS`` left before the deadline."""
+        short = self._too_short(seconds_left)
+        return f"{WINDOW_TOO_SHORT}: {short}" if short else None
+
+    @staticmethod
+    def _too_short(seconds_left: float) -> str | None:
+        if seconds_left >= MIN_RUN_SECONDS:
+            return None
+        return (f"nuclei needs at least {MIN_RUN_SECONDS}s, but only {max(0, int(seconds_left))}s are "
+                "left before the deadline, so nuclei was not started. Plan a longer window.")
+
+    def run_timeout_for(self, seconds_left: float | None = None) -> float:
+        """Subprocess timeout: ``run_timeout_s``, capped at the time left
+        before the deadline when ``seconds_left`` is given."""
+        return self._run_timeout if seconds_left is None else max(0.0, min(self._run_timeout, seconds_left))
+
     # -- argv -----------------------------------------------------------------
     @staticmethod
     def target_problem(target: object) -> str | None:
@@ -698,16 +734,24 @@ class NucleiTool:
         return argv
 
     # -- run ------------------------------------------------------------------
-    def run(self, target: str, parameters: Mapping[str, Any], *, hostname: str | None = None) -> ToolOutput:
+    def run(self, target: str, parameters: Mapping[str, Any], *, hostname: str | None = None,
+            deadline: datetime | None = None) -> ToolOutput:
         try:
-            return self._run(target, parameters, hostname)
+            return self._run(target, parameters, hostname, deadline)
         except Exception as exc:  # a wrapper bug must not kill the loop
             return _error("wrapper_error", f"{type(exc).__name__}: {exc}")
 
-    def _run(self, target: str, parameters: Mapping[str, Any], hostname: str | None = None) -> ToolOutput:
+    def _run(self, target: str, parameters: Mapping[str, Any], hostname: str | None = None,
+             deadline: datetime | None = None) -> ToolOutput:
         problem = self.validate_parameters(parameters) or self.target_problem(target)
         if problem:
             return _error("invalid_input", problem)
+        left = seconds_left(deadline, self._clock()) if deadline is not None else None
+        short = self._too_short(left) if left is not None else None
+        if short:  # the toolbox refuses this first (window_refusal)
+            return _error(WINDOW_TOO_SHORT, short)
+        run_timeout = self.run_timeout_for(left)
+        capped = run_timeout < self._run_timeout
         if self._write_method_exclusion_ids is None:
             # Fail-closed. Without the exclusion list we cannot
             # guarantee a write-method template can't run - refuse the
@@ -754,10 +798,13 @@ class NucleiTool:
                 argv = self.build_argv(nuclei, target, parameters, hostname, config_path=config_path)
                 env = {"PATH": os.environ.get("PATH", ""), "HOME": scrubbed_home,
                        "XDG_CONFIG_HOME": scrubbed_home}
-                proc = self._runner(argv, self._run_timeout, env=env)
+                proc = self._runner(argv, run_timeout, env=env)
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout if isinstance(exc.stdout, bytes) else b""
-            return _error("timeout", f"nuclei did not finish within {self._run_timeout:.0f}s",
+            if capped:
+                return _error(DEADLINE_REACHED, f"nuclei was stopped at its deadline after {run_timeout:.0f}s",
+                              raw=partial.decode("utf-8", errors="replace"))
+            return _error("timeout", f"nuclei did not finish within {run_timeout:.0f}s",
                           raw=partial.decode("utf-8", errors="replace"))
         except FileNotFoundError:
             return _error("nuclei_not_found", f"could not execute {nuclei!r}; refusing to run")

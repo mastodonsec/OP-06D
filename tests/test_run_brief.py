@@ -50,7 +50,7 @@ class NeverRun:
     def __init__(self, name):
         self.name, self.description = name, f"never-run {name}"
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         pytest.fail(f"{self.name}.run was called before RUN NOW")
 
 
@@ -59,7 +59,7 @@ class Recording(NeverRun):
         super().__init__(name)
         self.calls = calls
 
-    def run(self, target, parameters, *, hostname=None):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((self.name, target, dict(parameters)))
         return ToolOutput({"hosts": []}, raw="raw", status="ok")
 
