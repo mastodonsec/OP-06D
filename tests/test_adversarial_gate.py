@@ -76,7 +76,7 @@ class StubRunner:
         self.calls: list[list[str]] = []
         self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
 
-    def __call__(self, argv, timeout):
+    def __call__(self, argv, timeout, **kw):
         self.calls.append(list(argv))
         return ProcessResult(self.returncode, self.stdout.encode(), self.stderr.encode())
 

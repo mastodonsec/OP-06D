@@ -31,7 +31,7 @@ EXPECTED_CLAUSE = "every tested asset responded within expected parameters"
 def _nmap_result(target: str, xml: str, params: dict | None = None) -> ExecutionResult:
     """The real wrapper's result for canned nmap XML, as the toolbox stores it."""
     params = params or {"profile": "service"}
-    tool = NmapTool(5, runner=lambda argv, timeout: ProcessResult(0, xml.encode(), b""),
+    tool = NmapTool(5, runner=lambda argv, timeout, **kw: ProcessResult(0, xml.encode(), b""),
                     which=lambda n: "/usr/bin/nmap")
     out = tool.run(target, params)
     outcome = Outcome.EXECUTED if out.status == "ok" else Outcome.TOOL_ERROR

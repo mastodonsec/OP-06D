@@ -354,6 +354,16 @@ wrapper runs it with `NMAP_PRIVILEGED=1`, only when the process is not root,
 NET_ADMIN; otherwise the plain nmap runs. The probe is injectable
 (`NmapTool(privilege=...)`), so tests do not depend on who runs them.
 
+**Environment.** nmap's whole environment is built by
+`op06d.tools.tool_environment`: only `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`,
+`TMPDIR`, `TEMP`, `TMP` and, on Windows, `SYSTEMROOT`, `WINDIR` and `PATHEXT`
+are copied from OP-06D's environment (each only when set). `HOME` is a fresh,
+empty directory created for the run and removed after it, so no `~/.nmap` can
+change nmap's data files or NSE scripts. `NMAP_PRIVILEGED=1` is added when the
+capable copy runs, and `NMAP_PRIVILEGED` is passed on as set when the operator
+set it (the privilege probe then counts nmap as privileged). Nothing else
+reaches nmap: no API key, token, proxy variable or `NMAPDIR`.
+
 **OS detection.** The `aggressive` profile implies `-O` (OS detection), which
 needs root/raw-socket privileges. Running unprivileged, nmap falls back to a
 connect scan and simply omits OS detection, still exiting 0 with valid XML

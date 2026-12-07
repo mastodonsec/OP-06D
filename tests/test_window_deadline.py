@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -322,7 +323,7 @@ class SleepingTool:
 
     def run(self, target, parameters, *, hostname=None, deadline=None):
         try:
-            run_subprocess([sys.executable, "-c", "import time; time.sleep(60)"], 120)
+            run_subprocess([sys.executable, "-c", "import time; time.sleep(60)"], 120, env=dict(os.environ))
         except subprocess.TimeoutExpired:
             pass  # the toolbox reports the deadline whatever the tool returns
         finally:

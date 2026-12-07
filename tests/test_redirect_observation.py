@@ -205,7 +205,7 @@ class FixtureRunner:
     def __init__(self, xml: str):
         self.xml, self.calls = xml, []
 
-    def __call__(self, argv, timeout):
+    def __call__(self, argv, timeout, **kw):
         self.calls.append(list(argv))
         return ProcessResult(0, self.xml.encode(), b"")
 

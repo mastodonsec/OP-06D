@@ -591,7 +591,7 @@ def test_a_stop_kills_what_the_tool_started(tmp_path):
     started = time.monotonic()
     with interrupt.deadline_guard(1.0, grace=1.0) as guard:
         with pytest.raises(subprocess.TimeoutExpired):
-            run_subprocess([sys.executable, "-c", FORKING_HELPER, str(pid_file)], 30)
+            run_subprocess([sys.executable, "-c", FORKING_HELPER, str(pid_file)], 30, env=dict(os.environ))
     assert guard.fired
     assert time.monotonic() - started < 20  # communicate() did not wait for the grandchild's sleep
     grandchild = int(pid_file.read_text())
@@ -602,7 +602,7 @@ def test_a_stop_kills_what_the_tool_started(tmp_path):
 def test_tool_processes_are_recorded_while_they_run(tmp_path):
     seen, cleared = [], []
     with children.recording(lambda **kw: seen.append(kw) or len(seen), cleared.append):
-        run_subprocess([sys.executable, "-c", "pass"], 30)
+        run_subprocess([sys.executable, "-c", "pass"], 30, env=dict(os.environ))
     [record] = seen
     assert record["tool"] == os.path.basename(sys.executable) and record["pgid"] == record["pid"]
     if sys.platform.startswith("linux"):
@@ -614,14 +614,14 @@ def test_tool_processes_are_recorded_while_they_run(tmp_path):
 def test_a_tool_process_dies_when_op06d_is_killed(tmp_path):
     pid_file = tmp_path / "tool.pid"
     script = f"""
-import sys
+import os, sys
 from op06d import children
 from op06d.tools import run_subprocess
 def start(**kw):
     with open({str(pid_file)!r}, "w") as f:
         f.write(str(kw["pid"]))
 with children.recording(start, lambda token: None):
-    run_subprocess([sys.executable, "-c", "import time; time.sleep(60)"], 120)
+    run_subprocess([sys.executable, "-c", "import time; time.sleep(60)"], 120, env=dict(os.environ))
 """
     env = {**os.environ, "PYTHONPATH": SRC}
     parent = subprocess.Popen([sys.executable, "-c", script], env=env)

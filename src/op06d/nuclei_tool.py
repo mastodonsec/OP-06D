@@ -55,9 +55,10 @@ configure one - lab run C, clean), and ``run`` executes nuclei with ``HOME``
 and ``XDG_CONFIG_HOME`` pointed at a fresh, per-run, auto-cleaned-up temporary
 directory instead of the real one (lab run E confirmed scrubbing the
 environment, not ignoring a hostile ``HTTP_PROXY``, is what actually matters -
-nuclei does not honor a proxy env var on its own). ``op06d.tools.
-run_subprocess`` gained an ``env=`` parameter for this; nmap's call path does
-not use it and is unaffected.
+nuclei does not honor a proxy env var on its own). The environment is built by
+``op06d.tools.tool_environment`` (an allowlist of OP-06D's own variables, no
+API key, token or proxy setting) plus ``XDG_CONFIG_HOME``; the directory comes
+from ``op06d.tools.tool_home``, as nmap's ``HOME`` does.
 
 Resolve-once DNS: this wrapper has no header flag to disable nuclei's own
 DNS the way nmap's ``-n`` does, so instead the toolbox never gives it a
@@ -153,7 +154,9 @@ from op06d.tools import (
     clip as _clip,
     run_subprocess,
     seconds_left,
+    tool_environment,
     tool_error as _error,
+    tool_home,
 )
 
 # The least time left before the deadline that a call is started with. The
@@ -787,7 +790,7 @@ class NucleiTool:
         # context manager's __exit__ still runs on every exception path
         # below, before it propagates.
         try:
-            with tempfile.TemporaryDirectory(prefix="op06d-nuclei-home-") as scrubbed_home:
+            with tool_home("nuclei") as scrubbed_home:
                 if self._config:
                     config_path = self._config  # the operator's own, unchanged
                 else:
@@ -796,8 +799,7 @@ class NucleiTool:
                         pass  # empty: validated safe against a hostile ambient config (lab Step 11 run C)
 
                 argv = self.build_argv(nuclei, target, parameters, hostname, config_path=config_path)
-                env = {"PATH": os.environ.get("PATH", ""), "HOME": scrubbed_home,
-                       "XDG_CONFIG_HOME": scrubbed_home}
+                env = tool_environment(home=scrubbed_home, extra={"XDG_CONFIG_HOME": scrubbed_home})
                 proc = self._runner(argv, run_timeout, env=env)
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout if isinstance(exc.stdout, bytes) else b""

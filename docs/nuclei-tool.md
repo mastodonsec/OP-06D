@@ -161,15 +161,19 @@ Two independent layers keep it out:
 - `run` executes nuclei with `HOME` and `XDG_CONFIG_HOME` pointed at that same
   per-run temporary directory instead of the real ones, so nuclei cannot find
   the ambient config or ignore-file even if `-config` were somehow bypassed.
-  `op06d.tools.run_subprocess` takes an `env=` parameter for this; it
-  defaults to `None` (inherit), which is what nmap's call path uses.
 
 The directory is created fresh for each `run()` call and removed afterward
-(`tempfile.TemporaryDirectory`, cleaned up even on a timeout or exec error) -
-nothing persists or leaks between runs. nuclei does not honor a hostile
-`HTTP_PROXY`/`HTTPS_PROXY` in the ambient environment on its own (RUNBOOK
-Step 11 runs D/E), so the wrapper scrubs `HOME`, not the whole environment -
-`PATH` is passed through so nuclei itself can be found and executed.
+(`op06d.tools.tool_home`, cleaned up even on a timeout or exec error) -
+nothing persists or leaks between runs.
+
+nuclei's whole environment is built by `op06d.tools.tool_environment`, the same
+builder nmap's uses: only `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`,
+`TEMP`, `TMP` and, on Windows, `SYSTEMROOT`, `WINDIR` and `PATHEXT` are copied
+from OP-06D's environment (each only when set), plus `HOME` and
+`XDG_CONFIG_HOME`. No API key, token or proxy variable (`HTTP_PROXY`,
+`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, in any case) reaches nuclei.
+`op06d.tools.run_subprocess` requires the environment (`env=`); it never
+inherits OP-06D's own.
 
 Note: `build_argv` called directly (without going through `run`) points
 `-config` at a deterministic placeholder path that does **not** exist on

@@ -44,7 +44,7 @@ OLD_REMEDY = "Rerun with fewer ports (the 'quick' profile or a 'ports' list) or 
 # --- helpers ----------------------------------------------------------------------
 
 def _nmap(xml: str) -> NmapTool:
-    return NmapTool(5, runner=lambda argv, timeout: ProcessResult(0, xml.encode(), b""),
+    return NmapTool(5, runner=lambda argv, timeout, **kw: ProcessResult(0, xml.encode(), b""),
                     which=lambda n: "/usr/bin/nmap")
 
 

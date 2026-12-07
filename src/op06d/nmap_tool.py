@@ -94,6 +94,11 @@ set holds both NET_RAW and NET_ADMIN (``--cap-add NET_RAW --cap-add
 NET_ADMIN``). Otherwise the plain nmap runs as before: executing a binary
 whose file capabilities exceed the bounding set fails outright, so the
 capable copy is never run without them.
+
+Environment: nmap runs with ``op06d.tools.tool_environment`` (the tool
+allowlist, no API key, token or proxy setting) and an empty per-run ``HOME``
+from ``op06d.tools.tool_home``, so no ``~/.nmap`` is read. ``NMAP_PRIVILEGED``
+is added for the capable copy, or passed on when the operator set it.
 """
 
 from __future__ import annotations
@@ -118,7 +123,9 @@ from op06d.tools import (
     clip as _clip,
     run_subprocess,
     seconds_left,
+    tool_environment,
     tool_error as _error,
+    tool_home,
 )
 
 # --- vocabulary -------------------------------------------------------------
@@ -704,11 +711,17 @@ class NmapTool:
         capped = left is not None and run_timeout < self.run_timeout_for(parameters)
         argv = self.build_argv(raw_nmap or nmap, target, parameters, host_timeout)
 
+        # nmap gets only the tool allowlist and an empty per-run HOME (no ~/.nmap
+        # can change its data files or NSE scripts). NMAP_PRIVILEGED reaches it with
+        # the capable copy, or when the operator set it (probe_nmap_privilege counts on it).
+        extra: dict[str, str] = {}
+        if raw_nmap:
+            extra["NMAP_PRIVILEGED"] = "1"
+        elif "NMAP_PRIVILEGED" in os.environ:
+            extra["NMAP_PRIVILEGED"] = os.environ["NMAP_PRIVILEGED"]
         try:
-            if raw_nmap:
-                proc = self._runner(argv, run_timeout, env={**os.environ, "NMAP_PRIVILEGED": "1"})
-            else:
-                proc = self._runner(argv, run_timeout)
+            with tool_home("nmap") as home:
+                proc = self._runner(argv, run_timeout, env=tool_environment(home=home, extra=extra))
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout if isinstance(exc.stdout, bytes) else b""
             if capped:
