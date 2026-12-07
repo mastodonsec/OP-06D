@@ -32,8 +32,11 @@ Tags: `<version>` and `<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`. Pin by digest
   nuclei process, closes the run as `interrupted`, writes the partial report and
   exits with 130 (SIGINT) or 143 (SIGTERM), well inside `docker stop`'s default
   10 seconds; `docker stop -t <seconds>` allows longer, for a PDF report. A second
-  signal makes it exit at once. See
-  [Stopping a run](operator-runbook.md#stopping-a-run).
+  signal makes it exit at once and leaves the run `running`; `op06d runs --close`
+  closes it later. Each tool runs in its own process group, which a stop signals as a
+  whole, and dies with SIGKILL if op06d is killed. See
+  [Stopping a run](operator-runbook.md#stopping-a-run) and
+  [Closing a run left running](operator-runbook.md#closing-a-run-left-running).
 - **Baked toolchain.** `op06d run` (and `op06d plan`) uses the image's template
   directory, and `run` records the image's nmap, nuclei and template versions in the report, so you
   pass none of `--template-dir`, `--templates-pin`, `--nmap-version`,

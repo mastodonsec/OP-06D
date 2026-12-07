@@ -41,28 +41,38 @@ import hashlib
 import json
 import os
 import posixpath
+import sqlite3
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from op06d import children
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
 from op06d.approval import ConsoleApprover, enable_line_editing, read_line
 from op06d.audit import (
     EVENT_PLANNER_CONFIG,
     EVENT_RUN_BRIEF,
+    EVENT_RUN_FAILED,
     EVENT_RUN_INTERRUPTED,
+    EVENT_RUN_RECOVERED,
     EVENT_RUN_STARTED,
     AuditError,
     AuditLog,
+    read_log,
 )
+from op06d.closing import ClosedRun, close_run
 from op06d.engagement import Engagement, EngagementError, load_engagement
 from op06d.evidence import (
     STATUS_COMPLETED,
+    STATUS_CRASHED,
     STATUS_EXITED,
+    STATUS_FAILED,
+    STATUS_INCOMPLETE,
     STATUS_INTERRUPTED,
     STATUS_REFUSED,
+    STATUS_RUNNING,
     EvidenceError,
     EvidenceStore,
 )
@@ -77,15 +87,14 @@ from op06d.llm import (
     build_llm,
     validate_local_endpoint,
 )
-from op06d.normalize import Finding, SeverityMapping, apply_nmap_severity_rules, normalize_execution_result
-from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN
+from op06d.normalize import SeverityMapping, normalize_execution_result
+from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN, status_for
 from op06d.preflight import Preflight, compute_preflight, llm_summary, preflight_for, render_preflight
 from op06d.redaction import scrub_text
-from op06d.report import SEVERITY_ORDER, build_report
+from op06d.report import SEVERITY_ORDER
 from op06d.resolve import Resolver, system_resolver
 from op06d.severity_mapping import DEFAULT_SEVERITY_MAPPING_PATH, SeverityMappingError, load_severity_mapping
 from op06d.targets import Preview, TargetPlan, plan_targets
-from op06d.report_render import NoPdfBackendAvailable, render_html, render_pdf
 from op06d.toolchain import ToolchainError, load_toolchain, resolve_run_toolchain, version_text
 from op06d.tools import (
     ApprovalHook,
@@ -212,6 +221,38 @@ class RunSummary:
     status: str = STATUS_COMPLETED
     interrupted: Stop | None = None  # the operator stop that ended the run, if any
     brief: dict | None = None  # the run brief's answer (the run_brief audit entry's parameters)
+    # The operator stop received during the run, even one that came after the run
+    # was closed (then the status is the run's own and the exit status the stop's).
+    stop_requested: Stop | None = None
+
+    @property
+    def exit_code(self) -> int:
+        stop = self.interrupted or self.stop_requested
+        if stop is not None:
+            return stop.exit_code
+        return EXIT_CODE_EXITED if self.status == STATUS_EXITED else 0
+
+
+_ERROR_CHARS = 300
+
+
+def _one_line(exc: BaseException) -> str:
+    """An exception as one scrubbed line: its class and message, clipped."""
+    text = " ".join(scrub_text(str(exc)).split())
+    text = f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+    return text if len(text) <= _ERROR_CHARS else text[:_ERROR_CHARS - 3] + "..."
+
+
+def _annotate(exc: BaseException, run_id: str, report: Path | None, *, closed: bool) -> None:
+    """Attach the run to an exception leaving run_engagement, for the error line."""
+    try:
+        exc.op06d_run = (run_id, report, closed)  # type: ignore[attr-defined]
+    except (AttributeError, TypeError):
+        pass
+
+
+def _close_command(db: Path | str, run_id: str) -> str:
+    return f"op06d runs --db {db} --close {run_id}"
 
 
 def _select_approver(
@@ -495,6 +536,18 @@ def run_engagement(
 
     db_path = out_dir / "evidence.db"
     store = EvidenceStore(db_path)
+    print_line = notice or (lambda line: print(line, flush=True))
+    # A run still recorded as running is another run in progress, or one whose process
+    # died before closing it. Nothing is done to it here: the operator decides.
+    for other in store.list_runs():
+        if other.status == STATUS_RUNNING:
+            line = (f"notice: run {other.run_id} (started {other.started_at}) is recorded as running in "
+                    f"{db_path}. If no op06d process is still using it, close it with: "
+                    f"{_close_command(db_path, other.run_id)}")
+            if activity is not None and activity.mode == "jsonl":
+                print(line, file=sys.stderr, flush=True)  # stdout stays one JSON object per line
+            else:
+                print_line(line)
     versions = dict(tool_versions or {})
     if templates_pin:
         versions.setdefault("templates_pin", templates_pin)
@@ -523,7 +576,6 @@ def run_engagement(
                    reason=f"run {run_id} started ({planner_mode} planner)")
     except AuditError:
         pass  # the log is now unusable, so the gate refuses every action below
-    print_line = notice or (lambda line: print(line, flush=True))
 
     def say(line: str, kind: str = "") -> None:
         """Start-up lines. With the activity stream, the run_id and scope lines
@@ -603,9 +655,6 @@ def run_engagement(
         })
 
     executed = denied = declined = tool_errors = 0
-    # The run's findings as the store holds them (one per finding_id, the last
-    # recorded), for the nmap severity rules applied once every action is done.
-    run_findings: dict[str, Finding] = {}
 
     def record(result, i: int) -> None:
         nonlocal executed, denied, declined, tool_errors
@@ -624,7 +673,6 @@ def run_engagement(
             normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope,
                                                     severity_mapping=severity_mapping)
             store.record_findings(run_id, action_id, normalized)
-            run_findings.update((f.finding_id, f) for f in normalized.findings)
             if activity is not None:
                 counts: dict[str, int] = {}
                 for f in normalized.findings:
@@ -649,10 +697,56 @@ def run_engagement(
     done = 0  # fixed planner: actions that finished
     interrupted: RunInterrupted | None = None
     status = STATUS_COMPLETED
+    error: BaseException | None = None
+    exiting = False
+    closed: ClosedRun | None = None
     stop = stop_controller or StopController()
+
+    def record_stop(exc: RunInterrupted, in_flight: dict | None, not_run: Sequence[ToolAction]) -> None:
+        interruption = {
+            **exc.stop.as_dict(), "planner": planner_mode, "in_flight": in_flight,
+            "not_run": [{"tool": a.tool, "target": a.target,
+                         "parameters": redact_parameters(a.parameters)} for a in not_run],
+        }
+        try:
+            log.record(
+                EVENT_RUN_INTERRUPTED, tool="orchestrator",
+                parameters={"run_id": run_id, **interruption},
+                reason=f"run stopped by the operator ({exc.stop.name}); closed as interrupted",
+            )
+        except AuditError:
+            pass  # the run is still closed below; the log hash records what was written
+        store.record_interruption(run_id, interruption)
+
+    def settle(current: str) -> str:
+        """A stop that came after the last check, during the closing steps,
+        still closes a finished run as interrupted."""
+        nonlocal interrupted
+        if stop.requested is None or current not in (STATUS_COMPLETED, STATUS_INCOMPLETE):
+            return current
+        interrupted = RunInterrupted(stop.requested)
+        record_stop(interrupted, None, planned[done:])
+        return STATUS_INTERRUPTED
+
+    def record_failure(exc: BaseException) -> None:
+        failure = {"failed": True, "error": type(exc).__name__, "message": _one_line(exc),
+                   "at": datetime.now(timezone.utc).isoformat(), "planner": planner_mode}
+        try:
+            log.record(EVENT_RUN_FAILED, tool="op06d", parameters={"run_id": run_id, **failure},
+                       reason=f"internal error ({type(exc).__name__}); run closed as failed")
+        except AuditError:
+            pass  # the log no longer accepts writes; the store still records the failure
+        try:
+            store.record_interruption(run_id, failure)
+        except Exception:
+            pass  # closing the run below reports what cannot be written
+
     # From here SIGINT and SIGTERM stop the run cleanly (op06d.interrupt); a second
-    # one during the shutdown below exits at once.
-    with stop.active():
+    # one during the shutdown below exits at once. Every tool process started from
+    # here is recorded for the run until it exits (op06d.children).
+    with stop.active(), children.recording(
+        lambda **kw: store.record_child(run_id, **kw), store.clear_child,
+    ):
         try:
             if settings is None:
                 if planner is None:
@@ -702,6 +796,7 @@ def run_engagement(
                         **(orchestrator_options or {}),
                     )
                 except ValueError as exc:
+                    status = STATUS_REFUSED
                     store.finish_run(run_id, status=STATUS_REFUSED)
                     raise PlannerPolicyError(str(exc)) from None
                 preview = preflight_for(eng, box, at=datetime.now(timezone.utc),
@@ -711,6 +806,7 @@ def run_engagement(
                 if answer.run_now:
                     outcome = orch.run()
                     termination = outcome.termination.value
+                    status = status_for(outcome.termination)
                     store.record_planner(run_id, planner_row(outcome))
                 else:
                     status = STATUS_EXITED
@@ -718,65 +814,63 @@ def run_engagement(
             if status != STATUS_EXITED:
                 stop.check()  # a stop that came after the last action still closes the run as stopped
         except RunInterrupted as exc:
-            interrupted = exc
-            status = STATUS_INTERRUPTED
-            if exc.planner_result is not None:
-                termination = exc.planner_result.termination.value
-                store.record_planner(run_id, planner_row(exc.planner_result))
-            not_run = planned[done + (1 if exc.in_flight else 0):]
-            interruption = {
-                **exc.stop.as_dict(), "planner": planner_mode, "in_flight": exc.in_flight,
-                "not_run": [{"tool": a.tool, "target": a.target,
-                             "parameters": redact_parameters(a.parameters)} for a in not_run],
-            }
             try:
-                log.record(
-                    EVENT_RUN_INTERRUPTED, tool="orchestrator",
-                    parameters={"run_id": run_id, **interruption},
-                    reason=f"run stopped by the operator ({exc.stop.name}); closed as interrupted",
-                )
-            except AuditError:
-                pass  # the run is still closed below; the log hash records what was written
-            store.record_interruption(run_id, interruption)
-
-        # The nmap rules read nmap and nuclei results together, so they are applied
-        # once, to the whole run, before it is closed (also for a stopped run).
-        current = list(run_findings.values())
-        settled = apply_nmap_severity_rules(current, severity_mapping)
-        store.update_findings(run_id, [new for old, new in zip(current, settled) if new is not old])
-
-        audit_sha256 = hashlib.sha256(Path(log.path).read_bytes()).hexdigest()
-        store.finish_run(run_id, status=status, audit_log_sha256=audit_sha256)
-
-        report = build_report(store.reconstruct_run(run_id))
-        # The store keeps one row per finding_id, so two actions that find the same
-        # thing count once: the summary shows the counts the report renders.
-        severity_counts = {c.severity: c.count for c in report.executive_summary.severity_counts if c.count}
-        # HTML first: on a stop it is written well inside docker stop's grace period.
-        html_path = out_dir / f"{report.header.engagement}-{run_id}.html"
-        html_path.write_text(render_html(report), encoding="utf-8")
-
-        pdf_path: Path | None = None
-        pdf_warning: str | None = None
-        if "pdf" in formats:
-            candidate = out_dir / f"{report.header.engagement}-{run_id}.pdf"
+                interrupted = exc
+                status = STATUS_INTERRUPTED
+                if exc.planner_result is not None:
+                    termination = exc.planner_result.termination.value
+                    store.record_planner(run_id, planner_row(exc.planner_result))
+                record_stop(exc, exc.in_flight, planned[done + (1 if exc.in_flight else 0):])
+            except Exception as failure:  # recording the stop failed: OP-06D's own error
+                error, status = failure, STATUS_FAILED
+                record_failure(failure)
+            except BaseException:
+                exiting = True  # a second stop signal while recording the first: exit at once
+                raise
+        except Exception as exc:  # OP-06D's own error (or the refused planner settings)
+            error = exc
             try:
-                render_pdf(report, candidate)
-                pdf_path = candidate
-            except NoPdfBackendAvailable as exc:
-                # A missing PDF backend must never fail the whole run - the
-                # HTML report above is already written.
-                pdf_warning = str(exc)
-        if activity is not None:
-            activity.report_written(html_path, pdf_path)
+                if status != STATUS_REFUSED:
+                    status = STATUS_FAILED
+                    record_failure(exc)
+            except BaseException:
+                exiting = True  # a second stop signal while recording the failure: exit at once
+                raise
+        except BaseException:
+            # The process is exiting (a second stop signal, SystemExit): the evidence
+            # store is left as it is, and op06d runs --close closes the run later.
+            exiting = True
+            raise
+        finally:
+            # Every exit path that keeps the process alive closes the run here: the
+            # nmap rules, the audit log hash, the run's end and the report.
+            try:
+                if not exiting:
+                    closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping,
+                                       status=status, out_dir=out_dir, formats=formats, activity=activity,
+                                       settle=settle)
+            except Exception as close_error:
+                print(f"error: run {run_id} could not be closed ({_one_line(close_error)}); it is still "
+                      f"recorded as running. Close it with: {_close_command(db_path, run_id)}",
+                      file=sys.stderr, flush=True)
+                if error is None:
+                    error = close_error
+                _annotate(error, run_id, None, closed=False)
+                raise error
+    if error is not None:
+        assert closed is not None
+        _annotate(error, run_id, closed.report_html_path, closed=True)
+        raise error
 
+    assert closed is not None
     return RunSummary(
-        run_id=run_id, report_html_path=html_path, report_pdf_path=pdf_path,
+        run_id=run_id, report_html_path=closed.report_html_path or out_dir, report_pdf_path=closed.report_pdf_path,
         evidence_db_path=db_path, audit_log_path=Path(log.path),
         executed=executed, denied=denied, declined=declined, tool_errors=tool_errors,
-        severity_counts=severity_counts, pdf_warning=pdf_warning,
-        planner=planner_mode, termination=termination, status=status,
+        severity_counts=closed.severity_counts, pdf_warning=closed.pdf_warning,
+        planner=planner_mode, termination=termination, status=closed.status,
         interrupted=interrupted.stop if interrupted else None, brief=brief_record,
+        stop_requested=stop.requested,
     )
 
 
@@ -789,6 +883,9 @@ def _print_summary(summary: RunSummary, *, out=None) -> None:
               "partial report)", file=out)
     elif summary.status == STATUS_EXITED:
         print(f"status: {summary.status} (EXIT at the run brief; nothing was run)", file=out)
+    elif summary.status == STATUS_INCOMPLETE:
+        print(f"status: {summary.status} (the planner ended before its objective: "
+              f"{summary.termination})", file=out)
     else:
         print(f"status: {summary.status}", file=out)
     if summary.termination:
@@ -839,13 +936,28 @@ def _cmd_run(args: argparse.Namespace) -> int:
             if activity is not None:
                 activity.close()
     except (EngagementError, PlannerPolicyError, ToolchainError, OutputDirectoryError,
-            SeverityMappingError, OSError) as exc:
+            SeverityMappingError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
+    except Exception as exc:  # AuditError, EvidenceError, sqlite3.Error, OSError, anything else
+        run = getattr(exc, "op06d_run", None)
+        if run is None:
+            if isinstance(exc, OSError):  # before the run existed: an input or setup error
+                print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
+                return 2
+            print(f"error: internal error: {_one_line(exc)}", file=sys.stderr)
+            return 1
+        run_id, report, closed = run
+        if closed:
+            where = f"; report: {report}" if report else ""
+            print(f"error: internal error: {_one_line(exc)}; run {run_id} was closed as {STATUS_FAILED}{where}",
+                  file=sys.stderr)
+        else:  # the line saying how to close it was printed when closing failed
+            print(f"error: internal error: {_one_line(exc)}; run {run_id} is still recorded as running",
+                  file=sys.stderr)
+        return 1
     _print_summary(summary)
-    if summary.interrupted:
-        return summary.interrupted.exit_code
-    return EXIT_CODE_EXITED if summary.status == STATUS_EXITED else 0
+    return summary.exit_code
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
@@ -938,9 +1050,140 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return render_main(["--db", args.db, "--run", args.run, "--out", args.out, "--format", args.format])
 
 
+CLOSE_ANSWER = "close"
+CLOSE_TIMEOUT_S = 120.0
+
+
+def _audit_log_of(run_audit_path: str | None, db: Path) -> Path | None:
+    """The run's audit log: the recorded path, or the file of that name in the
+    store's ``audit`` directory (a container's /out is the host's directory)."""
+    if not run_audit_path:
+        return None
+    recorded = Path(run_audit_path)
+    if recorded.is_file():
+        return recorded
+    beside = db.parent / "audit" / Path(run_audit_path.replace("\\", "/")).name
+    return beside if beside.is_file() else recorded
+
+
+def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None = None,
+               stdin_isatty: bool | None = None, stdout_isatty: bool | None = None) -> int:
+    """``op06d runs --db <db> --close <run_id>``: close a run whose process died
+    without closing it, as ``crashed``, after the operator types ``close``."""
+    db = Path(args.db)
+    run_id = args.close
+    if not db.is_file():
+        print(f"error: no evidence store at {db}", file=sys.stderr)
+        return 2
+    try:
+        store = EvidenceStore(db)
+        run = store.get_run(run_id)
+    except (EvidenceError, sqlite3.Error) as exc:
+        print(f"error: cannot open the evidence store {db}: {_one_line(exc)}", file=sys.stderr)
+        return 2
+    if run is None:
+        print(f"error: no run {run_id} in {db}", file=sys.stderr)
+        return 2
+    if run.status != STATUS_RUNNING:
+        print(f"error: run {run_id} is {run.status}, not {STATUS_RUNNING}", file=sys.stderr)
+        return 2
+    log_path = _audit_log_of(run.audit_log_path, db)
+    if log_path is None:
+        print(f"error: run {run_id} has no audit log recorded; nothing was changed", file=sys.stderr)
+        return 2
+    try:
+        read_log(log_path)  # the hash chain must verify before anything is added to it
+    except AuditError as exc:
+        print(f"error: the audit log of run {run_id} does not verify ({scrub_text(str(exc))}); "
+              "nothing was changed", file=sys.stderr)
+        return 2
+    actions = store.list_actions(run_id)
+    recorded = store.list_children(run_id)
+    print(f"run:        {run.run_id}")
+    print(f"engagement: {run.engagement}")
+    print(f"started:    {run.started_at}")
+    print(f"status:     {run.status} (no end time)")
+    print(f"audit log:  {log_path}")
+    print(f"actions stored: {len(actions)}")
+    print(f"tool processes recorded as running: {len(recorded)}")
+    print(f"Closing it stops those tool processes that are still alive, closes the run as "
+          f"{STATUS_CRASHED} and writes its report. Check first that no op06d process "
+          "(no op06d container: docker ps) is still using this evidence store.")
+
+    if args.yes:
+        source, read = "--yes", None
+    else:
+        tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
+        tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
+        if not (tty_in and tty_out):
+            print("error: closing a run asks for confirmation on a terminal; add --yes to close it "
+                  "without asking. Nothing was changed.", file=sys.stderr)
+            return 2
+        prompt = f"Type {CLOSE_ANSWER} and press Enter to close run {run_id} as {STATUS_CRASHED}. " \
+                 "Anything else leaves it as it is: "
+        line_editing = input_fn is None and enable_line_editing()
+        reader = input_fn or input
+        if line_editing:
+            read = read_line(lambda: reader(prompt), CLOSE_TIMEOUT_S)
+        else:
+            print(prompt, end="", flush=True)
+            read = read_line(reader, CLOSE_TIMEOUT_S)
+        source = "prompt"
+        if read is None or read.strip().lower() != CLOSE_ANSWER:
+            print(f"decision: not closed; nothing was changed{say_answer(read)}")
+            return EXIT_CODE_EXITED
+    print(f"decision: close run {run_id} as {STATUS_CRASHED} (from {source}){say_answer(read)}")
+
+    stopped: list[dict] = []
+    for child in recorded:
+        same, why = children.matches(pid=child.pid, tool=child.tool, recorded_starttime=child.proc_starttime)
+        entry = {"tool": child.tool, "pid": child.pid, "pgid": child.pgid, "started_at": child.started_at}
+        if same:
+            entry["stopped"] = children.stop(child.pid, child.pgid)
+        else:
+            entry["stopped"] = "no"
+            entry["why"] = why
+        stopped.append(entry)
+        print(f"tool process {child.tool} pid {child.pid}: "
+              + (entry["stopped"] if same else f"not signalled ({why})"))
+    at = datetime.now(timezone.utc).isoformat()
+    try:
+        # What the run recorded before its process died (a first stop, an internal
+        # failure) is kept inside the recovery record, never replaced by it.
+        before = store.get_interruption(run_id)
+        earlier = {"before": before} if before else {}
+        log = AuditLog(log_path, run.engagement)
+        log.record(
+            EVENT_RUN_RECOVERED, tool="operator",
+            parameters={"run_id": run_id, "source": source,
+                        "answer_read": clip_answer(read) if read is not None else None,
+                        "children": stopped, **earlier},
+            reason=f"run {run_id} closed as {STATUS_CRASHED} by op06d runs --close: its process "
+                   "stopped without closing it",
+        )
+        store.record_interruption(run_id, {"recovered": True, "at": at, "source": source,
+                                           "children": stopped, **earlier})
+        severity_mapping = load_severity_mapping(DEFAULT_SEVERITY_MAPPING_PATH)
+        closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping, status=STATUS_CRASHED,
+                           out_dir=Path(args.out) if args.out else db.parent)
+        store.clear_children(run_id)
+    except (AuditError, EvidenceError, SeverityMappingError, sqlite3.Error, OSError) as exc:
+        print(f"error: run {run_id} could not be closed: {_one_line(exc)}", file=sys.stderr)
+        return 1
+    print(f"closed: run {run_id} is {closed.status}")
+    print(f"report (html): {closed.report_html_path}")
+    return 0
+
+
 def _cmd_runs(args: argparse.Namespace) -> int:
     """One line per run in an evidence store, oldest first. Reads a private
-    copy of the store, as ``op06d report --db`` does."""
+    copy of the store, as ``op06d report --db`` does. With ``--close``, closes
+    one run whose process died (``_cmd_close``)."""
+    if args.close is not None:
+        return _cmd_close(args)
+    if args.yes or args.out:
+        print("error: --yes and --out apply to --close only", file=sys.stderr)
+        return 2
     try:
         with EvidenceStore.read_snapshot(args.db) as store:
             runs, counts = store.list_runs(), store.run_counts()
@@ -1079,8 +1322,21 @@ def build_parser() -> argparse.ArgumentParser:
     report_p.add_argument("--format", choices=["html", "pdf", "both"], default="html")
     report_p.set_defaults(func=_cmd_report)
 
-    runs_p = sub.add_parser("runs", help="list the runs in an evidence store, with their status and counts")
+    runs_p = sub.add_parser(
+        "runs", help="list the runs in an evidence store, with their status and counts",
+        description="List the runs in an evidence store. With --close, close one run that is still "
+                    "recorded as running because its process stopped without closing it: its tool "
+                    "processes still alive are stopped, the run is closed as crashed and its report "
+                    f"is written. It asks you to type '{CLOSE_ANSWER}' first.",
+    )
     runs_p.add_argument("--db", required=True, help="path to the evidence store (.db)")
+    runs_p.add_argument("--close", default=None, metavar="RUN_ID",
+                        help="close this running run as crashed (check first that no op06d process "
+                             "is still using the store)")
+    runs_p.add_argument("--yes", action="store_true",
+                        help=f"with --close: close without asking for '{CLOSE_ANSWER}' (scripts)")
+    runs_p.add_argument("--out", default=None,
+                        help="with --close: directory for the report (default: the store's directory)")
     runs_p.set_defaults(func=_cmd_runs)
 
     return parser

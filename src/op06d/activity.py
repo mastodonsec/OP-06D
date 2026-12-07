@@ -505,5 +505,8 @@ class ActivityStream:
             if not_run:
                 text += f"; not run: {len(not_run)} action(s)"
             self._audit(e, "stop", text, outcome="interrupted", colour="red", signal=p.get("signal"))
+        elif ev == "run_failed":
+            self._audit(e, "error", f"internal error: {clean(p.get('message'), FIELD_CHARS)}; closing the run "
+                        "as failed", outcome="failed", colour="red", error=p.get("error"))
         else:
             self._audit(e, "audit", f"{clean(ev, 40)} {reason}".strip())

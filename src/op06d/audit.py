@@ -71,6 +71,11 @@ EVENT_DEADLINE_REACHED = "deadline_reached"
 # The operator's answer at the run brief, before any action: RUN NOW (allowed)
 # or EXIT (not allowed), where it came from, and the plan it covered.
 EVENT_RUN_BRIEF = "run_brief"
+# OP-06D hit an internal error during the run; the run is closed as failed.
+EVENT_RUN_FAILED = "run_failed"
+# ``op06d runs --close``: a run whose process died without closing it is closed
+# as crashed, after the tool processes it left behind were stopped.
+EVENT_RUN_RECOVERED = "run_recovered"
 
 
 class AuditError(Exception):

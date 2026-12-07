@@ -456,14 +456,24 @@ the EXIT / RUN NOW prompt then goes to stderr. The line types are in the operato
 [What the console shows](docs/operator-runbook.md#what-the-console-shows).
 
 To stop a run, press Ctrl+C or run `docker stop <container>`. op06d stops the running
-nmap or nuclei process, starts nothing more, closes the run as `interrupted` in the
-evidence store, writes a partial report that says the run was stopped, and exits with
-status 130 (Ctrl+C) or 143 (`docker stop`). Ctrl+C at the EXIT / RUN NOW prompt does
-the same before any action: nothing runs, and the run is closed as `interrupted` with
-every action of the plan listed as not run. The image runs op06d under tini, so both
-signals reach it. `op06d runs --db /out/evidence.db` lists the runs in an evidence store
-with their status and counts, and `op06d report` renders any of them again. See
-[Stopping a run](docs/operator-runbook.md#stopping-a-run) in the operator runbook.
+nmap or nuclei process (and anything it started), starts nothing more, closes the run as
+`interrupted` in the evidence store, writes a partial report that says the run was
+stopped, and exits with status 130 (Ctrl+C) or 143 (`docker stop`). Ctrl+C at the EXIT
+/ RUN NOW prompt does the same before any action: nothing runs, and the run is closed as
+`interrupted` with every action of the plan listed as not run. The image runs op06d
+under tini, so both signals reach it. An internal error during the run (for example
+the evidence store or the audit log cannot be written) closes the run as `failed`,
+writes the report of what was stored, prints one `error:` line and exits with status 1.
+
+`op06d runs --db /out/evidence.db` lists the runs in an evidence store with their
+status (`completed`, `incomplete`, `interrupted`, `exited`, `refused`, `failed`,
+`crashed` or `running`) and counts, and `op06d report` renders any of them again. A
+run whose process stopped without closing it (a second Ctrl+C, `docker stop`'s
+timeout, a killed process) stays `running`; once no op06d container uses the store,
+`op06d runs --db /out/evidence.db --close <run_id>` closes it as `crashed` and writes its
+report. See [Stopping a run](docs/operator-runbook.md#stopping-a-run) and [Closing a run
+left running](docs/operator-runbook.md#closing-a-run-left-running) in the operator
+runbook.
 
 To let a model propose the actions instead (through the same gate), add
 `--planner llm --llm-provider local` (or `anthropic`); see
@@ -712,7 +722,9 @@ src/op06d/
   activity.py            the live activity stream: one console line per audit entry and run event
   approval.py            interactive operator approval prompt (default deny, timeout)
   audit.py               append-only, hash-chained per-engagement audit log
-  cli.py                 the op06d command: run (engagement to report), runs (list stored runs) and report (re-render a stored run)
+  children.py            tool processes: own process group, die with op06d (Linux), recorded per run
+  cli.py                 the op06d command: run (engagement to report), runs (list stored runs, close a run left running) and report (re-render a stored run)
+  closing.py             closes a run on every exit path: severity rules, audit log hash, end, report
   engagement.py          engagement-file schema and loader (the authorization boundary)
   evidence.py            SQLite evidence store: runs, actions and findings, for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision

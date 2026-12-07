@@ -208,6 +208,14 @@ evidence store and the report, and the HTML report is still produced.
 | `planner_failure` | 3 consecutive malformed replies |
 | `interrupted` | the operator stopped the run (Ctrl+C or `docker stop`); the run is closed as `interrupted` and the report says no further actions were proposed ([Stopping a run](operator-runbook.md#stopping-a-run)) |
 | `window_expired`, `window_not_open`, `operator_stop`, `gate_unusable`, `audit_failure` | as in [orchestrator.md](orchestrator.md) |
+| `internal_error` | op06d itself failed during the loop (for example the evidence store could not be written); the run is closed as `failed` |
+
+The run's status follows its termination: `completed` for `objective_met`, the run
+limits (`max_iterations`, `max_actions`, `max_wall_clock`, `max_tokens`, `max_cost`) and
+`operator_stop`; `incomplete` for `window_expired`, `window_not_open`, `window_ending`,
+`model_failure`, `model_refused`, `planner_failure`, `gate_unusable` and
+`audit_failure`; `interrupted` for `interrupted`; `failed` for `internal_error`. Both
+`completed` and `incomplete` runs exit with status 0.
 
 **Token budget per request.** Before each call the input is estimated as
 characters / 3. The request's output cap is then

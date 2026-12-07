@@ -789,35 +789,47 @@ def _skipped_vhost_issues(groups: list[AddressGroupView]) -> list[IssueView]:
     return issues
 
 
+def _stop_signal_at(stop: dict, fallback_at: str | None) -> tuple[str, str]:
+    return (str(stop.get("signal") or "a signal"),
+            str(stop.get("at") or fallback_at or "an unrecorded time"))
+
+
+def _stop_issues(stop: dict) -> list[IssueView]:
+    """The Limitations entries of an operator stop's record: the action in
+    flight, the LLM planner stopped, and each planned action that did not run."""
+    issues: list[IssueView] = []
+    flight = stop.get("in_flight")
+    if isinstance(flight, dict):
+        step = f" (step {flight['iteration']})" if flight.get("iteration") is not None else ""
+        what = f"{flight.get('tool')} on {flight.get('target')}{step}"
+        issues.append(IssueView(kind="action_interrupted", detail=(
+            f"{what} was waiting for operator approval at the stop and did not run."
+            if flight.get("phase") == "approval" else
+            f"{what} was running at the stop; it was stopped and its partial output was "
+            "discarded, so it is not in this report.")))
+    if stop.get("planner") == "llm":
+        issues.append(IssueView(kind="planner_stopped", detail=(
+            "The LLM planner was stopped; no further actions were proposed.")))
+    for planned in stop.get("not_run") or []:
+        if isinstance(planned, dict):
+            issues.append(IssueView(kind="planned_action_not_run", detail=(
+                f"{planned.get('tool')} on {planned.get('target')} was planned and did not run.")))
+    return issues
+
+
 def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
-    """For a run that did not finish: a sentence for the executive summary and
-    the Limitations entries. Empty for a completed (or refused) run."""
+    """For a run that did not finish (interrupted, exited, failed, crashed,
+    incomplete or still running): a sentence for the executive summary and the
+    Limitations entries. Empty for a completed (or refused) run."""
     status = run.run.status
     if status == "interrupted":
         stop = run.interruption or {}
-        signal = str(stop.get("signal") or "a signal")
-        at = str(stop.get("at") or run.run.ended_at or "an unrecorded time")
+        signal, at = _stop_signal_at(stop, run.run.ended_at)
         lead = (f"This run did not finish: the operator stopped it ({signal}) at {at}. The results "
                 "below cover only the actions that finished before the stop.")
         issues = [IssueView(kind="run_interrupted", detail=(
             f"The run was stopped by the operator with {signal} at {at} and did not finish."))]
-        flight = stop.get("in_flight")
-        if isinstance(flight, dict):
-            step = f" (step {flight['iteration']})" if flight.get("iteration") is not None else ""
-            what = f"{flight.get('tool')} on {flight.get('target')}{step}"
-            issues.append(IssueView(kind="action_interrupted", detail=(
-                f"{what} was waiting for operator approval at the stop and did not run."
-                if flight.get("phase") == "approval" else
-                f"{what} was running at the stop; it was stopped and its partial output was "
-                "discarded, so it is not in this report.")))
-        if stop.get("planner") == "llm":
-            issues.append(IssueView(kind="planner_stopped", detail=(
-                "The LLM planner was stopped; no further actions were proposed.")))
-        for planned in stop.get("not_run") or []:
-            if isinstance(planned, dict):
-                issues.append(IssueView(kind="planned_action_not_run", detail=(
-                    f"{planned.get('tool')} on {planned.get('target')} was planned and did not run.")))
-        return lead, issues
+        return lead, issues + _stop_issues(stop)
     if status == "exited":
         brief = run.interruption or {}
         at = str(brief.get("at") or run.run.ended_at or "an unrecorded time")
@@ -832,6 +844,51 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
                 issues.append(IssueView(kind="planned_action_not_run", detail=(
                     f"{planned.get('tool')} on {planned.get('target')} was planned and did not run.")))
         return lead, issues
+    if status == "failed":
+        failure = run.interruption or {}
+        error = str(failure.get("message") or failure.get("error") or "an internal error")
+        at = str(failure.get("at") or run.run.ended_at or "an unrecorded time")
+        lead = (f"This run did not finish: OP-06D stopped it after an internal error at {at}. The "
+                "results below cover only the actions stored before the error.")
+        detail = (f"OP-06D hit an internal error during the run ({error}) at {at} and closed the run "
+                  "itself. Only the actions stored before the error are shown; an action in progress "
+                  "at that time, and any actions planned after it, did not run or are not included.")
+        return lead, [IssueView(kind="run_failed", detail=detail)]
+    if status == "crashed":
+        recovered = run.interruption or {}
+        at = str(recovered.get("at") or run.run.ended_at or "an unrecorded time")
+        # What the run had recorded before its process died: an operator stop or an internal failure.
+        before = recovered.get("before") if isinstance(recovered.get("before"), dict) else {}
+        earlier, issues = "", []
+        if before.get("signal"):
+            signal, stopped_at = _stop_signal_at(before, None)
+            earlier = f"the operator stopped it ({signal}) at {stopped_at}, then "
+            issues.append(IssueView(kind="run_interrupted", detail=(
+                f"The run was stopped by the operator with {signal} at {stopped_at}; its process died "
+                "before it could close the run.")))
+            issues.extend(_stop_issues(before))
+        elif before.get("failed"):
+            error = str(before.get("message") or before.get("error") or "an internal error")
+            failed_at = str(before.get("at") or "an unrecorded time")
+            earlier = f"OP-06D hit an internal error at {failed_at}, then "
+            issues.append(IssueView(kind="run_failed", detail=(
+                f"OP-06D hit an internal error during the run ({error}) at {failed_at}; its process "
+                "died before it could close the run.")))
+        lead = (f"This run did not finish: {earlier}its process stopped without closing the run, and the "
+                f"run was closed afterwards with the recovery command (op06d runs --close) at {at}. The "
+                "results below cover only the actions stored before the stop.")
+        detail = ("The run's process stopped without closing the run (it was killed, or its container "
+                  f"was stopped before it could finish). The run was closed afterwards at {at} with "
+                  "op06d runs --close. Only the actions stored before the stop are included; an action "
+                  "in progress at that time is not, and any actions planned after it did not run.")
+        return lead, [IssueView(kind="run_crashed", detail=detail)] + issues
+    if status == "incomplete":
+        why = str((run.planner or {}).get("termination") or "an unrecorded reason")
+        lead = (f"This run ended before its objective was met: the LLM planner stopped ({why}). The "
+                "results below cover the actions it ran.")
+        detail = (f"The LLM planner ended the run before its objective was met ({why}); assets it had "
+                  "not reached were not assessed.")
+        return lead, [IssueView(kind="run_incomplete", detail=detail)]
     if status == "running":
         detail = ("The evidence store records this run as running, with no end time: it did not "
                   "finish. It was stopped before it could close the run (or was still running when "
