@@ -19,5 +19,5 @@ def quick_scan(engagement, target):
     for tool in tools:
         tool.run(target, {})
     helper(first)
-    run_subprocess(["nmap", target], 30.0)
+    run_subprocess(["nmap", target], 30.0, env={})
     return NmapTool(10).run(target, {})

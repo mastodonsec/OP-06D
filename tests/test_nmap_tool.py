@@ -146,7 +146,7 @@ def test_subprocess_is_started_without_a_shell(monkeypatch):
             return b"<x/>", b""
 
     monkeypatch.setattr(nmap_mod.subprocess, "Popen", FakePopen)
-    result = run_subprocess(["nmap", "-oX", "-", "--", IP], 5)
+    result = run_subprocess(["nmap", "-oX", "-", "--", IP], 5, env={"PATH": "/usr/bin"})
     assert isinstance(seen["argv"], list) and result.stdout == b"<x/>"
     assert seen["kwargs"]["shell"] is False and seen["timeout"] == 5
     assert seen["kwargs"]["stdin"] == subprocess.DEVNULL
@@ -741,10 +741,12 @@ def test_the_raw_copy_runs_with_nmap_privileged_when_the_probe_allows_it():
     assert r.env["NMAP_PRIVILEGED"] == "1"
 
 
-def test_the_plain_nmap_inherits_the_environment_unchanged():
+def test_the_plain_nmap_gets_a_built_environment(monkeypatch):
+    monkeypatch.delenv("NMAP_PRIVILEGED", raising=False)
     r = Runner()
     tool(runner=r).run(IP, {"profile": "service"})
-    assert r.calls[0][0][0] == NMAP_PATH and r.env is None
+    assert r.calls[0][0][0] == NMAP_PATH
+    assert "op06d-nmap-home-" in r.env["HOME"] and "NMAP_PRIVILEGED" not in r.env
 
 
 RAW = "/usr/lib/op06d/nmap-raw"

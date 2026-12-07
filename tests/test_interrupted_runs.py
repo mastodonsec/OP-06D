@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import signal
 import sqlite3
 import sys
@@ -270,7 +271,7 @@ def test_a_stop_terminates_the_running_process_and_discards_its_output(tmp_path)
     with stop.active():
         timer.start()
         with pytest.raises(RunInterrupted) as info:
-            run_subprocess([sys.executable, "-c", child], 30)
+            run_subprocess([sys.executable, "-c", child], 30, env=dict(os.environ))
     assert time.monotonic() - started < 10
     assert info.value.stop.name == "SIGTERM"
 
@@ -280,7 +281,7 @@ def test_no_process_starts_after_a_stop():
     with stop.active():
         stop.request(signal.SIGINT)
         with pytest.raises(RunInterrupted):
-            run_subprocess([sys.executable, "-c", "raise SystemExit(3)"], 30)
+            run_subprocess([sys.executable, "-c", "raise SystemExit(3)"], 30, env=dict(os.environ))
 
 
 # --- second signal ---------------------------------------------------------------------

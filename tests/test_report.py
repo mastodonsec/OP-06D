@@ -144,7 +144,7 @@ def test_an_nmap_host_timeout_is_listed_under_limitations(tmp_path):
     from op06d.tools import ProcessResult
 
     xml = (Path(__file__).parent / "fixtures" / "nmap_host_timeout.xml").read_bytes()
-    tool = NmapTool(5, runner=lambda argv, timeout: ProcessResult(0, xml, b""), which=lambda n: "/usr/bin/nmap")
+    tool = NmapTool(5, runner=lambda argv, timeout, **kw: ProcessResult(0, xml, b""), which=lambda n: "/usr/bin/nmap")
     out = tool.run("192.0.2.10", {"profile": "service"})
     assert out.status == "host_timeout"
     action = ToolAction("nmap", "192.0.2.10", {"profile": "service"})

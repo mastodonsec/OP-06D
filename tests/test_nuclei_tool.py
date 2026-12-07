@@ -163,7 +163,7 @@ def test_subprocess_is_started_without_a_shell(monkeypatch):
             return b"", b""
 
     monkeypatch.setattr(nuclei_mod.subprocess, "Popen", FakePopen)
-    run_subprocess(["nuclei", "-u", HOST], 5)
+    run_subprocess(["nuclei", "-u", HOST], 5, env={"PATH": "/usr/bin"})
     assert isinstance(seen["argv"], list) and seen["kwargs"]["shell"] is False
     assert seen["timeout"] == 5 and seen["kwargs"]["stdin"] == subprocess.DEVNULL
 
@@ -975,13 +975,9 @@ def test_out_of_band_flag_is_independent_of_any_config_and_cannot_be_overridden(
     assert out.findings["out_of_band"] == "off"
 
 
-def test_run_subprocess_env_none_inherits_the_parent_environment(monkeypatch):
-    monkeypatch.setenv("OP06D_TEST_INHERIT_PROBE", "yes")
-    result = run_subprocess(
-        [sys.executable, "-c", "import os; print(os.environ.get('OP06D_TEST_INHERIT_PROBE', 'MISSING'))"],
-        10,
-    )
-    assert result.stdout.decode().strip() == "yes"
+def test_run_subprocess_without_env_is_refused():
+    with pytest.raises(TypeError):
+        run_subprocess([sys.executable, "-c", "pass"], 10)  # nothing is inherited by default
 
 
 def test_run_subprocess_explicit_env_replaces_the_parent_environment(monkeypatch):

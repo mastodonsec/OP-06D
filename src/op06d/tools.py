@@ -106,10 +106,11 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum, IntEnum
-from typing import Any, Iterable, Mapping, Protocol
+from typing import Any, Iterable, Iterator, Mapping, Protocol
 
 from op06d import children, interrupt
 from op06d.activity import clip_answer
@@ -368,15 +369,44 @@ class ProcessResult:
     stderr: bytes
 
 
+# The only variables a tool process gets from OP-06D's own environment (each
+# copied only when set). Everything else - API keys, tokens, proxy settings - is
+# left out, so a secret OP-06D holds never reaches nmap or nuclei.
+TOOL_ENV_ALLOWLIST: tuple[str, ...] = (
+    "PATH",                            # where the tool finds the programs it runs
+    "LANG", "LC_ALL", "LC_CTYPE",      # locale, so output is decoded as it was written
+    "TZ",                              # timestamps in the tool's output
+    "TMPDIR", "TEMP", "TMP",           # where the tool writes its temporary files
+    "SYSTEMROOT", "WINDIR", "PATHEXT",  # Windows: needed to start a process at all
+)
+
+
+def tool_environment(*, home: str, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The whole environment of a tool process: the ``TOOL_ENV_ALLOWLIST``
+    variables that are set in OP-06D's environment, ``HOME=home``, and
+    ``extra``. Nothing else is inherited."""
+    env = {name: os.environ[name] for name in TOOL_ENV_ALLOWLIST if name in os.environ}
+    env["HOME"] = home
+    env.update(extra or {})
+    return env
+
+
+@contextlib.contextmanager
+def tool_home(tool: str) -> Iterator[str]:
+    """A fresh, empty, per-run directory for a tool's ``HOME``, so no dotfile of
+    the operator's (``~/.nmap``, ``~/.config/nuclei``) is read. It is removed on
+    every exit path, including a timeout or a failure to start the tool."""
+    with tempfile.TemporaryDirectory(prefix=f"op06d-{tool}-home-") as home:
+        yield home
+
+
 def run_subprocess(
-    argv: list[str], timeout: float, *, env: Mapping[str, str] | None = None,
+    argv: list[str], timeout: float, *, env: Mapping[str, str],
 ) -> ProcessResult:
     """The only place a process is started: argv list, no shell, no stdin.
 
-    ``env=None`` (the default) means inherit the current process environment
-    unchanged - this is exactly nmap's call path, untouched. A caller
-    that needs a controlled environment (nuclei, against its ambient
-    ``~/.config/nuclei``) passes an explicit mapping instead.
+    ``env`` is the process's whole environment and is required: nothing is
+    inherited from OP-06D's own. Callers build it with ``tool_environment``.
 
     The process is registered with the active stop controller
     (``op06d.interrupt``): an operator stop terminates it, and this raises
