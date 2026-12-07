@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Closing a run: the one way a run is rated, closed and reported.
+
+``close_run`` is called by ``op06d run`` on every exit path that keeps the
+process alive (finished, stopped, EXIT at the brief, an internal error), and by
+``op06d runs --close`` for a run whose process died. In order:
+
+1. the nmap severity rules (``apply_nmap_severity_rules``) on the run's
+   findings as the evidence store holds them (one per finding_id), nmap and
+   nuclei together; only the findings they change are written back;
+2. the run's status, which ``settle`` may still change (``op06d run`` uses it
+   for a stop that arrives during the closing steps);
+3. the audit log's SHA-256 and the run's end (``EvidenceStore.finish_run``);
+4. the report: HTML first, then PDF if asked (a missing PDF backend is a
+   warning, not a failure).
+
+Calling it on a run that is already closed changes nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from op06d.evidence import STATUS_RUNNING, EvidenceError, EvidenceStore, FindingRow, RunRow
+from op06d.normalize import (
+    Asset,
+    Category,
+    Finding,
+    Provenance,
+    Severity,
+    SeverityMapping,
+    apply_nmap_severity_rules,
+)
+from op06d.report import build_report
+from op06d.report_render import NoPdfBackendAvailable, render_html, render_pdf
+
+__all__ = ["ClosedRun", "close_run", "report_paths"]
+
+
+@dataclass(frozen=True)
+class ClosedRun:
+    run_id: str
+    status: str
+    report_html_path: Path | None
+    report_pdf_path: Path | None = None
+    pdf_warning: str | None = None
+    severity_counts: dict[str, int] = field(default_factory=dict)
+    audit_log_sha256: str | None = None
+    already_closed: bool = False
+
+
+def report_paths(engagement: str, run_id: str, out_dir: Path) -> tuple[Path, Path]:
+    """Where a run's HTML and PDF reports are written."""
+    return out_dir / f"{engagement}-{run_id}.html", out_dir / f"{engagement}-{run_id}.pdf"
+
+
+def _finding(row: FindingRow, run: RunRow) -> Finding | None:
+    try:
+        return Finding(
+            finding_id=row.finding_id, source_tool=row.source_tool, category=Category(row.category),
+            title=row.title, severity=Severity(row.severity),
+            asset=Asset(hostname=row.hostname, ip=row.ip, port=row.port, protocol=row.protocol,
+                        scheme=row.scheme),
+            description=row.description, evidence=dict(row.evidence), references=list(row.references),
+            cve=list(row.cve), cvss_score=row.cvss_score, tags=list(row.tags),
+            provenance=Provenance(engagement=run.engagement, scanner=row.source_tool,
+                                  raw_sha256=row.raw_sha256),
+        )
+    except ValueError:
+        return None  # not a value this version writes; left as stored
+
+
+def _settle_findings(store: EvidenceStore, run: RunRow, mapping: SeverityMapping) -> None:
+    current = [f for f in (_finding(r, run) for r in store.list_findings(run.run_id)) if f is not None]
+    settled = apply_nmap_severity_rules(current, mapping)
+    # A finding that already carries a rule's result keeps it: never rated twice.
+    changed = [new for old, new in zip(current, settled)
+               if new is not old and "cleartext_http" not in old.evidence]
+    if changed:
+        store.update_findings(run.run_id, changed)
+
+
+def close_run(
+    store: EvidenceStore,
+    run_id: str,
+    *,
+    log: Any,
+    severity_mapping: SeverityMapping,
+    status: str,
+    out_dir: str | Path,
+    formats: Sequence[str] = ("html",),
+    activity: Any = None,
+    settle: Callable[[str], str] | None = None,
+) -> ClosedRun:
+    """Rate, close and report run ``run_id`` with ``status``. ``log`` is the
+    run's ``AuditLog`` or the path of its audit log. ``settle(status)``, called
+    just before the audit log hash is taken, returns the status to close with.
+    A run that is already closed (it has an end time and is not ``running``)
+    is returned as it is: nothing is applied, written or rendered."""
+    out_dir = Path(out_dir)
+    run = store.get_run(run_id)
+    if run is None:
+        raise EvidenceError(f"no such run {run_id!r}")
+    html_path, pdf_path = report_paths(run.engagement, run_id, out_dir)
+    if run.ended_at is not None and run.status != STATUS_RUNNING:
+        return ClosedRun(
+            run_id, run.status, html_path if html_path.is_file() else None,
+            pdf_path if pdf_path.is_file() else None, audit_log_sha256=run.audit_log_sha256,
+            already_closed=True,
+        )
+
+    _settle_findings(store, run, severity_mapping)
+    if settle is not None:
+        status = settle(status)
+    log_path = Path(getattr(log, "path", log))
+    audit_sha256 = hashlib.sha256(log_path.read_bytes()).hexdigest()
+    store.finish_run(run_id, status=status, audit_log_sha256=audit_sha256)
+
+    report = build_report(store.reconstruct_run(run_id))
+    # The store keeps one row per finding_id, so two actions that find the same
+    # thing count once: the counts are the ones the report renders.
+    counts = {c.severity: c.count for c in report.executive_summary.severity_counts if c.count}
+    # HTML first: on a stop it is written well inside docker stop's grace period.
+    out_dir.mkdir(parents=True, exist_ok=True)
+    html_path.write_text(render_html(report), encoding="utf-8")
+    written_pdf: Path | None = None
+    pdf_warning: str | None = None
+    if "pdf" in formats:
+        try:
+            render_pdf(report, pdf_path)
+            written_pdf = pdf_path
+        except NoPdfBackendAvailable as exc:
+            # A missing PDF backend never fails the close: the HTML report is written.
+            pdf_warning = str(exc)
+    if activity is not None:
+        activity.report_written(html_path, written_pdf)
+    return ClosedRun(run_id, status, html_path, written_pdf, pdf_warning, counts, audit_sha256)

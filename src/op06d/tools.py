@@ -103,6 +103,7 @@ import contextlib
 import dataclasses
 import ipaddress
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -110,7 +111,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum, IntEnum
 from typing import Any, Iterable, Mapping, Protocol
 
-from op06d import interrupt
+from op06d import children, interrupt
 from op06d.activity import clip_answer
 from op06d.audit import (
     EVENT_ACTION_INTERRUPTED,
@@ -383,10 +384,22 @@ def run_subprocess(
     the process is killed and ``subprocess.TimeoutExpired`` is raised. The
     action's deadline guard terminates it too; then, or when the deadline has
     already been reached, ``subprocess.TimeoutExpired`` is raised and the
-    partial output is not returned."""
+    partial output is not returned.
+
+    On POSIX the process starts in its own session (``op06d.children``): every
+    stop above signals its whole process group, so what the tool started stops
+    with it. On Linux it also dies with SIGKILL if OP-06D dies. While a run is
+    in progress the process is recorded for it in the evidence store until it
+    exits."""
     interrupt.checkpoint()
     if interrupt.deadline_reached():
         raise subprocess.TimeoutExpired(argv, 0)  # the deadline has passed: nothing is started
+    group: dict[str, Any] = {}
+    if children.POSIX:
+        group["start_new_session"] = True
+        preexec = children.pdeathsig_preexec()
+        if preexec is not None:
+            group["preexec_fn"] = preexec
     with subprocess.Popen(
         argv,
         stdout=subprocess.PIPE,
@@ -394,19 +407,28 @@ def run_subprocess(
         shell=False,
         stdin=subprocess.DEVNULL,
         env=env,
+        **group,
     ) as proc:
-        with interrupt.tracking(proc):
-            try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                stdout, stderr = proc.communicate()
-                interrupt.checkpoint()
-                raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr) from None
-            except BaseException:
-                proc.kill()
-                proc.wait()
-                raise
+        pid = getattr(proc, "pid", None)
+        grouped = children.POSIX and isinstance(pid, int) and pid > 0
+        handle = children.GroupProcess(proc) if grouped else proc
+        record = (children.started(os.path.basename(str(argv[0])), pid, pid if grouped else None)
+                  if isinstance(pid, int) and pid > 0 else None)
+        try:
+            with interrupt.tracking(handle):
+                try:
+                    stdout, stderr = proc.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    handle.kill()
+                    stdout, stderr = proc.communicate()
+                    interrupt.checkpoint()
+                    raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr) from None
+                except BaseException:
+                    handle.kill()
+                    proc.wait()
+                    raise
+        finally:
+            children.ended(record)
     interrupt.checkpoint()  # stopped by the operator: the partial output is discarded
     if interrupt.deadline_reached():  # stopped at the deadline: the partial output is not a result
         raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr)

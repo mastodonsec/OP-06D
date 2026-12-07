@@ -47,6 +47,12 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from op06d import interrupt
 from op06d.audit import EVENT_ITERATION, EVENT_LOOP_END, AuditError, AuditLog
 from op06d.engagement import Engagement
+from op06d.evidence import (
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    STATUS_INCOMPLETE,
+    STATUS_INTERRUPTED,
+)
 from op06d.gate import DENIED_AUDIT, DENIED_LIMITS, DENIED_WINDOW
 from op06d.limits import evaluate_window
 from op06d.llm import LLMError, LLMRefused, Usage
@@ -95,6 +101,35 @@ class Termination(str, Enum):
     MODEL_REFUSED = "model_refused"
     INTERRUPTED = "interrupted"  # the operator stopped the run (SIGINT/SIGTERM)
     WINDOW_ENDING = "window_ending"  # too little time left in the window for another action
+    INTERNAL_ERROR = "internal_error"  # an exception escaped the loop (OP-06D's own failure)
+
+
+# The run status (``op06d.evidence``) a run takes from its planner's termination.
+# Every Termination is listed: a new one must be placed here, never default to completed.
+TERMINATION_STATUS: dict[Termination, str] = {
+    Termination.OBJECTIVE_MET: STATUS_COMPLETED,
+    Termination.MAX_ITERATIONS: STATUS_COMPLETED,
+    Termination.MAX_ACTIONS: STATUS_COMPLETED,
+    Termination.MAX_WALL_CLOCK: STATUS_COMPLETED,
+    Termination.MAX_TOKENS: STATUS_COMPLETED,
+    Termination.MAX_COST: STATUS_COMPLETED,
+    Termination.OPERATOR_STOP: STATUS_COMPLETED,
+    Termination.WINDOW_EXPIRED: STATUS_INCOMPLETE,
+    Termination.WINDOW_NOT_OPEN: STATUS_INCOMPLETE,
+    Termination.WINDOW_ENDING: STATUS_INCOMPLETE,
+    Termination.MODEL_FAILURE: STATUS_INCOMPLETE,
+    Termination.MODEL_REFUSED: STATUS_INCOMPLETE,
+    Termination.PLANNER_FAILURE: STATUS_INCOMPLETE,
+    Termination.GATE_UNUSABLE: STATUS_INCOMPLETE,
+    Termination.AUDIT_FAILURE: STATUS_INCOMPLETE,
+    Termination.INTERRUPTED: STATUS_INTERRUPTED,
+    Termination.INTERNAL_ERROR: STATUS_FAILED,
+}
+
+
+def status_for(termination: Termination) -> str:
+    """The run status for a planner termination (``TERMINATION_STATUS``)."""
+    return TERMINATION_STATUS[termination]
 
 
 @dataclass(frozen=True)
@@ -529,13 +564,22 @@ class Orchestrator:
         """Run the loop to a termination. An operator stop
         (``interrupt.RunInterrupted``) is not a return: the loop records
         ``loop_terminated: interrupted``, attaches its ``RunResult`` to the
-        exception as ``planner_result`` and re-raises it."""
+        exception as ``planner_result`` and re-raises it. Any other exception
+        escaping the loop is recorded as ``loop_terminated: internal_error``
+        (if the audit log still accepts writes) and re-raised."""
         steps: list[Step] = []
         self._begun = 0
         try:
             return self._loop(steps)
         except interrupt.RunInterrupted as stop:
             stop.planner_result = self._end(Termination.INTERRUPTED, steps, self._begun)
+            raise
+        except Exception as exc:
+            try:
+                self._end(Termination.INTERNAL_ERROR, steps, self._begun,
+                          failure={"error": type(exc).__name__})
+            except Exception:
+                pass  # never raise over the original error
             raise
 
     def _loop(self, steps: list[Step]) -> RunResult:

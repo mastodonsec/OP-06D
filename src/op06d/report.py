@@ -790,8 +790,9 @@ def _skipped_vhost_issues(groups: list[AddressGroupView]) -> list[IssueView]:
 
 
 def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
-    """For a run that did not finish: a sentence for the executive summary and
-    the Limitations entries. Empty for a completed (or refused) run."""
+    """For a run that did not finish (interrupted, exited, failed, crashed,
+    incomplete or still running): a sentence for the executive summary and the
+    Limitations entries. Empty for a completed (or refused) run."""
     status = run.run.status
     if status == "interrupted":
         stop = run.interruption or {}
@@ -832,6 +833,34 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
                 issues.append(IssueView(kind="planned_action_not_run", detail=(
                     f"{planned.get('tool')} on {planned.get('target')} was planned and did not run.")))
         return lead, issues
+    if status == "failed":
+        failure = run.interruption or {}
+        error = str(failure.get("message") or failure.get("error") or "an internal error")
+        at = str(failure.get("at") or run.run.ended_at or "an unrecorded time")
+        lead = (f"This run did not finish: OP-06D stopped it after an internal error at {at}. The "
+                "results below cover only the actions stored before the error.")
+        detail = (f"OP-06D hit an internal error during the run ({error}) at {at} and closed the run "
+                  "itself. Only the actions stored before the error are shown; an action in progress "
+                  "at that time, and any actions planned after it, did not run or are not included.")
+        return lead, [IssueView(kind="run_failed", detail=detail)]
+    if status == "crashed":
+        recovered = run.interruption or {}
+        at = str(recovered.get("at") or run.run.ended_at or "an unrecorded time")
+        lead = ("This run did not finish: its process stopped without closing the run, and the run was "
+                f"closed afterwards with the recovery command (op06d runs --close) at {at}. The results "
+                "below cover only the actions stored before the stop.")
+        detail = ("The run's process stopped without closing the run (it was killed, or its container "
+                  f"was stopped before it could finish). The run was closed afterwards at {at} with "
+                  "op06d runs --close. Only the actions stored before the stop are included; an action "
+                  "in progress at that time is not, and any actions planned after it did not run.")
+        return lead, [IssueView(kind="run_crashed", detail=detail)]
+    if status == "incomplete":
+        why = str((run.planner or {}).get("termination") or "an unrecorded reason")
+        lead = (f"This run ended before its objective was met: the LLM planner stopped ({why}). The "
+                "results below cover the actions it ran.")
+        detail = (f"The LLM planner ended the run before its objective was met ({why}); assets it had "
+                  "not reached were not assessed.")
+        return lead, [IssueView(kind="run_incomplete", detail=detail)]
     if status == "running":
         detail = ("The evidence store records this run as running, with no end time: it did not "
                   "finish. It was stopped before it could close the run (or was still running when "

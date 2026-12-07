@@ -149,14 +149,34 @@ CREATE TABLE IF NOT EXISTS run_interruption (
     run_id             TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
     interruption_json  TEXT NOT NULL
 );
+
+-- The tool processes a run started and that have not exited yet (one row per
+-- process, removed when it exits). ``op06d runs --close`` stops the ones still
+-- alive. pgid: the process group (POSIX); proc_starttime: /proc/<pid>/stat
+-- field 22 (Linux), so a reused pid is never taken for the tool.
+CREATE TABLE IF NOT EXISTS run_children (
+    child_pk        INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id          TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    tool            TEXT NOT NULL,
+    pid             INTEGER NOT NULL,
+    pgid            INTEGER,
+    started_at      TEXT NOT NULL,
+    proc_starttime  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_run_children_run ON run_children(run_id);
 """
 
-# runs.status values written by op06d run.
-STATUS_RUNNING = "running"
+# runs.status values written by op06d run (and op06d runs --close).
+STATUS_RUNNING = "running"  # still going, or its process died before closing it
 STATUS_COMPLETED = "completed"
 STATUS_INTERRUPTED = "interrupted"
 STATUS_REFUSED = "refused"
 STATUS_EXITED = "exited"  # the operator chose EXIT at the run brief; no action ran
+# An LLM run the planner ended before its objective for a reason other than a
+# configured limit or an operator stop (the window, the model, the gate, the audit log).
+STATUS_INCOMPLETE = "incomplete"
+STATUS_FAILED = "failed"  # OP-06D hit an internal error during the run and closed it itself
+STATUS_CRASHED = "crashed"  # the process died without closing the run; closed by op06d runs --close
 
 
 class EvidenceError(Exception):
@@ -269,6 +289,16 @@ class ReconstructedRun(_Frozen):
     # How an operator stop ended the run (signal, time, action in flight,
     # planned actions that did not run); None unless the run was interrupted.
     interruption: dict[str, Any] | None = None
+
+
+class ChildRow(_Frozen):
+    child_pk: int
+    run_id: str
+    tool: str
+    pid: int
+    pgid: int | None = None
+    started_at: str
+    proc_starttime: int | None = None
 
 
 class RunCounts(_Frozen):
@@ -581,8 +611,10 @@ class EvidenceStore:
         return value if isinstance(value, dict) else None
 
     def record_interruption(self, run_id: str, interruption: dict[str, Any]) -> None:
-        """Store (or replace) how the operator ended a run: a stop (SIGINT or
-        SIGTERM, status ``interrupted``) or EXIT at the run brief (status ``exited``)."""
+        """Store (or replace) how a run ended other than by finishing: an operator
+        stop (SIGINT or SIGTERM, status ``interrupted``), EXIT at the run brief
+        (``exited``), an internal error (``failed``) or the recovery command
+        closing a run whose process died (``crashed``)."""
         payload = json.dumps(scrub(interruption), default=repr, sort_keys=True)
         with self._write() as conn:
             conn.execute(
@@ -600,6 +632,32 @@ class EvidenceStore:
             return None
         value = _loads(row["interruption_json"], None)
         return value if isinstance(value, dict) else None
+
+    def record_child(self, run_id: str, *, tool: str, pid: int, pgid: int | None = None,
+                     proc_starttime: int | None = None) -> int:
+        """Record a tool process the run started; returns the row's key for ``clear_child``."""
+        with self._write() as conn:
+            cur = conn.execute(
+                "INSERT INTO run_children (run_id, tool, pid, pgid, started_at, proc_starttime) "
+                "VALUES (?,?,?,?,?,?)",
+                (run_id, str(tool), int(pid), pgid, _iso(_utcnow()), proc_starttime),
+            )
+            return int(cur.lastrowid)
+
+    def clear_child(self, child_pk: int) -> None:
+        """The tool process exited: forget it."""
+        with self._write() as conn:
+            conn.execute("DELETE FROM run_children WHERE child_pk=?", (child_pk,))
+
+    def clear_children(self, run_id: str) -> None:
+        with self._write() as conn:
+            conn.execute("DELETE FROM run_children WHERE run_id=?", (run_id,))
+
+    def list_children(self, run_id: str) -> list[ChildRow]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM run_children WHERE run_id=? ORDER BY child_pk",
+                                (run_id,)).fetchall()
+        return [ChildRow(**{k: r[k] for k in r.keys()}) for r in rows]
 
     def finish_run(self, run_id: str, *, status: str, audit_log_sha256: str | None = None) -> None:
         ended_at = _iso(_utcnow())

@@ -156,6 +156,11 @@ observations are replaced by a one-line elision; the opening message is kept.
 | `model_failure` | the adapter raised `LLMError` (non-retryable API error, retries exhausted) |
 | `model_refused` | the adapter raised `LLMRefused` (the model declined the request) |
 | `interrupted` | the operator stopped the run with SIGINT or SIGTERM (see below) |
+| `internal_error` | any other exception escaped the loop: `loop_terminated` is written (if the audit log still accepts writes) and the exception is re-raised |
+
+`TERMINATION_STATUS` maps every termination to the run status `op06d run` closes
+the run with (`completed`, `incomplete`, `interrupted` or `failed`); a termination
+missing from it is a test failure, never a silent `completed`.
 
 **Operator stop.** While `op06d run` is running, SIGINT and SIGTERM are handled by
 `op06d.interrupt.StopController`. The model call and the rate-limit wait are

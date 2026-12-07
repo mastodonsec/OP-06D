@@ -738,7 +738,10 @@ audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
 ```
 
 An LLM run adds `planner: llm (termination: <reason>)` after the `status:` line; the
-reasons are in [llm-planner.md](llm-planner.md#flags). A stopped run shows
+reasons are in [llm-planner.md](llm-planner.md#flags). An LLM run that the planner
+ended before its objective for a reason other than a run limit (the window, the model,
+the gate or the audit log) shows `status: incomplete (the planner ended before its
+objective: <reason>)`. A stopped run shows
 `status: interrupted` ([Stopping a run](#stopping-a-run)), and a run that ended at the
 brief `status: exited (EXIT at the run brief; nothing was run)` ([The run
 brief](#the-run-brief)). `denied` counts refused
@@ -760,9 +763,28 @@ Two options of `op06d run` change the stream:
 
 A problem found before any action (an invalid engagement file, a refused planner or
 provider, an unusable output directory, a severity mapping that cannot be loaded)
-prints one `error: ...` line and exits with status 2. The exit statuses of
-`op06d run`: 0 for a run that finished (whatever its actions' outcomes), 2 for such a
-problem, 3 for EXIT at the run brief, 130 or 143 for a stop.
+prints one `error: ...` line and exits with status 2.
+
+An internal error during the run (the audit log or the evidence store cannot be
+written, or any other failure of op06d itself) stops the run: op06d closes it as
+`failed`, writes the report of what was stored before the error, writes a `run_failed`
+entry to the audit log if it still accepts writes, and prints one line, for example
+`error: internal error: OperationalError: database or disk is full; run <run_id> was
+closed as failed; report: /out/<engagement>-<run_id>.html`, then exits with status 1.
+If op06d cannot close the run either, it prints a line saying so with the command that
+closes it later ([Closing a run left running](#closing-a-run-left-running)), and the
+run stays `running`.
+
+The exit statuses of `op06d run`: 0 for a run that finished (whatever its actions'
+outcomes, `completed` or `incomplete`), 1 for an internal error, 2 for a problem found
+before any action, 3 for EXIT at the run brief, 130 or 143 for a stop.
+
+If the evidence store in `out` holds a run that is still recorded as `running`, `op06d
+run` prints a line for it before the run brief and then goes on:
+`notice: run <run_id> (started <time>) is recorded as running in /out/evidence.db. If
+no op06d process is still using it, close it with: op06d runs --db /out/evidence.db
+--close <run_id>`. Nothing is done to that run
+([Closing a run left running](#closing-a-run-left-running)).
 
 #### Approvals
 
@@ -873,8 +895,10 @@ The events, in the order a run writes them:
 | `action_executed` | an allowed action has finished: `reason` starts with `ok` or the tool's error code |
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `action_interrupted` | a stop ended the action that was running or waiting for approval |
-| `loop_terminated` | LLM planner: why the loop stopped |
+| `loop_terminated` | LLM planner: why the loop stopped (`internal_error` when op06d itself failed) |
 | `run_interrupted` | a stop closed the run as `interrupted` |
+| `run_failed` | an internal error closed the run as `failed`: the error class and a one-line message |
+| `run_recovered` | `op06d runs --close` closed a run left `running` as `crashed`: how it was confirmed and, for each tool process recorded for the run, whether it was stopped |
 
 An allowed action and its result, from the lab:
 
@@ -936,7 +960,8 @@ entry lists every action of the plan as not run. Once the actions have started, 
 handles both signals the same way, with either planner:
 
 1. The nmap or nuclei process that is running is terminated (and killed if it has not
-   exited 3 seconds later), and no further action or model call starts. That action is
+   exited 3 seconds later), together with any process it started, and no further
+   action or model call starts. That action is
    not stored in the evidence store, and its partial output is discarded.
 2. The audit log gets an `action_interrupted` entry for that action (tool, target and
    step) and a `run_interrupted` entry with the signal, the time and, for the fixed
@@ -984,10 +1009,14 @@ bash / zsh (macOS):
 docker stop -t 60 <container>
 ```
 
+A stop that arrives after the last action, while op06d is closing the run, still
+closes it as `interrupted` (with no action listed as not run) and exits with 130 or 143.
+
 A second Ctrl+C or `docker stop` while op06d is shutting down makes it exit at once
 (130 or 143), and so does `docker stop`'s timeout running out (status 137). The
-evidence store and the audit log are left as they were at that moment: the run may
-still be `running`, with no report.
+evidence store and the audit log are left as they were at that moment: the run stays
+`running`, with no report. Close it with `op06d runs --close`
+([Closing a run left running](#closing-a-run-left-running)).
 
 Check that `docker ps` does not list the container: from then on nothing more is
 sent to the targets.
@@ -1031,14 +1060,25 @@ It prints one line per run, oldest first: run_id, engagement, start and end time
 status and the counts of executed, denied, declined and failed actions and of findings.
 The status is one of:
 
-- `completed`: the run finished;
+- `completed`: the run finished: the fixed planner ran its plan, or the LLM planner
+  met its objective or reached a run limit (`--max-iterations`, `--max-actions`,
+  `--max-wall-clock`, `--max-tokens`, `--max-cost-usd`);
+- `incomplete`: an LLM planner run that ended before its objective for another reason:
+  the window (`window_expired`, `window_not_open`, `window_ending`), the model
+  (`model_failure`, `model_refused`, `planner_failure`), the gate (`gate_unusable`) or
+  the audit log (`audit_failure`);
 - `interrupted`: it was stopped as above;
 - `exited`: the run ended with EXIT at the run brief, before any action
   ([The run brief](#the-run-brief));
 - `refused`: an LLM planner run whose planner settings could not be used (for example
   `--context-tokens` too small for the system prompt), closed before its first
   action;
-- `running`: a run that never closed.
+- `failed`: op06d hit an internal error during the run and closed it itself
+  ([What the console shows](#what-the-console-shows) gives the error line);
+- `crashed`: the run's process stopped without closing it, and the run was closed
+  afterwards with `op06d runs --close`;
+- `running`: a run that is still going, or whose process stopped without closing it
+  (killed, a second stop signal, `docker stop`'s timeout).
 
 It reads a copy of the store, so it is safe to run while the store is not in use. A
 store with no runs prints `no runs in /out/evidence.db`; a store it cannot read prints
@@ -1077,7 +1117,86 @@ docker run --rm \
 
 It prints `wrote /out/<engagement>-<run_id>.html`. For a run left `running`, the
 report says the run did not finish; it covers the actions stored before the stop and
-carries no audit log hash, and the action that was running is not in it.
+carries no audit log hash, and the action that was running is not in it. To close such
+a run, see the next section.
+
+#### Closing a run left running
+
+A run stays `running` when its process stopped without closing it: op06d was killed,
+a second Ctrl+C or `docker stop` made it exit at once, or `docker stop`'s timeout ran
+out. `op06d runs --close` closes such a run as `crashed` and writes its report.
+
+A run that is still going is also recorded as `running`. Before you close a run, check
+that no op06d container is still using the store: `docker ps` must not list an op06d
+container with this `out` directory mounted.
+
+Set `RUN` to the run's `run_id` (from `op06d runs`, the first line the run printed, or
+the `notice:` line a later run prints) and run, on a terminal:
+
+bash (Linux):
+
+```bash
+docker run --rm -it --user "$(id -u):$(id -g)" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  runs --db /out/evidence.db --close "$RUN"
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm -it `
+  -v "${PWD}/out:/out" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  runs --db /out/evidence.db --close $RUN
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm -it \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  runs --db /out/evidence.db --close "$RUN"
+```
+
+It first checks the run and its audit log, and changes nothing if either check fails
+(exit status 2):
+
+- a run that is not `running`: `error: run <run_id> is <status>, not running`; a
+  `run_id` the store does not hold: `error: no run <run_id> in /out/evidence.db`;
+- the audit log's hash chain must verify. If it does not (for example its last line
+  was cut off when the process was killed while writing it), the error says why.
+
+It then shows the run (run_id, engagement, start time, audit log, the number of
+actions stored and of tool processes recorded as running) and asks you to type
+`close`. The answer is edited as at the run brief. Only `close` closes the run;
+anything else, or no answer within 120 s, prints `decision: not closed; nothing was
+changed` with your answer, and exits with status 3. Without a terminal it asks
+nothing: add `--yes` after `--close "$RUN"` to close without asking (for scripts; `-it`
+is then not needed). Without `--yes` and without a terminal it prints an error and
+exits with status 2.
+
+After `close` (or with `--yes`):
+
+1. Each tool process recorded for the run that is still alive is stopped: its process
+   group is terminated, and killed 3 seconds later if it is still running. A recorded
+   process is stopped only if it is still the one op06d started (Linux: the same start
+   time; macOS: the same command name), so a process that has since been given the same
+   pid is never signalled. A run in a container that has stopped left no tool process
+   behind.
+2. The audit log gets a `run_recovered` entry with the run_id, how you confirmed, and
+   each recorded tool process with whether it was stopped.
+3. The run is closed as `crashed` with the audit log hash, the severity rules are
+   applied as for any other run, and the HTML report is written to the store's
+   directory, or to the directory given with `--out` (for example
+   `--out /out/recovered`).
+
+It prints `closed: run <run_id> is crashed` and the report path, and exits with status
+0. The report says in its Executive Summary and Limitations that the run did not
+finish, that its process stopped without closing it, and that it was closed afterwards
+with the recovery command at the time shown; only the actions stored before the stop
+are included, and an action in progress at that time is not.
 
 Tell the client's stop contact, as your stop procedure says: the time the run stopped
 (UTC, the `ts` of the `run_interrupted` entry, or of the last audit entry for a run
