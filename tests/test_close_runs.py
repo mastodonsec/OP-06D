@@ -419,6 +419,51 @@ def test_close_closes_a_running_run_as_crashed_with_a_report(tmp_path, monkeypat
     assert "an action in progress at that time is not" in text
 
 
+def test_close_keeps_a_stop_recorded_before_the_process_died(tmp_path, monkeypatch, capsys):
+    # A SIGTERM during the second action is recorded, then the process dies before closing
+    # the run (as when docker stop's timeout runs out).
+    real = EvidenceStore.record_interruption
+
+    def record_then_die(self, run_id, interruption):
+        real(self, run_id, interruption)
+        raise SystemExit(137)
+
+    monkeypatch.setattr(EvidenceStore, "record_interruption", record_then_die)
+    with pytest.raises(SystemExit):
+        _fixed(tmp_path, FakeTool(on_call=2, signal_on=signal.SIGTERM))
+    monkeypatch.undo()
+    monkeypatch.delenv(TOOLCHAIN_ENV, raising=False)
+    [(run_id, status)] = _rows(_db(tmp_path), "SELECT run_id, status FROM runs")
+    assert status == "running"
+    with EvidenceStore.open(_db(tmp_path)) as store:
+        stop = store.get_interruption(run_id)
+    assert stop["signal"] == "SIGTERM" and stop["not_run"]
+
+    assert main(["runs", "--db", str(_db(tmp_path)), "--close", run_id, "--yes"]) == 0
+    with EvidenceStore.open(_db(tmp_path)) as store:
+        recovered = store.get_interruption(run_id)
+    assert recovered["recovered"] is True and recovered["before"] == stop
+    [entry] = [e for e in _events(tmp_path) if e.event == "run_recovered"]
+    assert entry.parameters["before"]["signal"] == "SIGTERM"
+    [html] = list((tmp_path / "out").glob(f"*{run_id}.html"))
+    text = html.read_text(encoding="utf-8")
+    assert "stopped by the operator with SIGTERM" in text and "closed afterwards with the recovery command" in text
+    for planned in stop["not_run"]:
+        assert f"{planned['tool']} on {planned['target']} was planned and did not run." in text
+
+
+def test_close_without_an_earlier_record_has_no_before(tmp_path, monkeypatch):
+    run_id = _crashed_run(tmp_path, monkeypatch)
+    assert main(["runs", "--db", str(_db(tmp_path)), "--close", run_id, "--yes"]) == 0
+    with EvidenceStore.open(_db(tmp_path)) as store:
+        recovered = store.get_interruption(run_id)
+    assert recovered["recovered"] is True and "before" not in recovered
+    [entry] = [e for e in _events(tmp_path) if e.event == "run_recovered"]
+    assert "before" not in entry.parameters
+    [html] = list((tmp_path / "out").glob(f"*{run_id}.html"))
+    assert "stopped by the operator" not in html.read_text(encoding="utf-8")
+
+
 def test_close_writes_the_report_to_out(tmp_path, monkeypatch):
     run_id = _crashed_run(tmp_path, monkeypatch)
     rc = main(["runs", "--db", str(_db(tmp_path)), "--close", run_id, "--yes", "--out", str(tmp_path / "r")])

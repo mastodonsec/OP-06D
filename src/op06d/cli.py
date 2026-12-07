@@ -1148,17 +1148,21 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
               + (entry["stopped"] if same else f"not signalled ({why})"))
     at = datetime.now(timezone.utc).isoformat()
     try:
+        # What the run recorded before its process died (a first stop, an internal
+        # failure) is kept inside the recovery record, never replaced by it.
+        before = store.get_interruption(run_id)
+        earlier = {"before": before} if before else {}
         log = AuditLog(log_path, run.engagement)
         log.record(
             EVENT_RUN_RECOVERED, tool="operator",
             parameters={"run_id": run_id, "source": source,
                         "answer_read": clip_answer(read) if read is not None else None,
-                        "children": stopped},
+                        "children": stopped, **earlier},
             reason=f"run {run_id} closed as {STATUS_CRASHED} by op06d runs --close: its process "
                    "stopped without closing it",
         )
         store.record_interruption(run_id, {"recovered": True, "at": at, "source": source,
-                                           "children": stopped})
+                                           "children": stopped, **earlier})
         severity_mapping = load_severity_mapping(DEFAULT_SEVERITY_MAPPING_PATH)
         closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping, status=STATUS_CRASHED,
                            out_dir=Path(args.out) if args.out else db.parent)

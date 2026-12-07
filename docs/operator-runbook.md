@@ -1131,7 +1131,27 @@ that no op06d container is still using the store: `docker ps` must not list an o
 container with this `out` directory mounted.
 
 Set `RUN` to the run's `run_id` (from `op06d runs`, the first line the run printed, or
-the `notice:` line a later run prints) and run, on a terminal:
+the `notice:` line a later run prints):
+
+bash (Linux):
+
+```bash
+RUN=<run_id>
+```
+
+PowerShell 7:
+
+```powershell
+$RUN = '<run_id>'
+```
+
+bash / zsh (macOS):
+
+```bash
+RUN=<run_id>
+```
+
+Then run, on a terminal:
 
 bash (Linux):
 
@@ -1185,8 +1205,10 @@ After `close` (or with `--yes`):
    time; macOS: the same command name), so a process that has since been given the same
    pid is never signalled. A run in a container that has stopped left no tool process
    behind.
-2. The audit log gets a `run_recovered` entry with the run_id, how you confirmed, and
-   each recorded tool process with whether it was stopped.
+2. The audit log gets a `run_recovered` entry with the run_id, how you confirmed,
+   each recorded tool process with whether it was stopped and, when the run had
+   recorded one before its process died, that earlier stop or internal failure
+   (`before`).
 3. The run is closed as `crashed` with the audit log hash, the severity rules are
    applied as for any other run, and the HTML report is written to the store's
    directory, or to the directory given with `--out` (for example
@@ -1196,7 +1218,11 @@ It prints `closed: run <run_id> is crashed` and the report path, and exits with 
 0. The report says in its Executive Summary and Limitations that the run did not
 finish, that its process stopped without closing it, and that it was closed afterwards
 with the recovery command at the time shown; only the actions stored before the stop
-are included, and an action in progress at that time is not.
+are included, and an action in progress at that time is not. If the run had been
+stopped with Ctrl+C or `docker stop` before its process died, the report also gives
+that signal and its time, the action that was stopped and each action of the plan that
+did not run, as for an `interrupted` run; if op06d had hit an internal error, it gives the
+error.
 
 Tell the client's stop contact, as your stop procedure says: the time the run stopped
 (UTC, the `ts` of the `run_interrupted` entry, or of the last audit entry for a run
