@@ -14,8 +14,9 @@ the property is also asserted by tests (a denied action's tool is never run).
 ``preview(action)`` answers what ``execute`` would decide, by the same checks in
 the same order, without auditing, a rate slot, a prompt or the tool. It returns
 data (``ActionPreview``) and cannot run anything; ``op06d plan`` is built on it.
-Concrete tools (e.g. ``op06d.nmap_tool``) are constructed only by
-``default_tools`` below; nothing else imports them.
+Concrete tools are constructed only by ``op06d.registry.build_tools``, from
+the plugins it lists (``default_tools`` below delegates to it); nothing else
+imports them.
 
 Sanitization happens here too: ``execute`` returns the raw output (for
 evidence) alongside the sanitized, wrapped version of the tool's
@@ -970,23 +971,12 @@ def default_tools(
     nuclei_templates_pin: str = "",
     nuclei_curated_ids: Mapping[str, Risk] | None = None,
 ) -> list[Tool]:
-    """The tools OP-06D ships with, configured from the engagement (rate
-    limits come from ``intensity.max_rps``, the out-of-band server from
-    ``interactsh_server``). This is the only place concrete tool modules are
-    imported and constructed. nuclei is registered only when a pinned template
-    directory is supplied."""
-    from op06d.nmap_tool import NmapTool
+    """The tools of the registered plugins, configured from the engagement.
+    Only delegates to ``op06d.registry.build_tools``, which constructs them;
+    the keyword names are those of the run's template-directory options.
+    nuclei is left out without a pinned template directory."""
+    from op06d.registry import build_tools
 
-    tools: list[Tool] = [NmapTool.from_engagement(engagement)]
-    if nuclei_template_dir:
-        from op06d.nuclei_tool import NucleiTool
-
-        tools.append(
-            NucleiTool.from_engagement(
-                engagement,
-                template_dir=nuclei_template_dir,
-                templates_pin=nuclei_templates_pin,
-                curated_ids=nuclei_curated_ids,
-            )
-        )
-    return tools
+    options = {"nuclei": {"curated_ids": nuclei_curated_ids}} if nuclei_curated_ids is not None else None
+    return build_tools(engagement, template_dir=nuclei_template_dir,
+                       templates_pin=nuclei_templates_pin, options=options)

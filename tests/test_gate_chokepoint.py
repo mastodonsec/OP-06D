@@ -18,8 +18,10 @@ Static (AST) checks over every module in ``src/op06d/``, subpackages included:
    ``GatedToolbox.__execute``, reachable only from ``execute`` (call graph);
 6. toolbox surface - ``GatedToolbox`` exposes ``execute`` plus an explicit
    read-only allowlist, and code outside ``tools.py`` uses nothing else;
-7. concrete tools and plugins - only the sanctioned constructor imports or
-   names a tool class or a plugin module;
+7. concrete tools and plugins - a tool class is named only in its own module,
+   a wrapper module is imported only by its plugin module, a plugin module
+   only by the registry's pinned tuple, and only the registry's build_tools
+   calls a plugin's ``build``;
 8. the registry-loader slot - the one place a dynamic import may ever be
    allowed, reserved and empty;
 9. the LLM-module checks formerly in ``test_llm_boundary.py``;
@@ -56,12 +58,21 @@ PLUGIN_PACKAGE = "plugins"
 CONCRETE_WRAPPER_MODULES = ("nmap_tool", "nuclei_tool")
 CONCRETE_WRAPPER_CLASSES = frozenset({"NmapTool", "NucleiTool"})
 
-# (module, function) that may import and instantiate a tool class: a concrete
-# wrapper or any plugin class. A plugin registry that imports its plugins
-# statically from a pinned tuple is added here.
+# (module, function) that may build tools: call a plugin's ``build`` (which
+# constructs its tool class in the class's own module) and reference a tool
+# class. Exactly one entry: the registry builds every tool for the toolbox.
 TOOL_CONSTRUCTORS = frozenset({
-    ("tools.py", "default_tools"),  # builds the tools OP-06D ships with
+    ("registry.py", "build_tools"),  # builds each registered plugin's tool, for GatedToolbox only
 })
+# The one module that imports plugin modules: at module level, for its pinned
+# tuple of plugins (SHIPPED_PLUGINS). Static imports only.
+PLUGIN_REGISTRY_MODULE = "registry.py"
+# (module, function) that may call build_tools: default_tools only delegates to it.
+BUILD_TOOLS_CALLERS = frozenset({
+    ("tools.py", "default_tools"),  # the run's entry point for the tools, kept for its callers
+})
+BUILD_ATTRIBUTE = "build"
+BUILD_TOOLS = "build_tools"
 
 # file -> {enclosing scope ("*" = anywhere in the file): subprocess attributes}
 SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
@@ -84,7 +95,7 @@ DYNAMIC_IMPORT_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset()
 # plugin-registry loader. Empty, and it holds at most one entry
 # (check_registry_loader_slot); the exemption covers that one function in
 # that one module. A registry that imports its plugins statically from a
-# pinned tuple (TOOL_CONSTRUCTORS) leaves it empty.
+# pinned tuple (PLUGIN_REGISTRY_MODULE) leaves it empty.
 REGISTRY_LOADER_SLOT: tuple[tuple[str, str], ...] = ()
 
 # (file, scope, top-level module) -> "use" | "probe"
@@ -755,10 +766,12 @@ def plugin_classes(modules: dict[str, ast.Module]) -> set[str]:
 def check_wrapper_references(tree: ast.Module, filename: str,
                              plugins: frozenset[str] | set[str] = frozenset()) -> list[Violation]:
     """``run_subprocess`` only in tool modules; ``default_tools`` only in tools.py
-    and its allowed callers; a tool class (a concrete wrapper, a class in
-    ``plugins``, or any name imported from a plugin module) only in its own
-    module or a TOOL_CONSTRUCTORS function; a plugin module imported only by
-    another plugin module or a TOOL_CONSTRUCTORS function."""
+    and its allowed callers; ``build_tools`` only in BUILD_TOOLS_CALLERS; a
+    plugin's ``.build`` only in plugin modules and TOOL_CONSTRUCTORS; a tool
+    class (a concrete wrapper, a class in ``plugins``, or any name imported
+    from a plugin module) only in its own module or a TOOL_CONSTRUCTORS
+    function; a plugin module imported only by another plugin module, by
+    PLUGIN_REGISTRY_MODULE at module level, or by a TOOL_CONSTRUCTORS function."""
     out: list[Violation] = []
 
     def add(node: ast.AST, detail: str) -> None:
@@ -767,33 +780,48 @@ def check_wrapper_references(tree: ast.Module, filename: str,
     def constructor(node: ast.AST) -> bool:
         return (filename, node._scope) in TOOL_CONSTRUCTORS  # type: ignore[attr-defined]
 
+    def where(node: ast.AST) -> str:
+        return node._scope or "<module>"  # type: ignore[attr-defined]
+
     own = {n.name for n in tree.body if isinstance(n, ast.ClassDef)} if is_tool_module(filename) else set()
     classes = set(CONCRETE_WRAPPER_CLASSES) | set(plugins)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             loaded = imported_modules(node, filename)
             if any(_is_plugin_import(m) for m in loaded):
-                if isinstance(node, ast.ImportFrom):
-                    classes |= {a.asname or a.name for a in node.names}
-                if not is_plugin_module(filename) and not constructor(node):
-                    add(node, f"plugin module imported in {node._scope or '<module>'}, outside the "  # type: ignore[attr-defined]
-                              f"sanctioned constructor {sorted(TOOL_CONSTRUCTORS)}")
+                if isinstance(node, ast.ImportFrom) and _absolute_module(node, filename) != PLUGIN_MODULE_PREFIX:
+                    classes |= {a.asname or a.name for a in node.names}  # names from inside a plugin module
+                registry = filename == PLUGIN_REGISTRY_MODULE and not node._scope  # type: ignore[attr-defined]
+                if not (is_plugin_module(filename) or registry or constructor(node)):
+                    add(node, f"plugin module imported in {where(node)}, outside the registry's pinned "
+                              f"tuple ({PLUGIN_REGISTRY_MODULE}) and {sorted(TOOL_CONSTRUCTORS)}")
     for node in ast.walk(tree):
         names: list[str] = []
         if isinstance(node, ast.Name):
             names = [node.id]
         elif isinstance(node, ast.Attribute):
             names = [node.attr]
+            if (node.attr == BUILD_ATTRIBUTE and not is_plugin_module(filename) and not constructor(node)):
+                add(node, f".{BUILD_ATTRIBUTE} in {where(node)}: only {sorted(TOOL_CONSTRUCTORS)} builds a tool")
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             names = [a.name.split(".")[-1] for a in node.names]
+        elif (isinstance(node, ast.Call) and _call_name(node) in REFLECTION_CALLS
+              and any(isinstance(a, ast.Constant) and a.value == BUILD_ATTRIBUTE for a in node.args)
+              and not constructor(node)):
+            add(node, f"{_call_name(node)}() on {BUILD_ATTRIBUTE!r} in {where(node)}: only "
+                      f"{sorted(TOOL_CONSTRUCTORS)} builds a tool")
         for name in names:
             if name == PROCESS_RUNNER and not is_tool_module(filename):
                 add(node, "run_subprocess referenced outside the tool layer")
             elif name in classes and name not in own and not constructor(node):
-                add(node, f"tool class {name} referenced in {node._scope or '<module>'}, outside the "  # type: ignore[attr-defined]
+                add(node, f"tool class {name} referenced in {where(node)}, outside its own module and the "
                           f"sanctioned constructor {sorted(TOOL_CONSTRUCTORS)}")
             elif name == "default_tools" and filename != "tools.py" and filename not in DEFAULT_TOOLS_CALLERS:
                 add(node, "default_tools referenced by a module that is not an allowed caller")
+            elif (name == BUILD_TOOLS and filename != PLUGIN_REGISTRY_MODULE
+                  and (filename, node._scope) not in BUILD_TOOLS_CALLERS):  # type: ignore[attr-defined]
+                add(node, f"build_tools referenced in {where(node)}: only {sorted(BUILD_TOOLS_CALLERS)} "
+                          "delegates to it")
     return out
 
 
@@ -1014,13 +1042,13 @@ def check_toolbox_use(tree: ast.Module, filename: str) -> tuple[list[Violation],
 
 
 def check_raw_tool_use(tree: ast.Module, filename: str) -> list[Violation]:
-    """Outside tools.py, raw tool objects (``default_tools()`` results or
+    """Outside tools.py, raw tool objects (``default_tools()`` or ``build_tools()`` results or
     anything annotated ``Tool``) may only be read for RAW_TOOL_ATTRIBUTES and
     passed to RAW_TOOL_SINKS."""
     def is_source(node: ast.AST, annotation: bool) -> bool:
         if annotation:
             return bool(re.search(r"\bTool\b", _annotation_text(node)))
-        return isinstance(node, ast.Call) and _call_name(node) == "default_tools"
+        return isinstance(node, ast.Call) and _call_name(node) in ("default_tools", BUILD_TOOLS)
 
     taint = _Taint()
     _propagate(tree, taint, is_source)
@@ -1119,15 +1147,28 @@ def test_wrappers_plugins_runner_and_default_tools_are_named_only_where_allowed(
     assert not found, _report(found)
 
 
-def test_only_tools_py_imports_the_concrete_wrappers_and_plugins():
+def test_wrappers_are_imported_only_by_plugins_and_plugins_only_by_the_registry():
+    importers: dict[str, set[str]] = {"wrapper": set(), "plugin": set()}
     for name, tree in src_modules().items():
         for node in ast.walk(tree):
             mods = imported_modules(node, name)
             if isinstance(node, ast.ImportFrom):
                 mods += [a.name for a in node.names]
-            hits = [m for m in mods
-                    if m.split(".")[-1] in CONCRETE_WRAPPER_MODULES or _is_plugin_import(m)]
-            assert not hits or name == "tools.py" or is_plugin_module(name), (name, _line(node), hits)
+            if any(m.split(".")[-1] in CONCRETE_WRAPPER_MODULES for m in mods):
+                importers["wrapper"].add(name)
+            if any(_is_plugin_import(m) for m in mods) and not is_plugin_module(name):
+                importers["plugin"].add(name)
+                assert name == PLUGIN_REGISTRY_MODULE and not node._scope, (name, _line(node))  # type: ignore[attr-defined]
+    assert importers["wrapper"] == {f"{PLUGIN_PACKAGE}/nmap.py", f"{PLUGIN_PACKAGE}/nuclei.py"}
+    assert importers["plugin"] == {PLUGIN_REGISTRY_MODULE}
+
+
+def test_default_tools_only_delegates_to_the_registry():
+    tree = src_modules()["tools.py"]
+    [fn] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "default_tools"]
+    calls = {_call_name(n) for n in ast.walk(fn) if isinstance(n, ast.Call)}
+    assert BUILD_TOOLS in calls
+    assert not calls & (CONCRETE_WRAPPER_CLASSES | {"from_engagement", BUILD_ATTRIBUTE}), calls
 
 
 def test_tools_are_invoked_only_from_execute():
@@ -1157,9 +1198,21 @@ def test_code_outside_tools_py_uses_only_the_allowed_toolbox_surface():
 
 
 def test_raw_tool_objects_never_run_outside_the_toolbox():
-    found = [v for name, tree in src_modules().items() if not is_tool_module(name)
+    # The registry module builds the tools and hands the list back, so it holds
+    # raw tools by design; test_the_registry_never_runs_a_tool checks it instead.
+    found = [v for name, tree in src_modules().items()
+             if not is_tool_module(name) and name != PLUGIN_REGISTRY_MODULE
              for v in check_raw_tool_use(tree, name)]
     assert not found, _report(found)
+
+
+def test_the_registry_never_runs_a_tool():
+    tree = src_modules()[PLUGIN_REGISTRY_MODULE]
+    runs = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == TOOL_RUN]
+    reflective = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and _call_name(n) in REFLECTION_CALLS]
+    assert not runs and not reflective, [_line(n) for n in runs + reflective]
+    builds = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == BUILD_ATTRIBUTE]
+    assert builds and all((PLUGIN_REGISTRY_MODULE, n._scope) in TOOL_CONSTRUCTORS for n in builds)  # type: ignore[attr-defined]
 
 
 # --- LLM planner modules (from test_llm_boundary.py) ---------------------------------
@@ -1413,6 +1466,14 @@ def test_fixture_plugin_instantiated_outside_the_sanctioned_constructor_is_caugh
     assert not check_wrapper_references(stripped, "orchestrator.py")
 
 
+def test_fixture_plugin_build_outside_the_registry_is_caught():
+    tree = _fixture("plugin_build_outside_registry.py")
+    details = _details(check_wrapper_references(tree, "cli.py"), WRAPPER_REF)
+    assert any(d.startswith(".build in sneak: only") for d in details), details
+    assert any(d.startswith("getattr() on 'build' in sneak") for d in details), details
+    assert sum(d.startswith("build_tools referenced in") for d in details) == 2, details  # import and call
+
+
 def test_fixture_network_in_an_ordinary_module_is_caught():
     tree = _fixture("network_in_ordinary_module.py")
     details = _details(check_network(tree, "report.py"), NETWORK)
@@ -1516,7 +1577,7 @@ def test_every_fixture_fails_at_least_one_check(path):
 
 
 def test_fixtures_exist():
-    assert len(list(FIXTURES.glob("*.py"))) >= 19
+    assert len(list(FIXTURES.glob("*.py"))) >= 20
     assert (FIXTURES / POSITIVE_FIXTURE).exists() and (FIXTURES / "layout_other_subpackage").is_dir()
 
 

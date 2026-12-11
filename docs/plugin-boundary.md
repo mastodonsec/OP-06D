@@ -14,11 +14,18 @@ the tool's refusal hooks, `Gate.check`, approval when the risk asks for it, and
 only then the tool's `run`. This page says what a tool plugin may and may not
 do so that the guarantee holds for it too, and how the tests enforce it.
 
-A tool plugin is a class that implements the `Tool` protocol in `tools.py`:
-`name`, `description`, `risk`, `destructive`, `allowed_parameters`, `run`, and
-the optional hooks the protocol lists. It can wrap a local binary (such as
-httpx or ffuf) or talk to a service over the network (such as a vulnerability
-manager over its management protocol).
+A tool has two parts:
+
+- **The tool class** implements the `Tool` protocol in `tools.py`: `name`,
+  `description`, `risk`, `destructive`, `allowed_parameters`, `run`, and the
+  optional hooks the protocol lists. It can wrap a local binary (such as httpx
+  or ffuf) or talk to a service over the network (such as a vulnerability
+  manager over its management protocol). nmap's is `NmapTool` in
+  `nmap_tool.py`; nuclei's is `NucleiTool` in `nuclei_tool.py`.
+- **The plugin** is a `ToolPlugin` (in
+  [`src/op06d/toolplugin.py`](../src/op06d/toolplugin.py)) declared as
+  `PLUGIN` in a module in `src/op06d/plugins/`. It describes the tool to the
+  rest of OP-06D and is the only way the tool class is built.
 
 ## Where a plugin lives
 
@@ -30,16 +37,79 @@ manager over its management protocol).
   module in `plugins/`. The rules below that mention a tool module apply to all
   of them.
 
+## The registry
+
+[`src/op06d/registry.py`](../src/op06d/registry.py) holds the pinned tuple
+`SHIPPED_PLUGINS`, which is `nmap.PLUGIN` and then `nuclei.PLUGIN`, imported
+statically from `op06d.plugins`. `REGISTRY` is built from that tuple once, at
+import:
+
+- It orders the plugins by `plan_order` and refuses two plugins with the same
+  name or the same `plan_order`.
+- It is frozen: setting or deleting any attribute raises
+  `FrozenRegistryError`, and it has no method that adds, removes or replaces a
+  plugin.
+- It holds `ToolPlugin` descriptions, never tool instances.
+
+Core modules reach the plugins through `op06d.toolplugin.active_registry()`,
+which returns `REGISTRY` at call time; no core module imports a plugin module.
+A test that needs another set of plugins replaces `op06d.registry.REGISTRY`
+with its own `Registry` for the length of the test.
+
+`registry.build_tools(engagement, ...)` is the only function that builds
+tools. It calls each plugin's `build` in plugin order and returns the tools,
+leaving out a plugin whose `build` returns None (nuclei without a pinned
+template directory). `tools.default_tools` only delegates to it. The tools go
+to `GatedToolbox` and live only there.
+
+## What a plugin declares
+
+A `ToolPlugin` carries everything the core needs to know about its tool:
+
+| Field | Used by |
+|---|---|
+| `name` | the action's `tool`, and the key every other lookup uses |
+| `plan_order` | the order of the plugins: their steps in the fixed plan, their tools in the toolbox, their lines in the report and the toolchain record (nmap 10, nuclei 20) |
+| `build` | `registry.build_tools`: constructs the tool class from a `BuildContext` (the engagement, the run's template directory and pin, and per-plugin keyword options) |
+| `normalize` | `normalize.normalize`: turns the tool's findings into stored findings and issues |
+| `label`, `coverage_text` | the report: what one action is called, and what one completed action assessed |
+| `plan_steps` | the fixed planner: each `PlanStep` runs once per resolved address (`PER_ADDRESS`, which can scan a listed range) or once per listed entry under `intensity.name_and_ip` (`PER_ENTRY`) |
+| `status_causes`, `once_per_run_issue_kinds`, `stderr_issue_kind`, `skipped_hosts`, `limitation_detail` | the report's Assessment Activity and Limitations & Notes |
+| `url_coverage`, `finding_view`, `references`, `references_label` | how the report shows the tool's coverage and findings |
+| `toolchain_keys`, `version_lines` | the image's toolchain file and `op06d --version` |
+| `version_keys`, `version_display` | the tool versions a run records and the report's Methodology line |
+| `severity_source`, `severity_rule_keys`, `severity_rule` | the severity mapping: a rule whose `source_tool` names the plugin, and the keys only its rules may use |
+| `decline_examples` | the LLM planner's instruction after a declined action |
+
+Correlations across tools stay in the core: the rating of an nmap port as
+HTTP without TLS (`apply_nmap_severity_rules`) reads both tools' findings.
+
+## Adding a tool
+
+1. Write its plugin module in `src/op06d/plugins/`: the tool class, a `build`
+   function that constructs it, and `PLUGIN`, a `ToolPlugin` whose `build` is
+   that function. A module there is a tool module by its location, so the
+   process and network rules below apply to it.
+2. Add one line for its `PLUGIN` to `SHIPPED_PLUGINS` in `registry.py`.
+3. Update the test in `tests/test_registry.py` that pins the shipped list.
+
+No core module names a tool, so nothing else in `src/op06d` changes. nmap and
+nuclei keep their tool classes in `nmap_tool.py` and `nuclei_tool.py`, which
+the tests list by name as tool modules; each plugin module imports its own.
+
 ## Registration
 
-- Only a sanctioned constructor imports a plugin module or names a plugin
-  class. Today that is `default_tools` in `tools.py`, the only entry in
-  `TOOL_CONSTRUCTORS` in `tests/test_gate_chokepoint.py`.
-- A plugin registry imports its plugin classes statically, from a pinned tuple
-  in its own module, and its function is listed in `TOOL_CONSTRUCTORS`.
-  Reviewers see every plugin that can load as a line in that tuple.
-- Plugin modules may import shared helpers from other plugin modules. Any
-  other module that imports `op06d.plugins`, or names a plugin class, fails.
+- In `src/op06d`, a tool class is named only in its own module, and
+  `nmap_tool.py` and `nuclei_tool.py` are imported only by their plugin
+  modules.
+- A plugin module is imported only by `registry.py`, at module level, for its
+  pinned tuple. Plugin modules may also import shared helpers from other
+  plugin modules. Any other module that imports `op06d.plugins`, or names a
+  tool class, fails.
+- Only `registry.build_tools` calls a plugin's `build`: it is the only entry
+  in `TOOL_CONSTRUCTORS` in `tests/test_gate_chokepoint.py`. Only
+  `tools.default_tools` calls `build_tools`, and `registry.py` never calls a
+  tool's `run`.
 - Code holding the tools passes them to `GatedToolbox` and nowhere else; only
   `execute` runs them.
 
@@ -55,8 +125,8 @@ manager over its management protocol).
   code anywhere else, even in the same module, still fails. The loader imports
   `importlib` inside that function, since the import statement is what the
   check looks at.
-- A registry that imports its plugins statically from a pinned tuple does not
-  use the slot. That is the preferred design.
+- The registry imports its plugins statically from a pinned tuple and does
+  not use the slot.
 
 ## Processes and the network
 
@@ -139,10 +209,11 @@ comment on why each entry is there; a stale entry fails too.
 | `check_process` | process creation outside `tools.run_subprocess`, by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
 | `check_network` | a network import or use outside a tool's `run` scopes and the `llm.py` and `resolve.py` functions |
 | `check_tool_runner` | the process runner touched outside `run` scopes in a tool module, including in a hook; a method that reaches `run` |
-| `check_wrapper_references` | a plugin module imported, or a tool class named, outside its own module and `TOOL_CONSTRUCTORS` |
+| `check_wrapper_references` | a plugin module imported outside `registry.py`'s module level and other plugin modules; a tool class named outside its own module; a plugin's `build` called outside `TOOL_CONSTRUCTORS`; `build_tools` called outside `default_tools` |
 | `check_registry_loader_slot` | more than one registry-loader entry, or a malformed one |
 | `check_tools_module`, `check_toolbox_use`, `check_raw_tool_use` | a tool invoked from anywhere but `GatedToolbox.execute`, or the toolbox used beyond its public surface |
-| `test_chokepoint_boundary.py` | a concrete wrapper or plugin module imported by anything but `tools.py` (and, for plugins, other plugin modules) |
+| `test_chokepoint_boundary.py` | a tool module imported by anything but its plugin module, or a plugin module imported by anything but `registry.py` (and other plugin modules) |
+| `test_registry.py` | a shipped plugin list other than nmap and nuclei, a registry that can be changed after it is built, or a core module that must change for a new plugin (a test-only plugin must reach the toolbox, the plan, normalization, the report and the toolchain record) |
 | `test_container_image.py` | lab/ reachable from the image build |
 
 Each rule has a negative fixture in `tests/fixtures/chokepoint/` that breaks
@@ -150,7 +221,7 @@ it, and `plugin_clean.py` is a minimal plugin whose `run` opens a socket and
 whose hooks are clean; it must pass every check. To run the checks:
 
 ```
-uv run --frozen --extra dev pytest -q tests/test_gate_chokepoint.py tests/test_chokepoint_boundary.py tests/test_container_image.py
+uv run --frozen --extra dev pytest -q tests/test_gate_chokepoint.py tests/test_chokepoint_boundary.py tests/test_container_image.py tests/test_registry.py
 ```
 
 If a check fails on a legitimate change, move the side effect into `run`, or

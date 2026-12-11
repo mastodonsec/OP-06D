@@ -18,14 +18,8 @@ from op06d.gate import ALLOWED, GateDecision
 from op06d.nmap_tool import NmapTool
 from op06d.normalize import Provenance, normalize_execution_result, normalize_nmap
 from op06d.nuclei_tool import NucleiTool
-from op06d.report import (
-    EMPTY_LIMITATIONS,
-    NOT_PERFORMED,
-    TIMEOUT_REMEDY_FIXED,
-    TIMEOUT_REMEDY_LLM,
-    build_report,
-    render_markdown,
-)
+from op06d.plugins.nmap import TIMEOUT_REMEDY_FIXED, TIMEOUT_REMEDY_LLM
+from op06d.report import EMPTY_LIMITATIONS, NOT_PERFORMED, build_report, render_markdown
 from op06d.report_render import render_html
 from op06d.severity_mapping import load_severity_mapping
 from op06d.tools import ExecutionResult, Outcome, ProcessResult, Risk, ToolAction

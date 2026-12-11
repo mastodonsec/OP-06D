@@ -11,8 +11,10 @@ The first real tool behind `GatedToolbox` (see [orchestrator.md](orchestrator.md
 It lets the orchestrator run an nmap scan against a **gate-approved** target and
 get **structured findings**, with the raw XML kept separately as evidence.
 
-Nothing outside the toolbox constructs or calls it: `op06d.tools.default_tools`
-is the only place `op06d.nmap_tool` is imported (a test asserts this). By the
+Nothing outside the toolbox constructs or calls it: its plugin,
+`op06d.plugins.nmap`, is the only module that imports `op06d.nmap_tool`, and only
+`op06d.registry.build_tools` builds it, through that plugin (tests assert both;
+see [plugin-boundary.md](plugin-boundary.md)). By the
 time `NmapTool.run` is called the action has already passed
 `validate -> destructive check -> refusal_for -> Gate.check -> approval`.
 
@@ -561,7 +563,8 @@ from op06d.tools import GatedToolbox, default_tools
 toolbox = GatedToolbox(eng, gate, log, default_tools(eng), approver=my_approver)
 ```
 
-`default_tools(eng)` builds `NmapTool` with `max_rps` taken from the engagement.
+`default_tools(eng)` builds the registered tools through `op06d.registry.build_tools`;
+nmap's plugin builds `NmapTool` with `max_rps` taken from the engagement.
 For tests, inject the process runner and the nmap lookup:
 
 ```python

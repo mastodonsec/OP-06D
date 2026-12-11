@@ -2,12 +2,13 @@
 """Adversarial suite 3: the chokepoint architectural test.
 
 Statically asserts (AST scan of every module under ``src/op06d/``,
-subpackages included) that NOTHING except ``tools.py`` imports the concrete
-``Tool`` implementations: ``op06d.nmap_tool`` / ``op06d.nuclei_tool``
-(including ``NmapTool`` / ``NucleiTool`` by name) and every plugin module in
-``op06d.plugins``. Plugin modules may import each other's helpers; nothing
-else may import one. ``default_tools()`` in ``tools.py`` is the only
-sanctioned constructor; test_gate_chokepoint.py checks the function scope.
+subpackages included) that the concrete ``Tool`` implementations
+(``op06d.nmap_tool`` / ``op06d.nuclei_tool``, including ``NmapTool`` /
+``NucleiTool`` by name) are imported only by their plugin modules in
+``op06d.plugins``, and that a plugin module is imported only by the registry
+(``op06d.registry``, its pinned tuple). Plugin modules may import each
+other's helpers. ``build_tools()`` in ``registry.py`` is the only sanctioned
+constructor; test_gate_chokepoint.py checks the function scope.
 
 This matters because ``GatedToolbox.execute`` (validate -> ``Gate.check``
 -> approval -> run -> sanitize -> record) is the ONLY place a tool is
@@ -33,7 +34,13 @@ SRC = Path(__file__).parent.parent / "src" / "op06d"
 CONCRETE_TOOL_MODULES = ("nmap_tool", "nuclei_tool")
 PLUGIN_PACKAGE = "plugins"
 PLUGIN_KEY = "plugins"  # all plugin modules share one entry in the result
-SANCTIONED_IMPORTER = "tools.py"
+# The synthetic trees below name one importer; the detector does not care which.
+SYNTHETIC_IMPORTER = "tools.py"
+SANCTIONED_IMPORTERS = {
+    "nmap_tool": {"plugins/nmap.py"},
+    "nuclei_tool": {"plugins/nuclei.py"},
+    PLUGIN_KEY: {"registry.py"},
+}
 
 
 def _absolute(node: ast.ImportFrom, filename: str) -> str:
@@ -73,19 +80,16 @@ def _importers_of_concrete_tools(src_dir: Path) -> dict[str, set[str]]:
     return importers
 
 
-def test_only_tools_py_imports_the_concrete_tool_modules():
+def test_only_the_plugins_import_the_wrappers_and_only_the_registry_imports_plugins():
     """The chokepoint guarantee itself. If this ever fails because a new
     module imports ``nmap_tool``/``nuclei_tool`` directly, that is a real
     gate bypass and must be fixed, not the test weakened."""
     importers = _importers_of_concrete_tools(SRC)
-    plugins_present = (SRC / PLUGIN_PACKAGE).is_dir()
     for module, who in importers.items():
-        if module == PLUGIN_KEY and not plugins_present:
-            assert not who, who
-            continue
-        assert who == {SANCTIONED_IMPORTER}, (
-            f"{module} is imported directly by {sorted(who - {SANCTIONED_IMPORTER})} - "
-            f"only {SANCTIONED_IMPORTER} may construct a concrete tool"
+        allowed = SANCTIONED_IMPORTERS[module]
+        assert who == allowed, (
+            f"{module} is imported directly by {sorted(who - allowed)} - "
+            f"only {sorted(allowed)} may import it"
         )
 
 
@@ -117,7 +121,7 @@ def test_the_detector_actually_catches_a_violation():
         # test above makes) would correctly fail on this synthetic tree -
         # i.e. the guard actually catches the violation, not just detects
         # importers in the abstract.
-        violations = {m: who for m, who in importers.items() if who != {SANCTIONED_IMPORTER}}
+        violations = {m: who for m, who in importers.items() if who != {SYNTHETIC_IMPORTER}}
         assert violations == {
             "nmap_tool": {"tools.py", "sneaky_from_import.py"},
             "nuclei_tool": {"tools.py", "sneaky_plain_import.py"},
@@ -159,4 +163,4 @@ def test_a_clean_tree_with_only_tools_py_importing_passes():
         importers = _importers_of_concrete_tools(src_dir)
         assert importers.pop(PLUGIN_KEY) == set()
         for module, who in importers.items():
-            assert who == {SANCTIONED_IMPORTER}
+            assert who == {SYNTHETIC_IMPORTER}

@@ -14,8 +14,9 @@ returns **structured findings**, with nuclei's raw JSONL kept separately as
 evidence. It reuses the toolbox scaffolding built for the nmap wrapper: `ToolOutput`,
 per-invocation risk, the parameter-validation hook and secret redaction.
 
-Like nmap, it is imported only by `op06d.tools.default_tools` (a test asserts
-this), so nothing outside the toolbox can construct or call it.
+Like nmap, it is imported only by its plugin, `op06d.plugins.nuclei`, and built
+only by `op06d.registry.build_tools` through that plugin (tests assert both), so
+nothing outside the toolbox can construct or call it.
 
 ## Scope of the wrapper
 

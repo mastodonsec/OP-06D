@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The nuclei plugin: how OP-06D builds, plans, normalizes and reports nuclei.
+
+The wrapper itself is ``op06d.nuclei_tool``; this module describes it to the
+rest of OP-06D (``op06d.toolplugin.ToolPlugin``). The normalizer is
+``op06d.normalize.normalize_nuclei``.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Mapping
+
+from op06d import nuclei_tool
+from op06d.normalize import SEVERITY_CONDITIONS, Category, Severity, SeverityRule, normalize_nuclei
+from op06d.report import NOT_RECORDED
+from op06d.severity_mapping import SeverityMappingError
+from op06d.toolplugin import PER_ENTRY, PlanStep, ToolPlugin
+
+NAME = "nuclei"
+
+
+def _normalize(findings: object, *, provenance, in_scope=None, severity_mapping=None):
+    return normalize_nuclei(findings, provenance=provenance, severity_mapping=severity_mapping)
+
+
+def coverage_text(c: Mapping[str, Any] | None) -> str:
+    """From the coverage facts the nuclei wrapper recorded."""
+    if not c:
+        return NOT_RECORDED
+    tags = list(c.get("tags") or [])
+    pin = c.get("templates_pin")
+    parts = [f"templates {pin}" if pin else "the pinned template set"]
+    if tags:
+        parts.append("tags " + ", ".join(tags))
+    if c.get("template_ids"):
+        parts.append(f"{c['template_ids']} selected template(s)")
+    severity = list(c.get("severity") or [])
+    if severity and set(severity) != {"info", "low", "medium", "high", "critical"}:
+        parts.append("severities " + ", ".join(severity))
+    loaded = c.get("templates_loaded")
+    parts.append(f"{loaded} templates loaded"
+                 if isinstance(loaded, int) and not isinstance(loaded, bool)
+                 else "templates loaded: not recorded")
+    text = ", ".join(parts) + "."
+    excluded = list(c.get("excluded_tags") or [])
+    if "vuln" in excluded:
+        text += (" Templates tagged vuln and the other intrusive and exploit tags are excluded, so "
+                 "generic web checks tagged vuln (for example missing security headers) were not run.")
+    elif excluded:
+        text += " Templates with the intrusive or exploit tags not selected are excluded."
+    elif not tags:
+        text += " Only the selected templates ran."
+    if c.get("follows_redirects") is False:
+        text += " HTTP redirects are not followed."
+    return text
+
+
+_CVE_ID_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
+
+
+def references(refs: list[str], cve: list[str], category: str | None = None) -> list[str]:
+    """A finding in category ``technology`` (a detection template) shows no
+    references: its template's reading list is about the product, not about
+    the target. For any other finding, a reference that names a CVE id is
+    kept only when every CVE id it names is in the finding's own ``cve`` list
+    (case-insensitive): a template's reading list must not read as a
+    vulnerability of the target."""
+    if category == Category.TECHNOLOGY:
+        return []
+    claimed = {c.strip().upper() for c in cve}
+    return [r for r in refs
+            if all(m.upper() in claimed for m in _CVE_ID_RE.findall(str(r)))]
+
+
+def version_display(v: Mapping[str, Any]) -> str:
+    pin = v.get("templates_pin")
+    return f"nuclei {v['nuclei']}" + (f" (templates {pin})" if pin else "")
+
+
+def version_lines(t: Mapping[str, str]) -> list[str]:
+    return [f"nuclei {t['nuclei']}",
+            f"nuclei-templates {t['templates_pin']} ({t['template_dir']}, read-only)"]
+
+
+_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+_TEMPLATE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_RAISING_SEVERITIES = tuple(s.value for s in Severity if s is not Severity.INFO)
+RULE_KEYS = ("template_ids", "value")
+
+
+def severity_rule(entry: dict, where: str, common: dict) -> SeverityRule:
+    """A nuclei rule: a non-empty ``template_ids`` list of exact ids (``value``
+    with ``extracted_contains`` only) and a severity above info."""
+    ids = entry.get("template_ids")
+    if not isinstance(ids, list) or not ids:
+        raise SeverityMappingError(f"{where} needs a non-empty template_ids list")
+    for template_id in ids:
+        if not isinstance(template_id, str) or not _TEMPLATE_ID_RE.fullmatch(template_id):
+            raise SeverityMappingError(
+                f"{where} has template id {template_id!r}; list each id exactly, without wildcards")
+    if len(set(ids)) != len(ids):
+        raise SeverityMappingError(f"{where} lists a template id twice")
+    condition = entry["condition"]
+    if condition not in SEVERITY_CONDITIONS:
+        raise SeverityMappingError(
+            f"{where} has unknown condition {condition!r}; expected one of {list(SEVERITY_CONDITIONS)}")
+    value = entry.get("value")
+    if condition == "extracted_contains":
+        if not isinstance(value, str) or not _TOKEN_RE.fullmatch(value):
+            raise SeverityMappingError(
+                f"{where}: extracted_contains needs a 'value' of letters and digits only")
+    elif "value" in entry:
+        raise SeverityMappingError(f"{where}: 'value' is used only with extracted_contains")
+    if entry["severity"] not in _RAISING_SEVERITIES:
+        raise SeverityMappingError(
+            f"{where} has severity {entry['severity']!r}; expected one of {list(_RAISING_SEVERITIES)}")
+    return SeverityRule(
+        **common, template_ids=tuple(ids), condition=condition,
+        value=value.lower() if condition == "extracted_contains" else None,
+        severity=Severity(entry["severity"]),
+    )
+
+
+PLUGIN = ToolPlugin(
+    name=NAME,
+    plan_order=20,
+    build=nuclei_tool.build,
+    normalize=_normalize,
+    label=lambda parameters: "template checks (nuclei)",
+    coverage_text=coverage_text,
+    plan_steps=(PlanStep(PER_ENTRY, {}, reason="recon: default-tag detection"),),
+    status_causes={"nuclei_failed": "nuclei exited with an error"},
+    once_per_run_issue_kinds=frozenset({"nuclei_known_false_positive"}),
+    stderr_issue_kind="nuclei_failed",
+    url_coverage=True,
+    references=references,
+    references_label="Template references",
+    toolchain_keys=("nuclei", "templates_pin", "template_dir"),
+    version_keys=("nuclei", "templates_pin"),
+    version_display=version_display,
+    version_lines=version_lines,
+    severity_source=NAME,
+    severity_rule_keys=RULE_KEYS,
+    severity_rule=severity_rule,
+)

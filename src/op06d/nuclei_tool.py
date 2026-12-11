@@ -140,10 +140,13 @@ import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from op06d.engagement import PUBLIC_INTERACTSH_DOMAINS, Engagement
+if TYPE_CHECKING:
+    from op06d.toolplugin import BuildContext
+
 from op06d.tools import (
     DEADLINE_REACHED,
     WINDOW_TOO_SHORT,
@@ -884,3 +887,15 @@ class NucleiTool:
             result["off_target_hosts"] = [_clip(h, 300) for h in off[:20]]
             return ToolOutput(result, raw=stdout, status="off_target_activity")
         return ToolOutput(result, raw=stdout, status="ok")
+
+
+def build(context: "BuildContext") -> NucleiTool | None:
+    """The nuclei plugin's constructor (``op06d.plugins.nuclei``), called only by
+    ``op06d.registry.build_tools``. None without a pinned template directory:
+    nuclei is then left out of the run."""
+    if not context.template_dir:
+        return None
+    return NucleiTool.from_engagement(
+        context.engagement, template_dir=context.template_dir, templates_pin=context.templates_pin,
+        **context.options_for("nuclei"),
+    )

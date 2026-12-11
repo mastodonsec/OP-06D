@@ -5,8 +5,10 @@ Input is the already-STRUCTURED ``ToolOutput.findings`` dict each wrapper
 produces (``parse_nmap_xml`` / ``parse_nuclei_jsonl`` output), not raw
 XML/JSONL. This module is pure: no I/O, no evidence-store coupling (the store
 consumes the ``Finding`` model; it isn't built here), and it never imports
-the concrete tool modules (``nmap_tool``/``nuclei_tool``) - only ``tools.py``
-does that (the import-boundary test covers this).
+the concrete tool modules (``nmap_tool``/``nuclei_tool``) or a plugin module.
+``normalize`` dispatches on the action's tool to its plugin's normalizer
+through the registry (``op06d.registry``); the nmap and nuclei normalizers
+below are what those plugins name.
 
 Design rules, each load-bearing:
 
@@ -51,6 +53,8 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from op06d.toolplugin import active_registry
 
 __all__ = [
     "Category",
@@ -892,9 +896,6 @@ def _suppressed_issue(f: dict[str, Any], suppressed: dict, hostname: str | None)
 
 # --- dispatch -------------------------------------------------------------
 
-_NORMALIZERS = {"nmap": normalize_nmap, "nuclei": normalize_nuclei}
-
-
 def _coverage_issue(findings: dict, summary: dict, provenance: Provenance) -> NormalizationIssue:
     loaded = summary.get("templates_loaded")
     loaded = loaded if isinstance(loaded, int) and not isinstance(loaded, bool) else None
@@ -919,20 +920,19 @@ def normalize(
     tool: str, findings: object, *, provenance: Provenance, in_scope: HostInScope | None = None,
     severity_mapping: SeverityMapping | None = None,
 ) -> NormalizedResult:
-    """Dispatch on ``tool`` ("nmap"/"nuclei"). An unknown tool is reported as
-    an issue, never a crash - the same "never silently drop" guarantee as
-    everything else here. ``severity_mapping`` goes to ``normalize_nuclei``."""
-    normalizer = _NORMALIZERS.get(tool)
-    if normalizer is None:
+    """Dispatch on ``tool`` to its plugin's normalizer (``op06d.registry``). An
+    unknown tool is reported as an issue, never a crash - the same "never
+    silently drop" guarantee as everything else here. ``in_scope`` and
+    ``severity_mapping`` go to the normalizer, which uses what it needs."""
+    plugin = active_registry().get(tool)
+    if plugin is None:
         return NormalizedResult(
             findings=[],
             issues=[_malformed("unknown_tool", f"no normalizer for tool {tool!r}", findings)],
             provenance=provenance,
         )
-    if tool == "nmap":
-        found, issues = normalize_nmap(findings, provenance=provenance, in_scope=in_scope)
-    else:
-        found, issues = normalize_nuclei(findings, provenance=provenance, severity_mapping=severity_mapping)
+    found, issues = plugin.normalize(findings, provenance=provenance, in_scope=in_scope,
+                                     severity_mapping=severity_mapping)
     return NormalizedResult(findings=found, issues=issues, provenance=provenance)
 
 
@@ -995,12 +995,14 @@ def normalize_execution_result(
     normalized = normalize(tool, findings_dict if findings_dict is not None else {}, provenance=provenance,
                            in_scope=host_in_scope(scope) if scope is not None else None,
                            severity_mapping=severity_mapping)
-    stderr = raw_output.get("stderr") if tool == "nuclei" and isinstance(raw_output, dict) else None
+    plugin = active_registry().get(tool)
+    kind = plugin.stderr_issue_kind if plugin is not None else None
+    stderr = raw_output.get("stderr") if kind and isinstance(raw_output, dict) else None
     if isinstance(stderr, str):
-        # nuclei's stderr from a failed run travels in the raw output, which the
-        # planner never sees, and is kept with the nuclei_failed issue as evidence.
+        # A failed run's stderr travels in the raw output, which the planner
+        # never sees, and is kept with the plugin's failure issue as evidence.
         normalized = normalized.model_copy(update={"issues": [
             i.model_copy(update={"raw": {**i.raw, "stderr": stderr}})
-            if i.kind == "nuclei_failed" and isinstance(i.raw, dict) else i
+            if i.kind == kind and isinstance(i.raw, dict) else i
             for i in normalized.issues]})
     return normalized

@@ -591,9 +591,9 @@ def test_planner_sees_structured_findings_and_evidence_keeps_the_raw_xml(rig):
 
 # --- structure ------------------------------------------------------------------
 
-def test_only_tools_py_imports_the_nmap_wrapper():
+def test_only_the_nmap_plugin_imports_the_nmap_wrapper():
     importers = []
-    for path in (ROOT / "src" / "op06d").glob("*.py"):
+    for path in (ROOT / "src" / "op06d").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = []
@@ -602,8 +602,8 @@ def test_only_tools_py_imports_the_nmap_wrapper():
             elif isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
             if any(n == "op06d.nmap_tool" or n.startswith("op06d.nmap_tool.") for n in names):
-                importers.append(path.name)
-    assert set(importers) == {"tools.py"}
+                importers.append(path.relative_to(ROOT / "src" / "op06d").as_posix())
+    assert set(importers) == {"plugins/nmap.py"}
 
 
 # --- privilege-degradation surfacing ----------------------------------------

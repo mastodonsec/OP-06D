@@ -110,9 +110,12 @@ import re
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from op06d.engagement import DEFAULT_APPROVE_PORTS_OVER, Engagement
+if TYPE_CHECKING:
+    from op06d.toolplugin import BuildContext
+
 from op06d.tools import (
     DEADLINE_REACHED,
     WINDOW_TOO_SHORT,
@@ -828,3 +831,9 @@ class NmapTool:
                                  "message": "no host responded (down, filtered or unreachable)"}
             return ToolOutput(findings, raw=stdout, status="host_unreachable")
         return ToolOutput(findings, raw=stdout, status="ok")
+
+
+def build(context: "BuildContext") -> NmapTool:
+    """The nmap plugin's constructor (``op06d.plugins.nmap``), called only by
+    ``op06d.registry.build_tools``: nmap configured from the engagement."""
+    return NmapTool.from_engagement(context.engagement, **context.options_for("nmap"))

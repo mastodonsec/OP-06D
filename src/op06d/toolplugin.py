@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What a tool plugin declares, and the frozen registry that holds them.
+
+A ``ToolPlugin`` describes one tool to the rest of OP-06D: how to build it,
+how to normalize its findings, what the report says about it, what the image
+records for it, how the severity mapping names it and which steps it adds to
+the fixed plan. It never holds a tool instance. ``op06d.registry`` lists the
+shipped plugins in a pinned tuple and builds the toolbox's tools from them;
+the built tools live only inside ``GatedToolbox``.
+
+Core modules reach the plugins through ``active_registry()`` and never import
+a plugin module. ``build`` is called only by ``op06d.registry.build_tools``
+(a chokepoint test enforces it). docs/plugin-boundary.md describes the rules.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence
+
+if TYPE_CHECKING:  # annotations only: nothing here imports a tool at run time
+    from op06d.engagement import Engagement
+    from op06d.tools import Tool
+
+# How a fixed-plan step picks its targets from the scope.
+PER_ADDRESS = "address"  # once per resolved address; a listed range is scanned as a range
+PER_ENTRY = "entry"      # per listed hostname and IP by intensity.name_and_ip; ranges are not scanned
+
+_EMPTY: Mapping[str, Any] = MappingProxyType({})
+
+
+class FrozenRegistryError(TypeError):
+    """A registry cannot be changed once it is built."""
+
+
+@dataclass(frozen=True)
+class BuildContext:
+    """What ``ToolPlugin.build`` gets. ``template_dir`` and ``templates_pin`` are
+    the run's ``--template-dir`` and ``--templates-pin``; ``options`` holds
+    keyword overrides per plugin name, for tests and lab scripts."""
+
+    engagement: "Engagement"
+    template_dir: str | None = None
+    templates_pin: str = ""
+    options: Mapping[str, Mapping[str, Any]] = field(default_factory=lambda: _EMPTY)
+
+    def options_for(self, name: str) -> dict[str, Any]:
+        return dict(self.options.get(name) or {})
+
+
+@dataclass(frozen=True)
+class PlanStep:
+    """One action a plugin adds to the fixed plan for each target it picks.
+
+    ``per`` is ``PER_ADDRESS`` or ``PER_ENTRY``. ``range_reason`` is the reason
+    for a listed range (``PER_ADDRESS`` only); None means the step does not
+    scan ranges. ``grouped_verb`` says, in the address note, what the step did
+    once per address ("port-scanned")."""
+
+    per: str
+    parameters: Mapping[str, Any]
+    reason: str
+    range_reason: str | None = None
+    grouped_verb: str = "scanned"
+
+
+Normalizer = Callable[..., tuple[list[Any], list[Any]]]
+FindingView = Callable[[str, "int | None", "str | None", dict[str, Any]],
+                       tuple[str, list[tuple[str, str]], dict[str, Any]]]
+
+
+@dataclass(frozen=True, eq=False)  # compared and hashed by identity: one object per plugin
+class ToolPlugin:
+    """One tool, as the rest of OP-06D sees it.
+
+    Required: ``name`` (the action's ``tool``), ``plan_order`` (where its plan
+    steps and its tool sit among the plugins), ``build`` (the only way the tool
+    is constructed; None leaves the tool out of this run), ``normalize``
+    (``(findings, *, provenance, in_scope, severity_mapping) -> (findings,
+    issues)``), ``label`` (what the report calls one action, from its
+    parameters) and ``coverage_text`` (what one completed action assessed,
+    from the coverage facts the tool recorded).
+
+    Optional: ``plan_steps`` for the fixed planner; ``status_causes`` (plain
+    words for the tool's own failure statuses); ``once_per_run_issue_kinds``
+    (issues the report lists once however many actions stored them);
+    ``stderr_issue_kind`` (the issue that keeps the tool's raw stderr as
+    evidence); ``skipped_hosts`` (``(issue kind, detail) -> hosts`` the tool
+    skipped while still finishing ok) and ``limitation_detail`` (``(kind,
+    detail, planner) -> detail`` as the report shows it); ``url_coverage``
+    (its coverage may name the URL it assessed); ``finding_view`` and
+    ``references`` / ``references_label`` (how the report shows its findings);
+    ``toolchain_keys`` (keys the image's toolchain file carries for it) and
+    ``version_lines`` (its ``op06d --version`` lines from them);
+    ``version_keys`` (the run's recorded tool versions it shows, the first
+    being its own version) and ``version_display`` (its Methodology line);
+    ``severity_source`` with ``severity_rule_keys`` and ``severity_rule``
+    (its rules in the severity mapping); ``decline_examples`` (louder variants
+    the LLM planner is told not to propose after a decline)."""
+
+    name: str
+    plan_order: int
+    build: Callable[[BuildContext], "Tool | None"]
+    normalize: Normalizer
+    label: Callable[[Mapping[str, Any]], str]
+    coverage_text: Callable[["Mapping[str, Any] | None"], str]
+    plan_steps: tuple[PlanStep, ...] = ()
+    status_causes: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
+    once_per_run_issue_kinds: frozenset[str] = frozenset()
+    stderr_issue_kind: str | None = None
+    skipped_hosts: Callable[[str, str], "str | None"] | None = None
+    limitation_detail: Callable[[str, str, str], str] | None = None
+    url_coverage: bool = False
+    finding_view: FindingView | None = None
+    references: Callable[[list[str], list[str], "str | None"], list[str]] | None = None
+    references_label: str = "References"
+    toolchain_keys: tuple[str, ...] = ()
+    version_keys: tuple[str, ...] = ()
+    version_display: Callable[[Mapping[str, Any]], str] | None = None
+    version_lines: Callable[[Mapping[str, str]], list[str]] | None = None
+    severity_source: str | None = None
+    severity_rule_keys: tuple[str, ...] = ()
+    severity_rule: Callable[[dict, str, dict], Any] | None = None
+    decline_examples: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.name or not self.name.isidentifier():
+            raise ValueError(f"plugin name {self.name!r} must be a non-empty identifier")
+        object.__setattr__(self, "status_causes", MappingProxyType(dict(self.status_causes)))
+        for key in ("plan_steps", "toolchain_keys", "version_keys", "severity_rule_keys"):
+            object.__setattr__(self, key, tuple(getattr(self, key)))
+        for step in self.plan_steps:
+            if step.per not in (PER_ADDRESS, PER_ENTRY):
+                raise ValueError(f"plugin {self.name}: plan step per={step.per!r}")
+
+
+class Registry:
+    """An ordered, immutable set of plugins (by ``plan_order``). It holds
+    descriptions, never tool instances; it has no way to add, remove or
+    replace a plugin once built."""
+
+    __slots__ = ("_plugins", "_by_name")
+
+    def __init__(self, plugins: Sequence[ToolPlugin]) -> None:
+        ordered = tuple(sorted(plugins, key=lambda p: (p.plan_order, p.name)))
+        names = [p.name for p in ordered]
+        if len(set(names)) != len(names):
+            raise ValueError(f"plugin names must be unique: {names}")
+        orders = [p.plan_order for p in ordered]
+        if len(set(orders)) != len(orders):
+            raise ValueError(f"plugin plan_order values must be unique: {orders}")
+        object.__setattr__(self, "_plugins", ordered)
+        object.__setattr__(self, "_by_name", MappingProxyType({p.name: p for p in ordered}))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise FrozenRegistryError("the tool registry is frozen once built")
+
+    def __delattr__(self, name: str) -> None:
+        raise FrozenRegistryError("the tool registry is frozen once built")
+
+    @property
+    def plugins(self) -> tuple[ToolPlugin, ...]:
+        return self._plugins
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(p.name for p in self._plugins)
+
+    def get(self, name: object) -> ToolPlugin | None:
+        return self._by_name.get(name) if isinstance(name, str) else None
+
+    def __iter__(self) -> Iterator[ToolPlugin]:
+        return iter(self._plugins)
+
+    def __len__(self) -> int:
+        return len(self._plugins)
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and name in self._by_name
+
+    # --- lookups the core uses ---------------------------------------------------
+
+    def with_steps(self, per: str) -> list[tuple[ToolPlugin, PlanStep]]:
+        return [(p, s) for p in self._plugins for s in p.plan_steps if s.per == per]
+
+    def status_cause(self, status: str) -> str | None:
+        for p in self._plugins:
+            if status in p.status_causes:
+                return p.status_causes[status]
+        return None
+
+    def once_per_run_issue_kinds(self) -> frozenset[str]:
+        return frozenset().union(*(p.once_per_run_issue_kinds for p in self._plugins))
+
+    def toolchain_keys(self) -> tuple[str, ...]:
+        keys: list[str] = []
+        for p in self._plugins:
+            keys += [k for k in p.toolchain_keys if k not in keys]
+        return tuple(keys)
+
+    def version_keys(self) -> tuple[str, ...]:
+        """Each plugin's own version key: the first of its version keys."""
+        return tuple(p.version_keys[0] for p in self._plugins if p.version_keys)
+
+    def severity_sources(self) -> dict[str, ToolPlugin]:
+        return {p.severity_source: p for p in self._plugins
+                if p.severity_source and p.severity_rule is not None}
+
+
+def active_registry() -> Registry:
+    """The registry this process runs with: ``op06d.registry.REGISTRY``. Read at
+    call time, so the core never imports a plugin module itself."""
+    from op06d.registry import REGISTRY
+
+    return REGISTRY

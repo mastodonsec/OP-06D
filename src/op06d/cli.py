@@ -4,8 +4,9 @@
 ``op06d run --engagement <file> --out <dir>`` takes an engagement file to
 a client report in one command, wiring together every finished piece of the
 pipeline: the engagement loader, the guardrail gate (window, scope, rate,
-resolve-once DNS), the nmap and nuclei wrappers (via ``GatedToolbox`` only -
-this module imports no concrete tool class), the audit log, the normalizer,
+resolve-once DNS), the registered tools (``op06d.registry``: nmap and nuclei,
+via ``GatedToolbox`` only - this module imports no concrete tool class or
+plugin module), the audit log, the normalizer,
 the evidence store, and the report renderer.
 
 **The run brief.** Before the first action, ``op06d run`` always prints the
@@ -190,13 +191,14 @@ def prepare_output_dir(out_dir: Path, *, require_volume: bool = False, mountinfo
 
 
 def plan_recon(engagement: Engagement, preview: Preview | None = None) -> list[ToolAction]:
-    """Deterministic recon plan, built from ``engagement.scope.in_scope``:
-    an nmap service scan per address or range, and a nuclei default-tag scan
-    per host by ``intensity.name_and_ip`` (see ``op06d.targets``). Entries are
-    grouped by address only with ``preview`` (``Gate.preview``, the gate's
-    resolve-once pin); without it, every hostname and IP is planned on its own.
-    A ``*.`` wildcard entry is a scope *pattern*, not a concrete host, so it is
-    not scanned; nuclei cannot target a range.
+    """Deterministic recon plan, built from ``engagement.scope.in_scope``: each
+    registered plugin's plan steps in plugin order (an nmap service scan per
+    address or range, then a nuclei default-tag scan per host by
+    ``intensity.name_and_ip``; see ``op06d.targets``). Entries are grouped by
+    address only with ``preview`` (``Gate.preview``, the gate's resolve-once
+    pin); without it, every hostname and IP is planned on its own. A ``*.``
+    wildcard entry is a scope *pattern*, not a concrete host, so it is not
+    scanned; a per-entry step (nuclei) cannot target a range.
 
     Kept as a standalone function (engagement in, actions out) so the LLM
     planner can replace it without touching the run wiring below."""
