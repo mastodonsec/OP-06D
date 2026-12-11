@@ -3,14 +3,17 @@
 
 A scope often lists one host by name and by address. Scanning every entry
 would scan that host twice for the same results. ``plan_targets`` groups the
-in-scope entries that resolve to the same address and plans:
+in-scope entries that resolve to the same address and plans each registered
+plugin's ``plan_steps`` (``op06d.registry``), in plugin order:
 
-* nmap once per address. A listed range is scanned as a range, so an address
-  inside it (and a smaller range inside it) gets no separate nmap.
-* nuclei per entry, by the engagement's ``intensity.name_and_ip``:
-  ``once`` (default) runs it on each listed hostname and skips a listed IP that
-  a listed hostname resolves to (the hostname reaches the named virtual host);
-  ``both`` runs it on each hostname and on the IP (its default virtual host).
+* a ``PER_ADDRESS`` step (nmap) once per address. A listed range is scanned as
+  a range, so an address inside it (and a smaller range inside it) gets no
+  separate action.
+* a ``PER_ENTRY`` step (nuclei) per entry, by the engagement's
+  ``intensity.name_and_ip``: ``once`` (default) runs it on each listed
+  hostname and skips a listed IP that a listed hostname resolves to (the
+  hostname reaches the named virtual host); ``both`` runs it on each hostname
+  and on the IP (its default virtual host). Ranges are not scanned.
 
 Addresses come from ``Gate.preview``: the gate's own resolve-once pin, so the
 plan and enforcement see the same address. An entry the gate would refuse
@@ -26,6 +29,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from op06d.engagement import Engagement
+from op06d.toolplugin import PER_ADDRESS, PER_ENTRY, PlanStep, Registry, ToolPlugin, active_registry
 from op06d.tools import ToolAction
 
 # target -> the addresses the gate would hand a tool, () for an IP/CIDR, None if refused.
@@ -55,10 +59,10 @@ class AddressGroup:
 
     address: str
     entries: tuple[str, ...]
-    nmap_target: str | None  # the entry nmap runs against; None when a listed range covers it
+    address_target: str | None  # the entry PER_ADDRESS steps run against; None when a listed range covers it
     covering_range: str | None
-    nuclei_targets: tuple[str, ...]
-    skipped_ips: tuple[str, ...]  # listed IPs nuclei does not scan (name_and_ip: once)
+    entry_targets: tuple[str, ...]  # the entries PER_ENTRY steps run against
+    skipped_ips: tuple[str, ...]  # listed IPs PER_ENTRY steps do not scan (name_and_ip: once)
 
     def notice(self) -> str:
         names = _join(self.entries)
@@ -68,26 +72,37 @@ class AddressGroup:
                 subject += f", inside {self.covering_range}"
         else:
             subject = f"scope: {names} is inside {self.covering_range}"
-        nmap = (f"nmap scans it as part of {self.covering_range}" if self.covering_range
-                else "nmap scans it once")
-        if not self.nuclei_targets:
-            return f"{subject}; {nmap}"
-        n = len(self.nuclei_targets)
-        if len(self.entries) > 1 and n == len(self.entries):
-            nuclei = f"nuclei scans {'both' if n == 2 else f'all {n}'} ({n} nuclei runs for this address)"
-        else:
-            nuclei = f"nuclei scans {_join(self.nuclei_targets)}"
-        if self.skipped_ips:
-            nuclei += (f" ({_join(self.skipped_ips)} default vhost not scanned; "
-                       "set name_and_ip: both to include it)")
-        return f"{subject}; {nmap}, {nuclei}"
+        registry = active_registry()
+        parts = [(f"{p.name} scans it as part of {self.covering_range}" if self.covering_range
+                  else f"{p.name} scans it once") for p in _step_plugins(registry, PER_ADDRESS)]
+        if self.entry_targets:
+            n = len(self.entry_targets)
+            for p in _step_plugins(registry, PER_ENTRY):
+                if len(self.entries) > 1 and n == len(self.entries):
+                    text = f"{p.name} scans {'both' if n == 2 else f'all {n}'} ({n} {p.name} runs for this address)"
+                else:
+                    text = f"{p.name} scans {_join(self.entry_targets)}"
+                if self.skipped_ips:
+                    text += (f" ({_join(self.skipped_ips)} default vhost not scanned; "
+                             "set name_and_ip: both to include it)")
+                parts.append(text)
+        return f"{subject}; {', '.join(parts)}"
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "address": self.address, "entries": list(self.entries),
-            "nmap_target": self.nmap_target, "covering_range": self.covering_range,
-            "nuclei_targets": list(self.nuclei_targets), "skipped_ips": list(self.skipped_ips),
-        }
+        """As stored with the run: each plugin's targets under ``<name>_target``
+        (PER_ADDRESS) or ``<name>_targets`` (PER_ENTRY)."""
+        registry = active_registry()
+        out: dict[str, Any] = {"address": self.address, "entries": list(self.entries)}
+        out.update({f"{p.name}_target": self.address_target for p in _step_plugins(registry, PER_ADDRESS)})
+        out["covering_range"] = self.covering_range
+        out.update({f"{p.name}_targets": list(self.entry_targets) for p in _step_plugins(registry, PER_ENTRY)})
+        out["skipped_ips"] = list(self.skipped_ips)
+        return out
+
+
+def _step_plugins(registry: Registry, per: str) -> list[ToolPlugin]:
+    """The plugins with a plan step of kind ``per``, in plugin order."""
+    return list(dict.fromkeys(p for p, _ in registry.with_steps(per)))
 
 
 @dataclass(frozen=True)
@@ -97,29 +112,26 @@ class TargetPlan:
     groups: tuple[AddressGroup, ...]  # only groups that changed what is scanned
 
     def plan_line(self) -> str:
-        nmap = sum(a.tool == "nmap" for a in self.actions)
-        nuclei = sum(a.tool == "nuclei" for a in self.actions)
-        return f"plan: {nmap} nmap + {nuclei} nuclei"
+        """``plan: 2 nmap + 2 nuclei``: actions per plugin with plan steps, in plugin order."""
+        counts = [f"{sum(a.tool == p.name for a in self.actions)} {p.name}"
+                  for p in active_registry().plugins if p.plan_steps]
+        return f"plan: {' + '.join(counts)}"
 
     def as_dict(self) -> dict[str, Any]:
         return {"name_and_ip": self.mode, "groups": [g.as_dict() for g in self.groups]}
 
 
-def _nmap(entry: str) -> ToolAction:
-    if "/" in entry:
-        return ToolAction("nmap", entry, {"profile": "service"}, reason="recon: service scan of in-scope range")
-    return ToolAction("nmap", entry, {"profile": "service"}, reason="recon: service scan")
-
-
-def _nuclei(entry: str) -> ToolAction:
-    return ToolAction("nuclei", entry, {}, reason="recon: default-tag detection")
+def _action(plugin: ToolPlugin, step: PlanStep, entry: str) -> ToolAction:
+    reason = step.range_reason if "/" in entry and step.range_reason else step.reason
+    return ToolAction(plugin.name, entry, dict(step.parameters), reason=reason)
 
 
 def plan_targets(engagement: Engagement, preview: Preview | None = None) -> TargetPlan:
-    """Plan nmap and nuclei for ``engagement.scope.in_scope``. Without
-    ``preview`` nothing is resolved, so nothing is grouped: one nmap and one
-    nuclei per hostname or IP, one nmap per range. A ``*.`` wildcard is a scope
-    pattern, not a host, so it is not scanned; nuclei cannot target a range."""
+    """Plan the registered plugins' steps for ``engagement.scope.in_scope``.
+    Without ``preview`` nothing is resolved, so nothing is grouped: each step
+    once per hostname or IP, and each range-capable PER_ADDRESS step once per
+    range. A ``*.`` wildcard is a scope pattern, not a host, so it is not
+    scanned; a PER_ENTRY step cannot target a range."""
     mode = engagement.intensity.name_and_ip
     look: Preview = preview or (lambda target: None)
     entries = list(dict.fromkeys(engagement.scope.in_scope))
@@ -156,30 +168,32 @@ def plan_targets(engagement: Engagement, preview: Preview | None = None) -> Targ
         ips = tuple(e for e in members if _ip(e) is not None)
         outer = covering(ipaddress.ip_network(address))
         if mode == "both" or not hosts:
-            nuclei, skipped = tuple(members), ()
+            per_entry, skipped = tuple(members), ()
         else:
-            nuclei, skipped = hosts, ips
-        group = AddressGroup(address, tuple(members), None if outer else members[0], outer, nuclei, skipped)
+            per_entry, skipped = hosts, ips
+        group = AddressGroup(address, tuple(members), None if outer else members[0], outer, per_entry, skipped)
         for e in members:
             member[e] = group
         if len(members) > 1 or outer:
             groups.append(group)
 
+    steps = [(p, s) for p in active_registry().plugins for s in p.plan_steps]
     actions: list[ToolAction] = []
     for entry in entries:
-        if "/" in entry:
-            if entry not in nested:
-                actions.append(_nmap(entry))
-        elif entry.startswith("*."):
+        if entry.startswith("*."):
             continue
-        elif entry in member:
-            group = member[entry]
-            if group.nmap_target == entry:
-                actions.append(_nmap(entry))
-            if entry in group.nuclei_targets:
-                actions.append(_nuclei(entry))
-        else:
-            actions += [_nmap(entry), _nuclei(entry)]
+        group = member.get(entry)
+        for plugin, step in steps:
+            if "/" in entry:
+                wanted = step.per == PER_ADDRESS and step.range_reason is not None and entry not in nested
+            elif group is None:
+                wanted = True
+            elif step.per == PER_ADDRESS:
+                wanted = group.address_target == entry
+            else:
+                wanted = entry in group.entry_targets
+            if wanted:
+                actions.append(_action(plugin, step, entry))
 
     ordered = sorted([*nested.values(), *groups], key=lambda g: entries.index(g.entries[0]))
     return TargetPlan(mode, tuple(actions), tuple(ordered))

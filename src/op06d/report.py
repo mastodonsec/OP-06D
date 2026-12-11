@@ -52,18 +52,22 @@ nothing Markdown-specific belongs in ``build_report``.
   the target: the report labels them "Template references" and leaves out
   any that names a CVE the finding does not itself claim (its ``cve``
   list). The evidence store keeps the template's full list.
+
+**Tools.** What the report says about a tool comes from its plugin
+(``op06d.registry``): an action's label, what a completed action assessed,
+its failure causes, its Limitations entries, how its findings and
+references are shown and its line under Tools used.
 """
 
 from __future__ import annotations
 
-import re
 from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
-from op06d.normalize import NUCLEI_IDENTIFIED, Category, nmap_script_details, nmap_service_view
+from op06d.toolplugin import PER_ADDRESS, PER_ENTRY, ToolPlugin, active_registry
 
 __all__ = [
     "SEVERITY_ORDER",
@@ -130,8 +134,8 @@ class AddressGroupView(_Frozen):
 
     entries: list[str]
     address: str
-    nmap: str  # how nmap covered the address
-    nuclei_targets: list[str]
+    address_coverage: str  # how the PER_ADDRESS plan steps covered the address
+    entry_targets: list[str]  # the entries the PER_ENTRY plan steps ran against
     skipped_ips: list[str] = Field(default_factory=list)
     summary: str
 
@@ -192,26 +196,16 @@ class FindingView(_Frozen):
     tags: list[str] = Field(default_factory=list)
 
 
-_CVE_ID_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
-
-
 def report_references(source_tool: str, references: list[str], cve: list[str],
                       category: str | None = None) -> list[str]:
-    """The references a finding shows in the report. A nuclei finding in
-    category ``technology`` (a detection template) shows none: its template's
-    reading list is about the product, not about the target. For any other
-    nuclei finding, a reference that names a CVE id is kept only when every
-    CVE id it names is in the finding's own ``cve`` list (case-insensitive): a
-    template's reading list must not read as a vulnerability of the target.
-    Every other reference, and every reference of another tool, is kept as it
-    is."""
-    if source_tool != "nuclei":
+    """The references a finding shows in the report: as its tool's plugin
+    filters them (nuclei keeps a template's reading list from reading as a
+    vulnerability of the target), or every reference for a tool without a
+    filter."""
+    plugin = active_registry().get(source_tool)
+    if plugin is None or plugin.references is None:
         return list(references)
-    if category == Category.TECHNOLOGY:
-        return []
-    claimed = {c.strip().upper() for c in cve}
-    return [r for r in references
-            if all(m.upper() in claimed for m in _CVE_ID_RE.findall(str(r)))]
+    return plugin.references(list(references), list(cve), category)
 
 
 _MAPPING_KEYS = ("source_severity", "severity_rule")
@@ -237,42 +231,22 @@ def _shown_evidence(evidence: dict[str, Any], note: str | None) -> dict[str, Any
     return {k: v for k, v in evidence.items() if k not in _MAPPING_KEYS} if note else evidence
 
 
-def _nmap_port_view(source_tool: str, title: str, port: int | None, protocol: str | None,
-                    evidence: dict[str, Any]) -> tuple[str, list[tuple[str, str]], dict[str, Any]]:
-    """An nmap finding's title and detail lines, rebuilt from the stored
-    ``service`` and ``scripts`` (so a store written before the current rule
-    renders the same way), and the evidence without them, since the detail
-    lines label them. A port finding's title and service lines come from
-    ``service``; the script lines from ``scripts``, on a port finding or a
-    host details finding."""
-    if source_tool != "nmap":
+def _finding_view(source_tool: str, title: str, port: int | None, protocol: str | None,
+                  evidence: dict[str, Any]) -> tuple[str, list[tuple[str, str]], dict[str, Any]]:
+    """A finding's title, detail lines and shown evidence, as its tool's plugin
+    builds them (nmap rebuilds a port finding's title and service lines);
+    unchanged for a tool without a ``finding_view``."""
+    plugin = active_registry().get(source_tool)
+    if plugin is None or plugin.finding_view is None:
         return title, [], evidence
-    svc = evidence.get("service")
-    scripts = evidence.get("scripts")
-    details: list[tuple[str, str]] = []
-    shown = dict(evidence)
-    if title.startswith("Open ") and (isinstance(svc, dict) or isinstance(scripts, list)):
-        title, details = nmap_service_view(port, protocol, svc if isinstance(svc, dict) else None)
-        shown.pop("service", None)
-    if isinstance(scripts, list):
-        details += nmap_script_details(scripts)
-        shown.pop("scripts")
-    cleartext = evidence.get("cleartext_http")
-    if isinstance(cleartext, dict):
-        # The finding an nmap severity rule rated: a web service served over HTTP without TLS.
-        title = f"{CLEARTEXT_HTTP_TITLE}: {title}"
-        if cleartext.get("identified_by") == "nuclei":
-            details.append(("HTTP", NUCLEI_IDENTIFIED))
-        for label, key in (("HTTPS", "https"), ("Remediation", "remediation")):
-            if isinstance(cleartext.get(key), str) and cleartext[key]:
-                details.append((label, cleartext[key]))
-        shown.pop("cleartext_http")
-    return title, details, shown
+    return plugin.finding_view(title, port, protocol, evidence)
 
 
 def references_label(source_tool: str) -> str:
-    """nuclei's references are the template author's, not evidence about the target."""
-    return "Template references" if source_tool == "nuclei" else "References"
+    """What the report calls a finding's references: nuclei's are the template
+    author's, not evidence about the target."""
+    plugin = active_registry().get(source_tool)
+    return plugin.references_label if plugin is not None else "References"
 
 
 class SeverityGroup(_Frozen):
@@ -360,19 +334,23 @@ def _report_date(run) -> str:
 
 def _tool_display(tool_versions: dict[str, Any], lost: frozenset[str] = frozenset()) -> list[str]:
     """``lost``: tools whose every executed action lost its results; each is
-    marked as not having completed."""
+    marked as not having completed. Each plugin with a recorded version shows
+    its own line, in plugin order; any other recorded key follows."""
     def mark(tool: str) -> str:
         return f" (did not complete; {_SEE_LIMITATIONS})" if tool in lost else ""
 
     items: list[str] = []
-    if tool_versions.get("nmap"):
-        items.append(f"nmap {tool_versions['nmap']}{mark('nmap')}")
-    if tool_versions.get("nuclei"):
-        pin = tool_versions.get("templates_pin")
-        items.append(f"nuclei {tool_versions['nuclei']}" + (f" (templates {pin})" if pin else "")
-                     + mark("nuclei"))
+    shown: set[str] = set()
+    for p in active_registry().plugins:
+        if not p.version_keys:
+            continue
+        shown.update(p.version_keys)
+        if tool_versions.get(p.version_keys[0]):
+            text = p.version_display(tool_versions) if p.version_display else \
+                f"{p.name} {tool_versions[p.version_keys[0]]}"
+            items.append(f"{text}{mark(p.name)}")
     for key in sorted(tool_versions):
-        if key in ("nmap", "nuclei", "templates_pin"):
+        if key in shown:
             continue
         items.append(f"{key} {tool_versions[key]}{mark(key)}")
     return items
@@ -418,20 +396,31 @@ _STATUS_CAUSES = {
     "timeout": "the tool ran past its time limit",
     "host_unreachable": "no host responded",
     "resolution_failed": "the target name could not be resolved",
-    "nmap_failed": "nmap exited with an error",
-    "nuclei_failed": "nuclei exited with an error",
     "off_target_activity": "results from hosts other than the target were withheld",
     "output_too_large": "the tool's output was too large to keep",
     "malformed_output": "the tool's output could not be read",
     "deadline_reached": "stopped at the authorization window end",
 }
 _WALL_CLOCK_CAUSE = "stopped at the run's wall-clock limit"
-# The host-timeout sentence nmap_tool writes into nmap_degraded when nmap
-# skipped hosts but at least one completed (status stays ok).
-_SKIPPED_HOSTS_RE = re.compile(r"nmap skipped \d+ host\(s\) \((?P<hosts>[^)]*)\) at --host-timeout")
 _PROFILE_TOO_SLOW = "deny: profile_too_slow:"
 _WINDOW_TOO_SHORT = "deny: window_too_short:"
 _DEADLINE_REACHED = "deadline_reached"
+
+
+def _status_cause(status: str) -> str:
+    """Plain words for a non-ok status: OP-06D's own, or a plugin's (``nmap_failed``)."""
+    cause = _STATUS_CAUSES.get(status) or active_registry().status_cause(status)
+    return cause or f"the tool failed ({status.replace('_', ' ')})"
+
+
+def _skipped_hosts(i: IssueRow) -> str | None:
+    """The hosts an ok action skipped, from an issue its tool's plugin recognizes
+    (nmap_degraded naming hosts skipped at --host-timeout)."""
+    for p in active_registry().plugins:
+        hosts = p.skipped_hosts(i.kind, i.detail) if p.skipped_hosts else None
+        if hosts is not None:
+            return hosts
+    return None
 
 
 def _deadline_cause(a: ActionRow, issues: list[IssueRow]) -> str:
@@ -444,13 +433,8 @@ _SEE_LIMITATIONS = "see Limitations & Notes"
 
 
 def _tool_label(tool: str, parameters: dict[str, Any]) -> str:
-    if tool == "nmap":
-        params = parameters.get("params") if isinstance(parameters.get("params"), dict) else parameters
-        what = "host discovery" if params.get("profile") == "ping" else "port and service discovery"
-        return f"{what} (nmap)"
-    if tool == "nuclei":
-        return "template checks (nuclei)"
-    return tool
+    plugin = active_registry().get(tool)
+    return plugin.label(parameters) if plugin is not None else tool
 
 
 def _in_scope(target: str, scope: dict[str, Any]) -> bool:
@@ -474,8 +458,9 @@ def _gap(a: ActionRow, target: str, cause: str, ran: bool) -> CoverageGap:
 
 def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
     """Actions on in-scope targets whose results are missing or cut: an
-    executed action whose status is not ok; an ok nmap action that skipped
-    hosts at --host-timeout; an action the operator did not approve; an action
+    executed action whose status is not ok; an ok action that skipped hosts
+    (nmap at --host-timeout, as its plugin reads its issues); an action the
+    operator did not approve; an action
     refused as profile_too_slow or window_too_short. An executed action stopped
     at its deadline (deadline_reached) is a gap that ran. Scope, window and rate refusals are the
     guardrail working, and a connect-scan fallback still recorded results, so
@@ -485,10 +470,9 @@ def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
     own interruption lead covers it)."""
     skipped: dict[str, str] = {}
     for i in run.issues:
-        if i.kind == "nmap_degraded" and i.action_id:
-            m = _SKIPPED_HOSTS_RE.search(i.detail)
-            if m:
-                skipped[i.action_id] = m.group("hosts")
+        hosts = _skipped_hosts(i) if i.action_id else None
+        if hosts is not None:
+            skipped[i.action_id] = hosts
     actions = sorted(run.actions, key=_action_sort_key)
 
     def retried_ok(n: int, a: ActionRow) -> bool:
@@ -503,7 +487,7 @@ def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
             if status == _DEADLINE_REACHED:
                 gaps.append(_gap(a, a.target, _deadline_cause(a, run.issues), ran=True))
             elif status != "ok":
-                cause = _STATUS_CAUSES.get(status, f"the tool failed ({status.replace('_', ' ')})")
+                cause = _status_cause(status)
                 gaps.append(_gap(a, a.target, cause, ran=True))
             elif a.action_id in skipped:
                 gaps.append(_gap(a, skipped[a.action_id], "host timeout", ran=True))
@@ -551,25 +535,38 @@ def _executive_headline(total_findings: int, severity_counts: dict[str, int], as
     return headline
 
 
+def _step_plugins(per: str) -> list[ToolPlugin]:
+    return list(dict.fromkeys(p for p, _ in active_registry().with_steps(per)))
+
+
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
 def _address_group_view(g: dict[str, Any]) -> AddressGroupView:
+    """A stored address group (``op06d.targets.AddressGroup.as_dict``): each
+    plugin's targets are under ``<name>_target`` or ``<name>_targets``."""
     entries = [str(e) for e in g.get("entries") or []]
     address = str(g.get("address") or "")
     covering = g.get("covering_range")
-    nmap_target = g.get("nmap_target")
-    nuclei = [str(e) for e in g.get("nuclei_targets") or []]
+    per_address, per_entry = _step_plugins(PER_ADDRESS), _step_plugins(PER_ENTRY)
+    target = next((g[f"{p.name}_target"] for p in per_address if g.get(f"{p.name}_target")), None)
+    targets = next((g[f"{p.name}_targets"] for p in per_entry if f"{p.name}_targets" in g), None) or []
+    entry_targets = [str(e) for e in targets]
     if covering:
-        nmap = f"scanned as part of {covering}"
-    elif nmap_target and nmap_target != address:
-        nmap = f"{address}, once (as {nmap_target})"
+        coverage = f"scanned as part of {covering}"
+    elif target and target != address:
+        coverage = f"{address}, once (as {target})"
     else:
-        nmap = f"{address}, once"
+        coverage = f"{address}, once"
+    parts = [f"{p.name} {coverage}" for p in per_address]
     if "/" in address:
-        summary = f"{', '.join(entries)}: nmap {nmap}"
+        summary = f"{', '.join(entries)}: " + "; ".join(parts)
     else:
-        summary = (f"{', '.join(entries)} share {address}: nmap {nmap}; nuclei "
-                   + (", ".join(nuclei) if nuclei else "none"))
+        parts += [f"{p.name} " + (", ".join(entry_targets) if entry_targets else "none") for p in per_entry]
+        summary = f"{', '.join(entries)} share {address}: " + "; ".join(parts)
     return AddressGroupView(
-        entries=entries, address=address, nmap=nmap, nuclei_targets=nuclei,
+        entries=entries, address=address, address_coverage=coverage, entry_targets=entry_targets,
         skipped_ips=[str(e) for e in g.get("skipped_ips") or []], summary=summary,
     )
 
@@ -582,10 +579,15 @@ def _address_note(mode: str, run: ReconstructedRun, groups: list[AddressGroupVie
         return ""
     if not groups:
         return "No in-scope entries were merged by address; each entry had its own actions."
-    nuclei = ("each listed hostname, and a listed IP only when no listed hostname resolves to it"
-              if mode == "once" else "each listed hostname and each listed IP")
-    return (f"Entries that resolve to the same address were port-scanned once by nmap. With "
-            f"intensity.name_and_ip: {mode}, nuclei scanned {nuclei}.")
+    registry = active_registry()
+    grouped = "; ".join(f"{s.grouped_verb} once by {p.name}" for p, s in registry.with_steps(PER_ADDRESS))
+    note = f"Entries that resolve to the same address were {grouped}." if grouped else ""
+    per_entry = [p.name for p in _step_plugins(PER_ENTRY)]
+    if per_entry:
+        scanned = ("each listed hostname, and a listed IP only when no listed hostname resolves to it"
+                   if mode == "once" else "each listed hostname and each listed IP")
+        note += f" With intensity.name_and_ip: {mode}, {_and(per_entry)} scanned {scanned}."
+    return note.strip()
 
 
 # --- Assessment coverage ----------------------------------------------------
@@ -600,68 +602,7 @@ NOT_PERFORMED: tuple[str, ...] = (
     "UDP scanning",
 )
 
-_SCAN_TYPES = {"syn": "SYN scan", "connect": "TCP connect scan (no raw-socket privileges)"}
-_NOT_RECORDED = "what this action covered was not recorded."
-
-
-def _nmap_coverage(c: dict[str, Any] | None) -> str:
-    """From the coverage facts the nmap wrapper recorded (``NmapTool.coverage_of``)."""
-    if not c:
-        return _NOT_RECORDED
-    ports = c.get("ports")
-    if c.get("ports_list"):
-        scanned = f"{ports} listed TCP port(s) ({c['ports_list']})"
-    elif not ports:
-        scanned = "no port scan (host discovery only)"
-    elif ports == 65535:
-        scanned = "all 65535 TCP ports"
-    else:
-        scanned = f"top {ports} TCP ports"
-    parts = [f"{scanned} ({c.get('profile')} profile)"]
-    if c.get("os_detection"):
-        parts.append("service and version detection, OS detection, default scripts and traceroute")
-    elif c.get("service_detection"):
-        parts.append("service and version detection")
-    if c.get("script_categories"):
-        parts.append("NSE script categories " + ", ".join(c["script_categories"]))
-    if c.get("scripts"):
-        parts.append("the " + ", ".join(c["scripts"]) + " script")
-    types = [_SCAN_TYPES.get(t, f"{t} scan") for t in c.get("scan_types") or []]
-    if types:
-        parts.append(", ".join(types))
-    return ", ".join(parts) + ". TCP only: no UDP."
-
-
-def _nuclei_coverage(c: dict[str, Any] | None) -> str:
-    """From the coverage facts the nuclei wrapper recorded."""
-    if not c:
-        return _NOT_RECORDED
-    tags = list(c.get("tags") or [])
-    pin = c.get("templates_pin")
-    parts = [f"templates {pin}" if pin else "the pinned template set"]
-    if tags:
-        parts.append("tags " + ", ".join(tags))
-    if c.get("template_ids"):
-        parts.append(f"{c['template_ids']} selected template(s)")
-    severity = list(c.get("severity") or [])
-    if severity and set(severity) != {"info", "low", "medium", "high", "critical"}:
-        parts.append("severities " + ", ".join(severity))
-    loaded = c.get("templates_loaded")
-    parts.append(f"{loaded} templates loaded"
-                 if isinstance(loaded, int) and not isinstance(loaded, bool)
-                 else "templates loaded: not recorded")
-    text = ", ".join(parts) + "."
-    excluded = list(c.get("excluded_tags") or [])
-    if "vuln" in excluded:
-        text += (" Templates tagged vuln and the other intrusive and exploit tags are excluded, so "
-                 "generic web checks tagged vuln (for example missing security headers) were not run.")
-    elif excluded:
-        text += " Templates with the intrusive or exploit tags not selected are excluded."
-    elif not tags:
-        text += " Only the selected templates ran."
-    if c.get("follows_redirects") is False:
-        text += " HTTP redirects are not followed."
-    return text
+NOT_RECORDED = "what this action covered was not recorded."
 
 
 def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> CoverageSection:
@@ -675,12 +616,8 @@ def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> Coverag
             continue
         if not a.executed or (a.status or "ok") != "ok":
             continue
-        if a.tool == "nmap":
-            text = _nmap_coverage(a.coverage)
-        elif a.tool == "nuclei":
-            text = _nuclei_coverage(a.coverage)
-        else:
-            text = _NOT_RECORDED
+        plugin = active_registry().get(a.tool)
+        text = plugin.coverage_text(a.coverage) if plugin is not None else NOT_RECORDED
         entries.append(CoverageEntry(target=target, tool=a.tool, text=text))
     note = (f"{len(gaps)} action(s) did not complete or did not run and are not covered above; "
             "the Executive Summary lists them." if gaps else "")
@@ -694,21 +631,15 @@ EMPTY_LIMITATIONS = ("No tool errors, normalization issues or off-target activit
 COVERAGE_INTRO = "What each completed action assessed, from the run's own records:"
 NO_COVERAGE = "No action completed, so nothing was assessed."
 
-_OLD_TIMEOUT_REMEDY = (" Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a "
-                       "higher max_rps.")
-_NETWORK_REMEDY = ("if the scanning host is a VM, check that it uses bridged networking, not the "
-                   "hypervisor's NAT.")
-TIMEOUT_REMEDY_FIXED = f"Raise the engagement's max_rps, and {_NETWORK_REMEDY}"
-TIMEOUT_REMEDY_LLM = ("Rerun with fewer ports (the 'quick' profile or a 'ports' list) or a higher "
-                      f"max_rps, and {_NETWORK_REMEDY}")
-
-
 def _assessed_origins(run: ReconstructedRun) -> set[tuple[str, str, int]]:
-    """(host, scheme, port) of every completed nuclei action given an explicit
-    URL; a bare target lets nuclei choose, so it does not count."""
+    """(host, scheme, port) of every completed action given an explicit URL,
+    by a tool whose plugin records one (``url_coverage``: nuclei); a bare
+    target lets the tool choose, so it does not count."""
+    registry = active_registry()
     origins: set[tuple[str, str, int]] = set()
     for a in run.actions:
-        url = (a.coverage or {}).get("url") if a.tool == "nuclei" else None
+        plugin = registry.get(a.tool)
+        url = (a.coverage or {}).get("url") if plugin is not None and plugin.url_coverage else None
         if not a.executed or (a.status or "ok") != "ok" or not isinstance(url, str) or "://" not in url:
             continue
         try:
@@ -735,11 +666,13 @@ def _redirect_detail(i: IssueRow, assessed: set[tuple[str, str, int]]) -> str:
 
 
 def _limitation_rows(run: ReconstructedRun) -> list[IssueRow]:
-    """The stored issues as the report lists them: an nmap_degraded entry that
-    names hosts skipped at --host-timeout gets the remedy for this run's
-    planner, and a host_timeout entry is left out when the same action's
-    nmap_degraded entry already names its skipped hosts. The store keeps both."""
-    remedy = TIMEOUT_REMEDY_LLM if (run.planner or {}).get("planner") == "llm" else TIMEOUT_REMEDY_FIXED
+    """The stored issues as the report lists them, each detail as the plugins
+    show it for this run's planner (an nmap_degraded entry that names hosts
+    skipped at --host-timeout gets the remedy), and a host_timeout entry left
+    out when an issue of the same action already names its skipped hosts. The
+    store keeps both."""
+    planner = str((run.planner or {}).get("planner") or "fixed")
+    rewriters = [p.limitation_detail for p in active_registry().plugins if p.limitation_detail]
     status_of = {a.action_id: a.status for a in run.actions}
     described: set[str] = set()
     assessed = _assessed_origins(run)
@@ -747,27 +680,28 @@ def _limitation_rows(run: ReconstructedRun) -> list[IssueRow]:
     for i in run.issues:
         if i.kind == "redirect_not_followed":
             i = i.model_copy(update={"detail": _redirect_detail(i, assessed)})
-        if i.kind == "nmap_degraded" and _SKIPPED_HOSTS_RE.search(i.detail):
-            if i.action_id:
-                described.add(i.action_id)
-            detail = i.detail.replace(_OLD_TIMEOUT_REMEDY, "").rstrip()
-            i = i.model_copy(update={"detail": f"{detail} {remedy}"})
+        if _skipped_hosts(i) is not None and i.action_id:
+            described.add(i.action_id)
+        detail = i.detail
+        for rewrite in rewriters:
+            detail = rewrite(i.kind, detail, planner)
+        if detail != i.detail:
+            i = i.model_copy(update={"detail": detail})
         rows.append(i)
     return [i for i in rows
             if not (i.kind == "host_timeout" and i.action_id in described
                     and status_of.get(i.action_id) == "host_timeout")]
 
 
-# Issue kinds the report lists once per run however many actions stored the
-# same text (the same suppressed match from repeated scans of one target).
-_ONCE_PER_RUN_KINDS = frozenset({"nuclei_known_false_positive"})
-
-
 def _stored_issues(issues: list[IssueRow]) -> list[IssueView]:
+    """Issue kinds a plugin lists once per run (the same suppressed match from
+    repeated scans of one target) are shown once however many actions stored
+    the same text."""
+    once = active_registry().once_per_run_issue_kinds()
     out: list[IssueView] = []
     seen: set[tuple[str, str]] = set()
     for i in sorted(issues, key=lambda i: (i.kind, i.detail, i.issue_pk)):
-        if i.kind in _ONCE_PER_RUN_KINDS:
+        if i.kind in once:
             if (i.kind, i.detail) in seen:
                 continue
             seen.add((i.kind, i.detail))
@@ -776,16 +710,19 @@ def _stored_issues(issues: list[IssueRow]) -> list[IssueView]:
 
 
 def _skipped_vhost_issues(groups: list[AddressGroupView]) -> list[IssueView]:
+    """For each PER_ENTRY plugin, a listed IP it did not scan (name_and_ip: once)."""
     issues = []
+    per_entry = _step_plugins(PER_ENTRY)
     for g in groups:
-        hosts = [e for e in g.nuclei_targets if e not in g.skipped_ips]
+        hosts = [e for e in g.entry_targets if e not in g.skipped_ips]
         for ip in g.skipped_ips:
-            issues.append(IssueView(
-                kind="nuclei_default_vhost_not_scanned",
-                detail=(f"{ip}: nuclei scanned {', '.join(hosts)} on this address, so the default "
-                        f"virtual host of {ip} was not assessed by nuclei. Setting "
-                        "intensity.name_and_ip: both in the engagement file covers it."),
-            ))
+            for p in per_entry:
+                issues.append(IssueView(
+                    kind=f"{p.name}_default_vhost_not_scanned",
+                    detail=(f"{ip}: {p.name} scanned {', '.join(hosts)} on this address, so the default "
+                            f"virtual host of {ip} was not assessed by {p.name}. Setting "
+                            "intensity.name_and_ip: both in the engagement file covers it."),
+                ))
     return issues
 
 
@@ -978,7 +915,7 @@ def build_report(run: ReconstructedRun) -> Report:
         views = []
         for f in matching:
             note = severity_note(f.source_tool, f.severity, f.evidence)
-            title, details, evidence = _nmap_port_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)
+            title, details, evidence = _finding_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)
             views.append(FindingView(
                 finding_id=f.finding_id, title=title, severity=f.severity, severity_note=note,
                 category=f.category, source_tool=f.source_tool, hostname=f.hostname,

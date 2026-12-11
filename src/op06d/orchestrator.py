@@ -57,6 +57,7 @@ from op06d.gate import DENIED_AUDIT, DENIED_LIMITS, DENIED_WINDOW
 from op06d.limits import evaluate_window
 from op06d.llm import LLMError, LLMRefused, Usage
 from op06d.sanitize import BLOCK_NAME, UNTRUSTED_DATA_NOTICE
+from op06d.toolplugin import active_registry
 from op06d.tools import (
     DEADLINE_STOP_LEAD_S,
     MIN_ACTION_SECONDS,
@@ -461,11 +462,13 @@ class Orchestrator:
         """What the model is told after the operator declines an action."""
         params = self._toolbox.redact(action)
         shown = json.dumps(params, sort_keys=True, default=repr)[:300] if params else "its default parameters"
+        examples = ", ".join(p.decline_examples for p in active_registry().plugins if p.decline_examples)
         return (
             f"Step {n} was NOT run: the operator declined {action.tool} on {action.target} with "
             f"{shown}. Do not propose it again, and do not propose a broader, louder or "
-            f"higher-risk variant of it against {action.target} (more ports, the aggressive "
-            "profile, intrusive scripts). Propose something different or finish."
+            f"higher-risk variant of it against {action.target}"
+            + (f" ({examples})" if examples else "")
+            + ". Propose something different or finish."
         )
 
     def _note(self, event: str, iteration: int, reason: str, **kw: Any) -> None:

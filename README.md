@@ -738,7 +738,9 @@ src/op06d/
   nuclei_tool.py         nuclei wrapper (curated templates, no out-of-band, no redirects, write-method backstop)
   nuclei_write_method_exclusions.json  bundled write-method template ids for the pinned template set
   orchestrator.py        the plan-act-observe loop and its run limits
+  plugins/               one module per tool (nmap, nuclei): what the rest of OP-06D knows about it, and its only constructor
   redaction.py           secret scrubbing for the audit log, evidence store and CLI errors
+  registry.py            the pinned tuple of shipped tool plugins (frozen) and build_tools, which builds every tool
   report.py              client report model and Markdown rendering
   report_render.py       self-contained HTML report, optional PDF
   resolve.py             resolve-once DNS pinning (the only place DNS lookups happen)
@@ -747,6 +749,7 @@ src/op06d/
   severity_mapping.json  bundled severity mapping: raise-only rules for common hardening findings and for web services served over HTTP without TLS, nuclei tag categories
   severity_mapping.py    loads and checks the severity mapping (fail closed: op06d run refuses to start without it)
   toolchain.py           the image's baked toolchain (tool versions and template directory)
+  toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools
 examples/
   demo_gate.py           the scope-check demo above

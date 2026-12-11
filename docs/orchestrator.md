@@ -269,7 +269,7 @@ from op06d.tools import GatedToolbox, Risk, default_tools
 eng = load_engagement("examples/engagement.yaml")
 log = AuditLog.for_engagement(eng, "logs/")
 gate = Gate(eng, audit_pin=log.record_dns_pin)     # one per engagement; holds rate state + DNS pins
-toolbox = GatedToolbox(eng, gate, log, default_tools(eng),   # the only place tools are built
+toolbox = GatedToolbox(eng, gate, log, default_tools(eng),   # builds the registered tools (op06d.registry)
 
                        approver=my_cli_approver,   # omit => risky actions are declined
                        approval_threshold=Risk.INTRUSIVE)
@@ -305,6 +305,9 @@ uv run --extra dev pytest tests/test_orchestrator.py
 
 ## Requirements for tool wrappers
 
+- Add the tool through a plugin module in `src/op06d/plugins/` and one line in
+  the registry's pinned tuple; [plugin-boundary.md](plugin-boundary.md)
+  describes what the plugin declares and the rules it follows.
 - Build the command as an argv list; never use a shell.
 - Declare only `allowed_parameters` that cannot carry a target, and validate
   values yourself (the toolbox checks shape, not meaning).

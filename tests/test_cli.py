@@ -268,7 +268,7 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
         report = build_report(store.reconstruct_run(summary.run_id))
     assert report.scope.name_and_ip == "once"
     [view] = report.scope.address_groups
-    assert view.address == "203.0.113.5" and view.nuclei_targets == ["app.example.test"]
+    assert view.address == "203.0.113.5" and view.entry_targets == ["app.example.test"]
     [skip] = [i for i in report.limitations.issues if i.kind == "nuclei_default_vhost_not_scanned"]
     assert "203.0.113.5" in skip.detail and "name_and_ip: both" in skip.detail
     html = summary.report_html_path.read_text(encoding="utf-8")

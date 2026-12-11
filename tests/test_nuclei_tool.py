@@ -799,9 +799,9 @@ def test_planner_sees_sanitized_structured_findings_and_evidence_keeps_the_raw_j
 
 # --- structure --------------------------------------------------------------------------------
 
-def test_only_tools_py_imports_the_tool_wrappers():
+def test_only_each_plugin_imports_its_tool_wrapper():
     importers = {"nmap_tool": set(), "nuclei_tool": set()}
-    for path in (ROOT / "src" / "op06d").glob("*.py"):
+    for path in (ROOT / "src" / "op06d").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = []
@@ -811,8 +811,8 @@ def test_only_tools_py_imports_the_tool_wrappers():
                 names = [a.name for a in node.names]
             for mod in importers:
                 if any(n == f"op06d.{mod}" or n.startswith(f"op06d.{mod}.") for n in names):
-                    importers[mod].add(path.name)
-    assert importers == {"nmap_tool": {"tools.py"}, "nuclei_tool": {"tools.py"}}
+                    importers[mod].add(path.relative_to(ROOT / "src" / "op06d").as_posix())
+    assert importers == {"nmap_tool": {"plugins/nmap.py"}, "nuclei_tool": {"plugins/nuclei.py"}}
 
 
 def test_default_tools_registers_nuclei_only_when_templates_are_configured():
