@@ -36,6 +36,10 @@ Prints one row per run and whether the hostile config was removed. With
 
 The hostile config is ALWAYS removed again (``finally``), and the servers die
 with this process: nothing lingers in the scanner afterwards.
+
+Lab-only: the ``wrapper`` row calls ``NucleiTool.run`` directly, outside
+``GatedToolbox.execute``, on purpose: it tests the wrapper as built. lab/ is
+never part of the product image (the build context excludes it).
 """
 
 from __future__ import annotations

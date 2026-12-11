@@ -8,6 +8,10 @@ Runs inside the scanner:
 
 Prints one argv per line (eight nmap, two nuclei); ``--json`` prints the list
 of argvs for lab/validation_harness.py.
+
+Lab-only: it calls ``NmapTool.run`` and ``NucleiTool.run`` directly, outside
+``GatedToolbox.execute``, on purpose: it records the argvs the wrappers build.
+lab/ is never part of the product image (the build context excludes it).
 """
 
 from __future__ import annotations
