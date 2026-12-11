@@ -64,14 +64,39 @@ def test_every_downloaded_input_is_pinned_and_verified():
 
 
 def test_the_build_context_holds_only_what_the_image_needs():
-    ignore = [ln.strip() for ln in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-              if ln.strip() and not ln.startswith("#")]
+    ignore = _dockerignore()
     assert ignore[0] == "*"
     assert {ln[1:] for ln in ignore if ln.startswith("!")} == {"pyproject.toml", "LICENSE", "NOTICE", "src/", "docker/"}
     sources = re.findall(r"^COPY (?!--from)(.+) \S+$", DOCKERFILE, re.M)
     copied = {s for line in sources for s in line.split()}
     assert copied <= {"pyproject.toml", "LICENSE", "NOTICE", "src", "docker/requirements.txt",
                       "docker/build-requirements.txt", "docker/requirements-lab.txt"}
+
+
+def _dockerignore() -> list[str]:
+    return [ln.strip() for ln in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.startswith("#")]
+
+
+def test_lab_cannot_enter_the_product_image():
+    # lab/ holds scripts that call a tool outside the gate on purpose (marked
+    # Lab-only); none of it may reach the image. The context is an allowlist
+    # that re-includes nothing under lab/ ...
+    ignore = _dockerignore()
+    assert ignore[0] == "*"
+    reincluded = [ln[1:].lstrip("/") for ln in ignore if ln.startswith("!")]
+    assert not [r for r in reincluded if r.split("/")[0] in ("lab", "*", "**", ".", "")], reincluded
+    # ... no stage copies, adds or mounts lab/ or the whole context ...
+    for m in re.finditer(r"^\s*(COPY|ADD)\s+(.+)$", DOCKERFILE, re.M):
+        args = [a for a in m.group(2).split() if not a.startswith("--")]
+        sources = [a.lstrip("./") or "." for a in args[:-1]]
+        assert not [a for a in sources if a.split("/")[0] in ("lab", ".", "*")], m.group(0)
+    assert not re.search(r"--mount=[^\s]*\blab\b", DOCKERFILE)
+    # ... and the lab stage gets the working tree by a read-only bind mount.
+    lab_stage = DOCKERFILE.split("AS lab", 1)[1]
+    assert "COPY lab" not in lab_stage and 'ENV PYTHONPATH="/op06d/src"' in lab_stage
+    compose = (ROOT / "lab" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert re.search(r"^\s*-\s*\$\{OP06D_LAB_CODE:-\.\.\}:/op06d:ro\b", compose, re.M)
 
 
 def test_no_secret_is_baked_into_the_image_definition():

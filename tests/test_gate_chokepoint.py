@@ -1,20 +1,35 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Gate chokepoint test: GatedToolbox.execute() is the only path to the tools.
 
-Static (AST) checks over every module in ``src/op06d/``:
+Static (AST) checks over every module in ``src/op06d/``, subpackages included:
 
-1. process creation - only the tool-wrapper layer may start a process;
+1. layout - ``src/op06d`` is flat except for the ``plugins`` subpackage, whose
+   modules are tool modules;
+2. process creation - only the tool layer may start a process;
    aliased imports, attribute access, dynamic imports and third-party
    process launchers are all detected;
-2. wrapper calls - inside ``tools.py`` a tool is invoked only from
+3. network use - only a tool's ``run`` (and private helpers reachable only
+   from it) and the allowlisted model and DNS functions may open a
+   connection; the same alias and attribute detection as for processes;
+4. tool hooks - in a tool module the process runner and the network are
+   touched only from ``run``; ``parameter_schema``, ``validate_parameters``,
+   ``risk_for``, ``refusal_for``, ``describe`` and argv builders stay clean;
+5. wrapper calls - inside ``tools.py`` a tool is invoked only from
    ``GatedToolbox.__execute``, reachable only from ``execute`` (call graph);
-3. toolbox surface - ``GatedToolbox`` exposes ``execute`` plus an explicit
+6. toolbox surface - ``GatedToolbox`` exposes ``execute`` plus an explicit
    read-only allowlist, and code outside ``tools.py`` uses nothing else;
-4. the LLM-module checks formerly in ``test_llm_boundary.py``.
+7. concrete tools and plugins - only the sanctioned constructor imports or
+   names a tool class or a plugin module;
+8. the registry-loader slot - the one place a dynamic import may ever be
+   allowed, reserved and empty;
+9. the LLM-module checks formerly in ``test_llm_boundary.py``;
+10. lab scripts that call a tool directly say so and stay out of the image.
 
 Every allowlist is a module-level constant below. The fixtures in
-``tests/fixtures/chokepoint/`` break one rule each; they are parsed, never
-imported. The concrete-tool import check stays in ``test_chokepoint_boundary.py``.
+``tests/fixtures/chokepoint/`` break one rule each (``plugin_clean.py`` is the
+positive control); they are parsed, never imported. The concrete-tool import
+check stays in ``test_chokepoint_boundary.py``. docs/plugin-boundary.md
+describes the rules for contributors.
 """
 
 from __future__ import annotations
@@ -26,15 +41,27 @@ from pathlib import Path
 
 import pytest
 
-SRC = Path(__file__).parent.parent / "src" / "op06d"
+ROOT = Path(__file__).parent.parent
+SRC = ROOT / "src" / "op06d"
+LAB = ROOT / "lab"
 FIXTURES = Path(__file__).parent / "fixtures" / "chokepoint"
 
 # --- allowlists ----------------------------------------------------------------
 
-# The tool-wrapper layer: the toolbox module and the wrappers it constructs.
+# The tool layer: the toolbox module, the wrappers it constructs, and every
+# module in the plugins subpackage (src/op06d/plugins/). A plugin module is a
+# tool module because of where it lives; no other subpackage is allowed.
 WRAPPER_LAYER = frozenset({"tools.py", "nmap_tool.py", "nuclei_tool.py"})
+PLUGIN_PACKAGE = "plugins"
 CONCRETE_WRAPPER_MODULES = ("nmap_tool", "nuclei_tool")
 CONCRETE_WRAPPER_CLASSES = frozenset({"NmapTool", "NucleiTool"})
+
+# (module, function) that may import and instantiate a tool class: a concrete
+# wrapper or any plugin class. A plugin registry that imports its plugins
+# statically from a pinned tuple is added here.
+TOOL_CONSTRUCTORS = frozenset({
+    ("tools.py", "default_tools"),  # builds the tools OP-06D ships with
+})
 
 # file -> {enclosing scope ("*" = anywhere in the file): subprocess attributes}
 SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
@@ -45,9 +72,20 @@ SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     "nmap_tool.py": {"*": frozenset({"TimeoutExpired"})},
     "nuclei_tool.py": {"*": frozenset({"TimeoutExpired"})},
 }
+# What a plugin module may use from subprocess, anywhere in the module: it
+# starts processes through tools.run_subprocess and only catches its timeout.
+PLUGIN_SUBPROCESS_ATTRIBUTES = frozenset({"TimeoutExpired"})
 
-# (file, scope, detail). Empty: src/op06d has no dynamic import today.
+# (file, scope, detail). Empty: src/op06d has no dynamic import, and nothing
+# may be added here. A plugin registry loader uses REGISTRY_LOADER_SLOT.
 DYNAMIC_IMPORT_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset()
+
+# The one place a dynamic import may ever be allowed: (module, function) of a
+# plugin-registry loader. Empty, and it holds at most one entry
+# (check_registry_loader_slot); the exemption covers that one function in
+# that one module. A registry that imports its plugins statically from a
+# pinned tuple (TOOL_CONSTRUCTORS) leaves it empty.
+REGISTRY_LOADER_SLOT: tuple[tuple[str, str], ...] = ()
 
 # (file, scope, top-level module) -> "use" | "probe"
 THIRD_PARTY_LAUNCHER_ALLOWLIST: dict[tuple[str, str, str], str] = {
@@ -56,6 +94,29 @@ THIRD_PARTY_LAUNCHER_ALLOWLIST: dict[tuple[str, str, str], str] = {
     # availability probe for that backend: an unused import inside
     # try/except ImportError, enforced structurally by the check.
     ("report_render.py", "render_pdf", "playwright"): "probe",
+}
+
+# file -> {enclosing scope: network modules it may use there}. Scope "" allows
+# only the module-level import statement, never a module-level use. Outside
+# this allowlist only a tool's run (and private helpers reachable only from
+# run) in a tool module may use the network. The two files below are
+# deliberate exceptions: neither reaches a scan target.
+NETWORK_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
+    # llm.py talks to the planner's model endpoint. That is the model, not a
+    # target: the endpoint is fixed by operator configuration and validated
+    # (validate_local_endpoint), and the planner never picks where it goes.
+    "llm.py": {
+        "": frozenset({"urllib.request"}),                 # the module-level import
+        "_NoRedirect": frozenset({"urllib.request"}),      # refuses redirects from the local endpoint
+        "_local_transport": frozenset({"urllib.request"}),  # POST to the local model endpoint
+        "AnthropicLLM.__init__": frozenset({"anthropic"}),  # the hosted model's SDK client
+    },
+    # resolve.py is the resolve-once DNS lookup: the gate resolves a hostname
+    # once and every tool gets the pinned address, so no tool resolves itself.
+    "resolve.py": {
+        "": frozenset({"socket"}),                # the module-level import
+        "system_resolver": frozenset({"socket"}),  # socket.getaddrinfo for the pin
+    },
 }
 
 # GatedToolbox methods that may read the tool registry without being
@@ -91,6 +152,17 @@ RAW_TOOL_ATTRIBUTES = frozenset({
 RAW_TOOL_SINKS = frozenset({"GatedToolbox"})
 RAW_TOOL_PASSTHROUGH = frozenset({"list", "tuple"})
 
+# Lab scripts (paths under lab/) that call a tool's run directly, outside
+# GatedToolbox.execute, to test a wrapper as built. Each carries
+# LAB_ONLY_MARKER in its module docstring, and lab/ never enters the product
+# image (tests/test_container_image.py).
+LAB_DIRECT_TOOL_CALLERS = frozenset({
+    "ambient_config_probe.py",    # nuclei as built against a hostile ambient config
+    "steps/nmap_privilege.py",    # every nmap profile as root and unprivileged
+    "steps/wrapper_argv.py",      # every argv the wrappers build (runner replaced, nothing executed)
+})
+LAB_ONLY_MARKER = "Lab-only:"
+
 # --- rule tables -----------------------------------------------------------------
 
 FORBIDDEN_PROCESS_MODULES = frozenset({
@@ -115,15 +187,51 @@ THIRD_PARTY_LAUNCHERS = frozenset({
 })
 REFLECTION_CALLS = frozenset({"getattr", "setattr", "delattr", "vars"})
 
+# Dotted names that open or serve a network connection (a name matches itself
+# and everything under it). urllib.parse, urllib.error and http.HTTPStatus do not.
+NETWORK_MODULES = frozenset({
+    # standard library
+    "socket", "ssl", "socketserver", "http.client", "http.server", "http.cookiejar",
+    "urllib.request", "xmlrpc", "ftplib", "smtplib", "smtpd", "telnetlib", "poplib", "imaplib",
+    "nntplib", "asyncore", "asynchat",
+    "asyncio.open_connection", "asyncio.open_unix_connection", "asyncio.start_server",
+    "asyncio.start_unix_server", "asyncio.streams",
+    # third-party clients
+    "urllib3", "requests", "httpx", "aiohttp", "httplib2", "pycurl", "treq", "websockets",
+    "websocket", "gvm", "paramiko", "fabric", "asyncssh", "grpc", "zmq", "twisted", "tornado",
+    "dns", "scapy", "impacket", "ldap3", "pysnmp", "boto3", "botocore", "anthropic", "openai",
+})
+# Attributes that open a connection or resolve a name on any receiver (an
+# event loop, a socket module under another name).
+NETWORK_ANY_RECEIVER = frozenset({
+    "open_connection", "open_unix_connection", "create_connection", "create_unix_connection",
+    "create_datagram_endpoint", "create_server", "create_unix_server", "start_server",
+    "start_unix_server", "sock_connect", "getaddrinfo", "gethostbyname", "gethostbyname_ex",
+    "gethostbyaddr", "urlopen",
+})
+# Tool hooks the toolbox calls before the gate (and describe). They never
+# start a process or use the network, even as private helpers of run; nor
+# does any method whose name contains ARGV_BUILDER_WORD.
+TOOL_HOOKS = frozenset({
+    "parameter_schema", "validate_parameters", "risk_for", "destructive_for", "approval_reason",
+    "refusal_for", "window_refusal", "describe", "check_available", "target_problem",
+})
+ARGV_BUILDER_WORD = "argv"
+TOOL_RUN = "run"
+PROCESS_RUNNER = "run_subprocess"
+
+LAYOUT = "layout"
 PROCESS = "process"
 DYNAMIC = "dynamic-import"
 LAUNCHER = "third-party-launcher"
+NETWORK = "network"
+RUN_ONLY = "run-only"
+REGISTRY_SLOT = "registry-loader-slot"
 WRAPPER_REF = "wrapper-reference"
 WRAPPER_CALL = "wrapper-call"
 SURFACE = "toolbox-surface"
 TOOLBOX_USE = "toolbox-use"
 RAW_TOOL = "raw-tool-use"
-
 
 @dataclass(frozen=True)
 class Violation:
@@ -182,11 +290,45 @@ def _os_forbidden(attr: str) -> bool:
     return attr in OS_FORBIDDEN_EXACT or attr.startswith(OS_FORBIDDEN_PREFIXES)
 
 
-def src_modules() -> dict[str, ast.Module]:
-    return {p.relative_to(SRC).as_posix(): parse(p) for p in sorted(SRC.rglob("*.py"))}
+def src_modules(root: Path = SRC) -> dict[str, ast.Module]:
+    """Every module under ``root``, subpackages included, keyed by its posix
+    path relative to ``root`` (``plugins/httpx_tool.py``)."""
+    return {p.relative_to(root).as_posix(): parse(p) for p in sorted(root.rglob("*.py"))}
 
 
-# --- 1. process creation --------------------------------------------------------
+def is_plugin_module(filename: str) -> bool:
+    return filename.startswith(f"{PLUGIN_PACKAGE}/")
+
+
+def is_tool_module(filename: str) -> bool:
+    return filename in WRAPPER_LAYER or is_plugin_module(filename)
+
+
+def _subprocess_scopes(filename: str) -> dict[str, frozenset[str]] | None:
+    if filename in SUBPROCESS_USE_ALLOWLIST:
+        return SUBPROCESS_USE_ALLOWLIST[filename]
+    if is_plugin_module(filename):
+        return {"*": PLUGIN_SUBPROCESS_ATTRIBUTES}
+    return None
+
+
+# --- 1. layout -------------------------------------------------------------------
+
+def check_layout(root: Path) -> list[Violation]:
+    """Modules directly in ``root`` or anywhere under ``root/plugins``; any
+    other directory holding Python code is a subpackage the scan would treat
+    as an ordinary module, so it fails."""
+    out: list[Violation] = []
+    for path in sorted(root.rglob("*.py")):
+        parts = path.relative_to(root).parts
+        if len(parts) > 1 and parts[0] != PLUGIN_PACKAGE:
+            out.append(Violation(path.relative_to(root).as_posix(), 0, LAYOUT,
+                                 f"module in subpackage {parts[0]!r}: only {PLUGIN_PACKAGE}/ may be "
+                                 f"a subpackage of src/op06d"))
+    return out
+
+
+# --- 2. process creation --------------------------------------------------------
 
 def _probe_ok(node: ast.AST, bound: str) -> bool:
     parent = node._parent  # type: ignore[attr-defined]
@@ -203,8 +345,12 @@ def _probe_ok(node: ast.AST, bound: str) -> bool:
     return catches_import_error and not used
 
 
-def check_process(tree: ast.Module, filename: str) -> list[Violation]:
+def check_process(tree: ast.Module, filename: str,
+                  slot: tuple[tuple[str, str], ...] = REGISTRY_LOADER_SLOT) -> list[Violation]:
     out: list[Violation] = []
+    sp_scopes = _subprocess_scopes(filename)
+    # the registry-loader exemption applies only while the slot holds exactly one entry
+    loader = slot[0] if len(slot) == 1 else None
     os_alias: set[str] = set()
     sp_alias: set[str] = set()
     asyncio_alias: set[str] = set()
@@ -213,8 +359,10 @@ def check_process(tree: ast.Module, filename: str) -> list[Violation]:
         out.append(Violation(filename, _line(node), rule, detail))
 
     def dynamic(node: ast.AST, detail: str) -> None:
-        if (filename, node._scope, detail) not in DYNAMIC_IMPORT_ALLOWLIST:  # type: ignore[attr-defined]
-            add(node, DYNAMIC, f"dynamic import/evaluation: {detail}")
+        scope = node._scope  # type: ignore[attr-defined]
+        if (filename, scope, detail) in DYNAMIC_IMPORT_ALLOWLIST or (filename, scope) == loader:
+            return
+        add(node, DYNAMIC, f"dynamic import/evaluation: {detail}")
 
     def launcher(node: ast.AST, root: str, bound: str) -> None:
         kind = THIRD_PARTY_LAUNCHER_ALLOWLIST.get((filename, node._scope, root))  # type: ignore[attr-defined]
@@ -230,7 +378,7 @@ def check_process(tree: ast.Module, filename: str) -> list[Violation]:
                 if root == "os":
                     os_alias.add(bound)
                 elif root == "subprocess":
-                    if filename in SUBPROCESS_USE_ALLOWLIST:
+                    if sp_scopes is not None:
                         sp_alias.add(bound)
                     else:
                         add(node, PROCESS, f"imports subprocess (as {bound!r})")
@@ -276,7 +424,7 @@ def check_process(tree: ast.Module, filename: str) -> list[Violation]:
             if base in os_alias and _os_forbidden(node.attr):
                 add(node, PROCESS, f"os.{node.attr}")
             elif base in sp_alias:
-                scopes = SUBPROCESS_USE_ALLOWLIST.get(filename, {})
+                scopes = sp_scopes or {}
                 allowed = scopes.get("*", frozenset()) | scopes.get(node._scope, frozenset())  # type: ignore[attr-defined]
                 if node.attr not in allowed:
                     add(node, PROCESS, f"subprocess.{node.attr} in {node._scope or '<module>'}")  # type: ignore[attr-defined]
@@ -296,15 +444,340 @@ def check_process(tree: ast.Module, filename: str) -> list[Violation]:
     return out
 
 
-# --- wrapper references (who may name a wrapper, the runner, default_tools) ---------
+# --- 3. network use ------------------------------------------------------------------
 
-def check_wrapper_references(tree: ast.Module, filename: str) -> list[Violation]:
+def _under(dotted: str, prefix: str) -> bool:
+    return dotted == prefix or dotted.startswith(prefix + ".")
+
+
+def _is_network(dotted: str) -> bool:
+    return any(_under(dotted, m) for m in NETWORK_MODULES)
+
+
+def _within(scope: str, scopes: frozenset[str]) -> bool:
+    return any(_under(scope, s) for s in scopes)
+
+
+def _import_aliases(tree: ast.Module) -> dict[str, set[str]]:
+    """Name bound by an import, anywhere in the module -> the dotted names it may stand for."""
+    aliases: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                bound, target = (a.asname, a.name) if a.asname else ((root := a.name.split(".")[0]), root)
+                aliases.setdefault(bound, set()).add(target)
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            for a in node.names:
+                if a.name != "*":
+                    aliases.setdefault(a.asname or a.name, set()).add(f"{node.module}.{a.name}")
+    return aliases
+
+
+def _attribute_chain(node: ast.Name) -> tuple[list[str], ast.AST]:
+    """``urllib`` in ``urllib.request.urlopen`` -> (["request", "urlopen"], outermost node)."""
+    attrs: list[str] = []
+    cur: ast.AST = node
+    while isinstance(cur._parent, ast.Attribute) and cur._parent.value is cur:  # type: ignore[attr-defined]
+        cur = cur._parent  # type: ignore[attr-defined]
+        attrs.append(cur.attr)  # type: ignore[attr-defined]
+    return attrs, cur
+
+
+def _method_name(scope: str) -> str:
+    """The function a scope names: ``HttpxTool.validate_parameters.inner`` -> its
+    outermost function below the class, ``validate_parameters``."""
+    parts = scope.split(".")
+    return parts[1] if len(parts) > 1 else parts[0]
+
+
+def _is_hook(name: str) -> bool:
+    return name.lstrip("_") in TOOL_HOOKS or ARGV_BUILDER_WORD in name
+
+
+def _where(scope: str) -> str:
+    if not scope:
+        return "<module>"
+    return f"hook {scope}" if any(_is_hook(part) for part in scope.split(".")) else scope
+
+
+def network_uses(tree: ast.Module) -> list[tuple[ast.AST, str, bool]]:
+    """(node, dotted name, is an import) for every network import and use."""
+    found: list[tuple[ast.AST, str, bool]] = []
+    aliases = _import_aliases(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [(node, a.name, True) for a in node.names if _is_network(a.name)]
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            dotted = [f"{node.module}.{a.name}" for a in node.names]
+            found += [(node, d, True) for d in dotted if _is_network(d) or _is_network(node.module)]
+        elif isinstance(node, ast.Name) and _is_load(node) and node.id in aliases:
+            attrs, _ = _attribute_chain(node)
+            for target in sorted(aliases[node.id]):
+                dotted = ".".join([target, *attrs])
+                if _is_network(dotted):
+                    found.append((node, dotted, False))
+                    break
+        elif isinstance(node, ast.Attribute) and node.attr in NETWORK_ANY_RECEIVER:
+            root = node.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if not (isinstance(root, ast.Name) and root.id in aliases):
+                found.append((node, f"<any>.{node.attr}", False))
+    return found
+
+
+def check_network(tree: ast.Module, filename: str) -> list[Violation]:
+    """Network use only in a tool's run scopes (tool modules) or where
+    NETWORK_USE_ALLOWLIST says."""
+    out: list[Violation] = []
+    run = tool_run_scopes(tree) if is_tool_module(filename) else frozenset()
+    allowed = NETWORK_USE_ALLOWLIST.get(filename, {})
+    for node, dotted, is_import in network_uses(tree):
+        scope = node._scope  # type: ignore[attr-defined]
+        if _within(scope, run):
+            continue
+        modules = allowed.get(scope)
+        if modules is not None and (scope or is_import) and any(_under(dotted, m) for m in modules):
+            continue
+        what = f"imports network module {dotted!r}" if is_import else f"network use {dotted}"
+        if is_tool_module(filename):
+            why = "a tool uses the network only in run or a private helper reachable only from run"
+        else:
+            why = "only a tool's run and the allowlisted llm.py/resolve.py functions may use the network"
+        out.append(Violation(filename, _line(node), NETWORK, f"{what} in {_where(scope)}: {why}"))
+    return out
+
+
+# --- 4. tool modules: run scopes, the process runner, hooks ---------------------------
+
+def _graph_nodes(tree: ast.Module) -> dict[str, ast.AST]:
+    nodes: dict[str, ast.AST] = {}
+    for top in tree.body:
+        if isinstance(top, _FUNCS):
+            nodes[top.name] = top
+        elif isinstance(top, ast.ClassDef):
+            for item in top.body:
+                if isinstance(item, _FUNCS):
+                    nodes[f"{top.name}.{item.name}"] = item
+    return nodes
+
+
+MODULE_ENTRY = "<module>"
+
+
+def _containing(scope: str, nodes: dict[str, ast.AST]) -> str:
+    best = MODULE_ENTRY
+    for name in nodes:
+        if _under(scope, name) and (best == MODULE_ENTRY or len(name) > len(best)):
+            best = name
+    return best
+
+
+def tool_call_graph(tree: ast.Module) -> dict[str, set[str]]:
+    """Edges between module functions and methods of top-level classes, by
+    reference (a call or the bare name): ``f``, ``self.m``, ``cls.m``,
+    ``Class.m``. Code at module or class-body level is ``<module>``."""
+    nodes = _graph_nodes(tree)
+    classes = {n.name for n in tree.body if isinstance(n, ast.ClassDef)}
+    edges: dict[str, set[str]] = {name: set() for name in [*nodes, MODULE_ENTRY]}
+    for node in ast.walk(tree):
+        target = None
+        scope = getattr(node, "_scope", "")
+        if isinstance(node, ast.Name) and _is_load(node) and node.id in nodes:
+            target = node.id
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            receiver = node.value.id
+            owner = scope.split(".")[0] if receiver in ("self", "cls") else receiver
+            if owner in classes and f"{owner}.{node.attr}" in nodes:
+                target = f"{owner}.{node.attr}"
+        if target is not None:
+            edges[_containing(scope, nodes)].add(target)
+    return edges
+
+
+def _is_entry(name: str) -> bool:
+    last = name.rsplit(".", 1)[-1]
+    return name == MODULE_ENTRY or not last.startswith("_") or (last.startswith("__") and last.endswith("__"))
+
+
+def _reached_from(edges: dict[str, set[str]]) -> dict[str, set[str]]:
+    reached: dict[str, set[str]] = {name: set() for name in edges}
+    for start in (n for n in edges if _is_entry(n)):
+        seen, stack = set(), list(edges[start])
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            reached[cur].add(start)
+            stack.extend(edges.get(cur, ()))
+    return reached
+
+
+def tool_classes(tree: ast.Module) -> set[str]:
+    """Top-level classes defining ``run``: the tools a module provides."""
+    return {
+        n.name for n in tree.body if isinstance(n, ast.ClassDef)
+        and any(isinstance(m, _FUNCS) and m.name == TOOL_RUN for m in n.body)
+    }
+
+
+def tool_run_scopes(tree: ast.Module) -> frozenset[str]:
+    """Each tool class's ``run`` plus the private helpers reached only from
+    ``run`` methods. A hook or argv builder is never a run scope."""
+    edges = tool_call_graph(tree)
+    runs = {f"{c}.{TOOL_RUN}" for c in tool_classes(tree)}
+    reached = _reached_from(edges)
+    helpers = {
+        name for name, sources in reached.items()
+        if not _is_entry(name) and not _is_hook(_method_name(name)) and sources and sources <= runs
+    }
+    return frozenset(runs | helpers)
+
+
+def runner_attributes(tree: ast.Module) -> set[str]:
+    """``self.<attr>`` that holds the process runner: assigned run_subprocess or
+    a parameter whose default is run_subprocess (``self._runner = runner``)."""
+    attrs: set[str] = set()
+    for fn in (n for n in ast.walk(tree) if isinstance(n, _FUNCS)):
+        args = fn.args
+        positional = [*args.posonlyargs, *args.args]
+        pairs = list(zip(positional[len(positional) - len(args.defaults):], args.defaults))
+        pairs += [(a, d) for a, d in zip(args.kwonlyargs, args.kw_defaults) if d is not None]
+        holders = {a.arg for a, d in pairs if isinstance(d, ast.Name) and d.id == PROCESS_RUNNER}
+        holders.add(PROCESS_RUNNER)
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Assign):
+                continue
+            for target in node.targets:
+                pairs_ = (zip(target.elts, node.value.elts)
+                          if isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple)
+                          else [(target, node.value)])
+                for t, v in pairs_:
+                    if (isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self"
+                            and isinstance(v, ast.Name) and v.id in holders):
+                        attrs.add(t.attr)
+    return attrs
+
+
+def check_tool_runner(tree: ast.Module, filename: str) -> list[Violation]:
+    """In a tool module the process runner is touched only from run scopes:
+    ``run_subprocess`` (other than as a parameter default) and any
+    ``self.<attr>`` holding it. And no method or function in the module may
+    reach a tool's run."""
+    if not is_tool_module(filename):
+        return []
+    out: list[Violation] = []
+    run = tool_run_scopes(tree)
+    holders = runner_attributes(tree)
+    for node in ast.walk(tree):
+        scope = getattr(node, "_scope", "")
+        if isinstance(node, ast.Name) and _is_load(node) and node.id == PROCESS_RUNNER:
+            if isinstance(node._parent, ast.arguments) or scope == PROCESS_RUNNER:  # type: ignore[attr-defined]
+                continue
+            what = PROCESS_RUNNER
+        elif (isinstance(node, ast.Attribute) and _is_load(node) and node.attr in holders
+              and isinstance(node.value, ast.Name) and node.value.id == "self"):
+            what = f"self.{node.attr} (the process runner)"
+        elif isinstance(node, ast.Call) and _call_name(node) in REFLECTION_CALLS and any(
+                isinstance(a, ast.Constant) and a.value in holders | {PROCESS_RUNNER, TOOL_RUN} for a in node.args):
+            what = f"{_call_name(node)}() on the process runner or run"
+        else:
+            continue
+        if not _within(scope, run):
+            out.append(Violation(filename, _line(node), RUN_ONLY,
+                                 f"{what} in {_where(scope)}: only run, or a private helper reachable "
+                                 f"only from run, may start a process"))
+    reached = _reached_from(tool_call_graph(tree))
+    for cls in sorted(tool_classes(tree)):
+        callers = sorted(reached.get(f"{cls}.{TOOL_RUN}", set()))
+        if callers:
+            out.append(Violation(filename, 0, RUN_ONLY,
+                                 f"{cls}.{TOOL_RUN} is reachable from {callers}: only the toolbox calls run"))
+    return out
+
+
+# --- 8. the registry-loader slot ---------------------------------------------------------
+
+def check_registry_loader_slot(slot: object, source: str = "REGISTRY_LOADER_SLOT") -> list[Violation]:
+    """At most one entry, and it names one function in one module."""
+    out: list[Violation] = []
+    entries = list(slot) if isinstance(slot, tuple) else None
+    if entries is None:
+        return [Violation(source, 0, REGISTRY_SLOT, "the registry-loader slot must be a tuple")]
+    if len(entries) > 1:
+        out.append(Violation(source, 0, REGISTRY_SLOT,
+                             f"{len(entries)} registry-loader entries {entries}: the slot holds at most one "
+                             f"(module, function)"))
+    for entry in entries:
+        ok = (isinstance(entry, tuple) and len(entry) == 2 and all(isinstance(x, str) and x for x in entry)
+              and entry[0].endswith(".py") and entry[1] != "*")
+        if not ok:
+            out.append(Violation(source, 0, REGISTRY_SLOT,
+                                 f"registry-loader entry {entry!r} must be (module.py, function)"))
+    return out
+
+
+# --- 7. tool references (who may name a wrapper, a plugin, the runner, default_tools) --
+
+PLUGIN_MODULE_PREFIX = f"op06d.{PLUGIN_PACKAGE}"
+
+
+def _absolute_module(node: ast.ImportFrom, filename: str) -> str:
+    """The absolute module of a ``from ... import``, resolving relative imports
+    against ``filename``'s package (``plugins/x.py`` is in ``op06d.plugins``)."""
+    if not node.level:
+        return node.module or ""
+    package = ["op06d", *filename.split("/")[:-1]]
+    base = package[:len(package) - (node.level - 1)]
+    return ".".join([*base, *([node.module] if node.module else [])])
+
+
+def imported_modules(node: ast.AST, filename: str) -> list[str]:
+    """Every module an import statement may load, in absolute form."""
+    if isinstance(node, ast.Import):
+        return [a.name for a in node.names]
+    if isinstance(node, ast.ImportFrom):
+        module = _absolute_module(node, filename)
+        return [module, *(f"{module}.{a.name}" for a in node.names)]
+    return []
+
+
+def _is_plugin_import(module: str) -> bool:
+    return _under(module, PLUGIN_MODULE_PREFIX)
+
+
+def plugin_classes(modules: dict[str, ast.Module]) -> set[str]:
+    """The tool classes defined in plugin modules."""
+    return {c for name, tree in modules.items() if is_plugin_module(name) for c in tool_classes(tree)}
+
+
+def check_wrapper_references(tree: ast.Module, filename: str,
+                             plugins: frozenset[str] | set[str] = frozenset()) -> list[Violation]:
+    """``run_subprocess`` only in tool modules; ``default_tools`` only in tools.py
+    and its allowed callers; a tool class (a concrete wrapper, a class in
+    ``plugins``, or any name imported from a plugin module) only in its own
+    module or a TOOL_CONSTRUCTORS function; a plugin module imported only by
+    another plugin module or a TOOL_CONSTRUCTORS function."""
     out: list[Violation] = []
 
     def add(node: ast.AST, detail: str) -> None:
         out.append(Violation(filename, _line(node), WRAPPER_REF, detail))
 
-    own_module = filename[:-3] in CONCRETE_WRAPPER_MODULES
+    def constructor(node: ast.AST) -> bool:
+        return (filename, node._scope) in TOOL_CONSTRUCTORS  # type: ignore[attr-defined]
+
+    own = {n.name for n in tree.body if isinstance(n, ast.ClassDef)} if is_tool_module(filename) else set()
+    classes = set(CONCRETE_WRAPPER_CLASSES) | set(plugins)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            loaded = imported_modules(node, filename)
+            if any(_is_plugin_import(m) for m in loaded):
+                if isinstance(node, ast.ImportFrom):
+                    classes |= {a.asname or a.name for a in node.names}
+                if not is_plugin_module(filename) and not constructor(node):
+                    add(node, f"plugin module imported in {node._scope or '<module>'}, outside the "  # type: ignore[attr-defined]
+                              f"sanctioned constructor {sorted(TOOL_CONSTRUCTORS)}")
     for node in ast.walk(tree):
         names: list[str] = []
         if isinstance(node, ast.Name):
@@ -314,17 +787,17 @@ def check_wrapper_references(tree: ast.Module, filename: str) -> list[Violation]
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             names = [a.name.split(".")[-1] for a in node.names]
         for name in names:
-            if name == "run_subprocess" and filename not in WRAPPER_LAYER:
-                add(node, "run_subprocess referenced outside the wrapper layer")
-            elif name in CONCRETE_WRAPPER_CLASSES and not own_module:
-                if filename != "tools.py" or node._scope != "default_tools":  # type: ignore[attr-defined]
-                    add(node, f"{name} referenced outside tools.py::default_tools")
+            if name == PROCESS_RUNNER and not is_tool_module(filename):
+                add(node, "run_subprocess referenced outside the tool layer")
+            elif name in classes and name not in own and not constructor(node):
+                add(node, f"tool class {name} referenced in {node._scope or '<module>'}, outside the "  # type: ignore[attr-defined]
+                          f"sanctioned constructor {sorted(TOOL_CONSTRUCTORS)}")
             elif name == "default_tools" and filename != "tools.py" and filename not in DEFAULT_TOOLS_CALLERS:
                 add(node, "default_tools referenced by a module that is not an allowed caller")
     return out
 
 
-# --- 2. wrapper calls inside tools.py (call graph) ------------------------------------
+# --- 5. wrapper calls inside tools.py (call graph) -------------------------------------
 
 def _toolbox_class(tree: ast.Module) -> ast.ClassDef:
     for node in tree.body:
@@ -403,7 +876,7 @@ def check_tools_module(tree: ast.Module, filename: str = "tools.py") -> list[Vio
     return out
 
 
-# --- 3. toolbox surface ------------------------------------------------------------------
+# --- 6. toolbox surface ------------------------------------------------------------------
 
 def toolbox_public_surface(tree: ast.Module) -> set[str]:
     cls = _toolbox_class(tree)
@@ -572,9 +1045,11 @@ def _report(violations: list[Violation]) -> str:
     return "\n" + "\n".join(str(v) for v in violations)
 
 
-def test_source_tree_is_flat_so_every_module_is_scanned():
-    assert not [p for p in SRC.iterdir() if p.is_dir() and (p / "__init__.py").exists()]
-    assert WRAPPER_LAYER <= set(src_modules())
+def test_only_the_plugins_subpackage_may_exist_and_every_module_is_scanned():
+    assert not check_layout(SRC), _report(check_layout(SRC))
+    modules = src_modules()
+    assert WRAPPER_LAYER <= set(modules)
+    assert set(modules) == {p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py")}
 
 
 def test_only_the_wrapper_layer_can_start_a_process():
@@ -602,23 +1077,57 @@ def test_process_allowlists_are_not_stale():
         assert imports, (filename, scope, module)
 
 
-def test_wrappers_runner_and_default_tools_are_named_only_where_allowed():
-    found = [v for name, tree in src_modules().items() for v in check_wrapper_references(tree, name)]
+def test_only_allowed_places_use_the_network():
+    found = [v for name, tree in src_modules().items() for v in check_network(tree, name)]
     assert not found, _report(found)
 
 
-def test_only_tools_py_imports_the_concrete_wrappers():
+def test_network_allowlist_is_not_stale():
+    modules = src_modules()
+    assert set(NETWORK_USE_ALLOWLIST) == {"llm.py", "resolve.py"}
+    for filename, scopes in NETWORK_USE_ALLOWLIST.items():
+        uses = network_uses(modules[filename])
+        for scope, allowed in scopes.items():
+            for module in allowed:
+                assert any(n._scope == scope and _under(d, module) and (scope or imp)  # type: ignore[attr-defined]
+                           for n, d, imp in uses), (filename, scope, module)
+
+
+def test_tool_modules_start_processes_only_from_run():
+    modules = src_modules()
+    found = [v for name, tree in modules.items() for v in check_tool_runner(tree, name)]
+    assert not found, _report(found)
+    # the check is not vacuous: both wrappers hold the runner and use it from run only
+    for filename, cls in (("nmap_tool.py", "NmapTool"), ("nuclei_tool.py", "NucleiTool")):
+        tree = modules[filename]
+        assert "_runner" in runner_attributes(tree), filename
+        assert {f"{cls}.run", f"{cls}._run"} <= tool_run_scopes(tree), filename
+        assert not {f"{cls}.{h}" for h in TOOL_HOOKS} & tool_run_scopes(tree), filename
+
+
+def test_registry_loader_slot_is_reserved_and_dynamic_imports_stay_forbidden():
+    assert not check_registry_loader_slot(REGISTRY_LOADER_SLOT), _report(
+        check_registry_loader_slot(REGISTRY_LOADER_SLOT))
+    assert REGISTRY_LOADER_SLOT == ()
+    assert DYNAMIC_IMPORT_ALLOWLIST == frozenset()
+
+
+def test_wrappers_plugins_runner_and_default_tools_are_named_only_where_allowed():
+    modules = src_modules()
+    plugins = plugin_classes(modules)
+    found = [v for name, tree in modules.items() for v in check_wrapper_references(tree, name, plugins)]
+    assert not found, _report(found)
+
+
+def test_only_tools_py_imports_the_concrete_wrappers_and_plugins():
     for name, tree in src_modules().items():
         for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                mods = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                mods = [node.module or "", *(f"{node.module or ''}.{a.name}" for a in node.names),
-                        *(a.name for a in node.names)]
-            else:
-                continue
-            hits = [m for m in mods if m.split(".")[-1] in CONCRETE_WRAPPER_MODULES]
-            assert not hits or name == "tools.py", (name, _line(node), hits)
+            mods = imported_modules(node, name)
+            if isinstance(node, ast.ImportFrom):
+                mods += [a.name for a in node.names]
+            hits = [m for m in mods
+                    if m.split(".")[-1] in CONCRETE_WRAPPER_MODULES or _is_plugin_import(m)]
+            assert not hits or name == "tools.py" or is_plugin_module(name), (name, _line(node), hits)
 
 
 def test_tools_are_invoked_only_from_execute():
@@ -648,7 +1157,7 @@ def test_code_outside_tools_py_uses_only_the_allowed_toolbox_surface():
 
 
 def test_raw_tool_objects_never_run_outside_the_toolbox():
-    found = [v for name, tree in src_modules().items() if name not in WRAPPER_LAYER
+    found = [v for name, tree in src_modules().items() if not is_tool_module(name)
              for v in check_raw_tool_use(tree, name)]
     assert not found, _report(found)
 
@@ -674,6 +1183,7 @@ def test_model_adapters_cannot_reach_a_tool_or_a_process():
     for name in ("llm.py", "redaction.py"):
         found = _imports(SRC / name)
         assert not (found & LLM_FORBIDDEN_IMPORTS), (name, sorted(found & LLM_FORBIDDEN_IMPORTS))
+        assert not [m for m in found if _is_plugin_import(m)], name
         source = (SRC / name).read_text(encoding="utf-8")
         for call in ("os.system", "os.popen", "os.exec", "os.spawn"):
             assert call not in source, (name, call)
@@ -691,9 +1201,9 @@ def test_orchestrator_uses_the_toolbox_only_through_execute():
     assert not (_imports(SRC / "orchestrator.py") & {"subprocess", "op06d.nmap_tool", "op06d.nuclei_tool"})
 
 
-def test_new_modules_are_flat_so_the_chokepoint_scan_covers_them():
+def test_new_modules_are_where_the_chokepoint_scan_covers_them():
     assert (SRC / "llm.py").exists() and (SRC / "redaction.py").exists()
-    assert not [p for p in SRC.iterdir() if p.is_dir() and (p / "__init__.py").exists()]
+    assert not check_layout(SRC)
 
 
 # --- negative fixtures: each must make its check fail ---------------------------------
@@ -714,7 +1224,7 @@ def test_fixture_aliased_subprocess_is_caught():
 
 
 def test_fixture_aliased_subprocess_is_caught_even_inside_the_wrapper_layer():
-    for wrapper in sorted(WRAPPER_LAYER):
+    for wrapper in [*sorted(WRAPPER_LAYER), f"{PLUGIN_PACKAGE}/aliased_subprocess.py"]:
         details = _details(check_process(_fixture("aliased_subprocess.py"), wrapper), PROCESS)
         assert any("subprocess.run" in d for d in details), wrapper
         assert any("from subprocess import Popen" in d for d in details), wrapper
@@ -808,12 +1318,196 @@ def test_fixture_new_public_name_on_the_toolbox_fails_the_surface_check():
     assert any(v.rule == WRAPPER_CALL and "GatedToolbox.peek" in v.detail for v in found)
 
 
-@pytest.mark.parametrize("path", sorted(FIXTURES.glob("*.py")), ids=lambda p: p.name)
+def _as_plugin(name: str) -> str:
+    return f"{PLUGIN_PACKAGE}/{name}"
+
+
+def _literal(tree: ast.Module, name: str) -> object:
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"{name} not found")
+
+
+def test_fixture_plugin_socket_outside_run_is_caught():
+    filename = _as_plugin("plugin_socket_outside_run.py")
+    details = _details(check_network(_fixture("plugin_socket_outside_run.py"), filename), NETWORK)
+    assert len(details) == 2, details
+    assert any("imports network module 'socket' in hook GmpProbeTool.check_available" in d for d in details)
+    assert any("network use socket.create_connection in hook GmpProbeTool.check_available" in d for d in details)
+    assert all("only in run" in d for d in details)
+
+
+def test_fixture_plugin_network_import_at_module_level_is_caught():
+    tree = _fixture("plugin_network_import_at_module_level.py")
+    details = _details(check_network(tree, _as_plugin("plugin_network_import_at_module_level.py")), NETWORK)
+    assert sorted(details) == sorted([
+        "imports network module 'requests' in <module>: a tool uses the network only in run or a "
+        "private helper reachable only from run",
+        "imports network module 'httpx.Client' in <module>: a tool uses the network only in run or a "
+        "private helper reachable only from run",
+    ])
+
+
+def test_fixture_plugin_process_in_validate_parameters_is_caught():
+    tree = _fixture("plugin_process_in_validate_parameters.py")
+    filename = _as_plugin("plugin_process_in_validate_parameters.py")
+    details = _details(check_tool_runner(tree, filename), RUN_ONLY)
+    assert len(details) == 2, details
+    assert any(d.startswith("run_subprocess in hook HttpxTool.validate_parameters") for d in details)
+    assert any(d.startswith("self._runner (the process runner) in hook HttpxTool.validate_parameters")
+               for d in details)
+    assert not check_process(tree, filename) and not check_network(tree, filename)
+
+
+def test_hooks_and_argv_builders_are_never_run_scopes_even_when_private():
+    tree = ast.parse(
+        "class T:\n"
+        "    def run(self, target, parameters):\n"
+        "        return self._build_argv(target), self._validate_parameters(parameters), self._go()\n"
+        "    def _build_argv(self, target):\n        return [target]\n"
+        "    def _validate_parameters(self, parameters):\n        return None\n"
+        "    def _go(self):\n        return None\n"
+        "    def describe(self):\n        return self._shared()\n"
+        "    def _shared(self):\n        return None\n"
+    )
+    _annotate(tree, None, "", None)
+    assert tool_run_scopes(tree) == {"T.run", "T._go"}
+
+
+def test_a_method_that_reaches_run_is_caught():
+    tree = ast.parse(
+        "class T:\n"
+        "    def validate_parameters(self, parameters):\n        return self.run('x', parameters)\n"
+        "    def run(self, target, parameters):\n        return None\n"
+    )
+    _annotate(tree, None, "", None)
+    details = _details(check_tool_runner(tree, _as_plugin("t.py")), RUN_ONLY)
+    assert details == ["T.run is reachable from ['T.validate_parameters']: only the toolbox calls run"]
+    reflective = ast.parse(
+        "from op06d.tools import run_subprocess\n"
+        "class T:\n"
+        "    def __init__(self, runner=run_subprocess):\n        self._runner = runner\n"
+        "    def risk_for(self, parameters):\n        return getattr(self, '_runner')(['x'], 1.0)\n"
+        "    def refusal_for(self, parameters):\n        return getattr(self, 'run')('x', parameters)\n"
+        "    def run(self, target, parameters):\n        return self._runner([target], 1.0)\n"
+    )
+    _annotate(reflective, None, "", None)
+    details = _details(check_tool_runner(reflective, _as_plugin("t.py")), RUN_ONLY)
+    assert [d.split(":")[0] for d in details] == [
+        "getattr() on the process runner or run in hook T.risk_for",
+        "getattr() on the process runner or run in hook T.refusal_for",
+    ]
+
+
+def test_fixture_plugin_instantiated_outside_the_sanctioned_constructor_is_caught():
+    tree = _fixture("orchestrator_instantiates_plugin.py")
+    for filename in ("orchestrator.py", "tools.py"):
+        details = _details(check_wrapper_references(tree, filename), WRAPPER_REF)
+        assert any(d.startswith("plugin module imported in <module>") for d in details), filename
+        assert any(d.startswith("tool class HttpxTool referenced in extra_tool") for d in details), filename
+    # the same class is still caught when it is known only from the plugin scan
+    stripped = ast.parse("def extra_tool(engagement):\n    return HttpxTool(1)\n")
+    _annotate(stripped, None, "", None)
+    assert check_wrapper_references(stripped, "orchestrator.py", {"HttpxTool"})
+    assert not check_wrapper_references(stripped, "orchestrator.py")
+
+
+def test_fixture_network_in_an_ordinary_module_is_caught():
+    tree = _fixture("network_in_ordinary_module.py")
+    details = _details(check_network(tree, "report.py"), NETWORK)
+    assert len(details) == 2, details
+    assert any("imports network module 'urllib.request' in fetch_logo" in d for d in details)
+    assert any("network use urllib.request.urlopen in fetch_logo" in d for d in details)
+    assert all("allowlisted llm.py/resolve.py" in d for d in details)
+    # the allowlisted files are scoped to their functions, not whole-file
+    assert _details(check_network(tree, "llm.py"), NETWORK)
+    assert _details(check_network(tree, "resolve.py"), NETWORK)
+
+
+def test_network_detection_covers_aliases_and_any_receiver():
+    tree = ast.parse(
+        "import socket as s\nfrom urllib import request as r\nimport asyncio\n"
+        "from urllib.parse import urlsplit\nimport urllib.error\n"
+        "def f(loop):\n"
+        "    s.socket()\n    r.urlopen('u')\n    asyncio.open_connection('h', 1)\n"
+        "    loop.create_connection(None, 'h', 1)\n    sock = s\n"
+        "    urlsplit('u')\n    urllib.error.URLError\n"
+    )
+    _annotate(tree, None, "", None)
+    details = _details(check_network(tree, "report.py"), NETWORK)
+    joined = " | ".join(details)
+    for expected in ("'socket'", "'urllib.request'", "socket.socket", "urllib.request.urlopen",
+                     "asyncio.open_connection", "<any>.create_connection"):
+        assert expected in joined, expected
+    assert sum("network use socket in f" in d for d in details) == 1  # the module object as a value
+    assert "urlsplit" not in joined and "URLError" not in joined
+
+
+def test_fixture_registry_loader_second_entry_is_caught():
+    slot = _literal(_fixture("registry_loader_second_entry.py"), "REGISTRY_LOADER_SLOT")
+    details = _details(check_registry_loader_slot(slot, "registry_loader_second_entry.py"), REGISTRY_SLOT)
+    assert details == [f"2 registry-loader entries {list(slot)}: the slot holds at most one (module, function)"]
+
+
+def test_registry_loader_slot_covers_one_function_in_one_module():
+    tree = ast.parse(
+        "def load_plugins(names):\n    import importlib\n    return [importlib.import_module(n) for n in names]\n"
+        "def other(name):\n    import importlib\n    return importlib.import_module(name)\n"
+    )
+    _annotate(tree, None, "", None)
+    slot = (("plugins/__init__.py", "load_plugins"),)
+    assert not check_registry_loader_slot(slot)
+    lines = {v.line for v in check_process(tree, "plugins/__init__.py", slot)}
+    assert lines == {5}  # other(); load_plugins is exempt
+    assert {v.line for v in check_process(tree, "cli.py", slot)} == {2, 5}
+    two = (*slot, ("cli.py", "other"))
+    assert {v.line for v in check_process(tree, "plugins/__init__.py", two)} == {2, 5}
+    for bad in ((("plugins/__init__.py", "*"),), (("plugins", "load"),), ("plugins/__init__.py",)):
+        assert check_registry_loader_slot(bad), bad
+
+
+def test_fixture_non_plugin_subpackage_is_caught():
+    root = FIXTURES / "layout_other_subpackage"
+    found = check_layout(root)
+    assert {v.file for v in found} == {"helpers/__init__.py", "helpers/fetch.py"}, _report(found)
+    assert all(v.rule == LAYOUT and "subpackage 'helpers'" in v.detail for v in found)
+    assert {"plugins/__init__.py", "plugins/banner_tool.py", "helpers/fetch.py"} <= set(src_modules(root))
+
+
+def test_positive_fixture_clean_plugin_passes_every_check():
+    tree = _fixture(POSITIVE_FIXTURE)
+    filename = _as_plugin(POSITIVE_FIXTURE)
+    assert tool_run_scopes(tree) == {"BannerTool.run", "BannerTool._read_banner"}
+    assert [d for _, d, _ in network_uses(tree)]  # it does use the network, from run
+    found = _all_checks(tree, filename)
+    assert not found, _report(found)
+    assert plugin_classes({filename: tree}) == {"BannerTool"}
+
+
+POSITIVE_FIXTURE = "plugin_clean.py"
+
+
+def _fixture_filename(name: str) -> str:
+    return _as_plugin(name) if name.startswith("plugin_") else name
+
+
+def _all_checks(tree: ast.Module, name: str) -> list[Violation]:
+    found = check_process(tree, name) + check_wrapper_references(tree, name) + check_raw_tool_use(tree, name)
+    found += check_network(tree, name) + check_tool_runner(tree, name)
+    found += check_toolbox_use(tree, name)[0]
+    if any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "REGISTRY_LOADER_SLOT"
+                                             for t in n.targets) for n in tree.body):
+        found += check_registry_loader_slot(_literal(tree, "REGISTRY_LOADER_SLOT"), name)
+    return found
+
+
+@pytest.mark.parametrize("path", sorted(p for p in FIXTURES.glob("*.py") if p.name != POSITIVE_FIXTURE),
+                         ids=lambda p: p.name)
 def test_every_fixture_fails_at_least_one_check(path):
     tree = parse(path)
-    name = path.name
-    found = check_process(tree, name) + check_wrapper_references(tree, name) + check_raw_tool_use(tree, name)
-    found += check_toolbox_use(tree, name)[0]
+    name = _fixture_filename(path.name)
+    found = _all_checks(tree, name)
     if name.startswith("tools_"):
         found += check_tools_module(tree, name)
         if toolbox_public_surface(tree) != set(TOOLBOX_SURFACE):
@@ -822,4 +1516,36 @@ def test_every_fixture_fails_at_least_one_check(path):
 
 
 def test_fixtures_exist():
-    assert len(list(FIXTURES.glob("*.py"))) >= 12
+    assert len(list(FIXTURES.glob("*.py"))) >= 19
+    assert (FIXTURES / POSITIVE_FIXTURE).exists() and (FIXTURES / "layout_other_subpackage").is_dir()
+
+
+# --- 10. lab scripts that call a tool directly ------------------------------------------
+
+def lab_direct_tool_callers() -> set[str]:
+    """Lab scripts that import a tool class (a concrete wrapper or anything from
+    a plugin module) and call ``.run`` on something other than subprocess."""
+    found: set[str] = set()
+    for path in sorted(LAB.rglob("*.py")):
+        name = path.relative_to(LAB).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        imports_tool = any(
+            isinstance(n, ast.ImportFrom) and (
+                any(a.name in CONCRETE_WRAPPER_CLASSES for a in n.names) or _is_plugin_import(n.module or ""))
+            for n in ast.walk(tree)
+        )
+        calls_run = any(
+            isinstance(n, ast.Attribute) and n.attr == TOOL_RUN
+            and not (isinstance(n.value, ast.Name) and n.value.id == "subprocess")
+            for n in ast.walk(tree)
+        )
+        if imports_tool and calls_run:
+            found.add(name)
+    return found
+
+
+def test_lab_scripts_that_call_a_tool_directly_are_pinned_and_marked_lab_only():
+    assert lab_direct_tool_callers() == set(LAB_DIRECT_TOOL_CALLERS)
+    for name in sorted(LAB_DIRECT_TOOL_CALLERS):
+        doc = ast.get_docstring(ast.parse((LAB / name).read_text(encoding="utf-8"))) or ""
+        assert LAB_ONLY_MARKER in doc, name

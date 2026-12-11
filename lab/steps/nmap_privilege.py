@@ -11,6 +11,10 @@ Prints ``uid: <n>`` and one line per profile (status, scan types, degraded
 capabilities, error text). ``--json`` prints
 ``{"uid": n, "profiles": [...], "rows": [...]}`` for lab/validation_harness.py.
 A profile that raises is reported with its traceback, not hidden.
+
+Lab-only: it calls ``NmapTool.run`` directly, outside ``GatedToolbox.execute``,
+on purpose: it tests the wrapper as built. lab/ is never part of the product
+image (the build context excludes it).
 """
 
 from __future__ import annotations

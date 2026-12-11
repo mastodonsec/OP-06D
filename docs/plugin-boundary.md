@@ -1,0 +1,158 @@
+# Tool plugin boundary
+
+Tests: [`tests/test_gate_chokepoint.py`](../tests/test_gate_chokepoint.py) ·
+[`tests/test_chokepoint_boundary.py`](../tests/test_chokepoint_boundary.py) ·
+[`tests/test_container_image.py`](../tests/test_container_image.py) ·
+Fixtures: [`tests/fixtures/chokepoint/`](../tests/fixtures/chokepoint/)
+
+## Purpose
+
+OP-06D has one gate guarantee: `GatedToolbox.execute()` in
+[`src/op06d/tools.py`](../src/op06d/tools.py) is the only path from anything in
+OP-06D to a tool. Every action goes through validation, the destructive check,
+the tool's refusal hooks, `Gate.check`, approval when the risk asks for it, and
+only then the tool's `run`. This page says what a tool plugin may and may not
+do so that the guarantee holds for it too, and how the tests enforce it.
+
+A tool plugin is a class that implements the `Tool` protocol in `tools.py`:
+`name`, `description`, `risk`, `destructive`, `allowed_parameters`, `run`, and
+the optional hooks the protocol lists. It can wrap a local binary (such as
+httpx or ffuf) or talk to a service over the network (such as a vulnerability
+manager over its management protocol).
+
+## Where a plugin lives
+
+- Plugin modules live in `src/op06d/plugins/`. A module counts as a plugin
+  because it lives there; nothing else makes it one.
+- `src/op06d` is otherwise flat. A subpackage with any other name fails the
+  layout check.
+- The tool modules are `tools.py`, `nmap_tool.py`, `nuclei_tool.py` and every
+  module in `plugins/`. The rules below that mention a tool module apply to all
+  of them.
+
+## Registration
+
+- Only a sanctioned constructor imports a plugin module or names a plugin
+  class. Today that is `default_tools` in `tools.py`, the only entry in
+  `TOOL_CONSTRUCTORS` in `tests/test_gate_chokepoint.py`.
+- A plugin registry imports its plugin classes statically, from a pinned tuple
+  in its own module, and its function is listed in `TOOL_CONSTRUCTORS`.
+  Reviewers see every plugin that can load as a line in that tuple.
+- Plugin modules may import shared helpers from other plugin modules. Any
+  other module that imports `op06d.plugins`, or names a plugin class, fails.
+- Code holding the tools passes them to `GatedToolbox` and nowhere else; only
+  `execute` runs them.
+
+## No dynamic imports
+
+- No module in `src/op06d` uses `importlib`, `__import__`, `exec`, `eval`,
+  `runpy`, `pkgutil` or `sys.modules`. `DYNAMIC_IMPORT_ALLOWLIST` is empty and
+  a test keeps it empty.
+- `REGISTRY_LOADER_SLOT` reserves one place for a registry loader: one function
+  in one module. It is empty. A test fails if it holds more than one entry, or
+  an entry that is not a `(module.py, function)` pair. While it holds exactly
+  one entry, a dynamic import is allowed inside that function only; the same
+  code anywhere else, even in the same module, still fails. The loader imports
+  `importlib` inside that function, since the import statement is what the
+  check looks at.
+- A registry that imports its plugins statically from a pinned tuple does not
+  use the slot. That is the preferred design.
+
+## Processes and the network
+
+A plugin starts processes and uses the network only from `run`, or from a
+private helper that only `run` reaches.
+
+- **Processes.** A plugin starts a process through `tools.run_subprocess`
+  (argv list, no shell, a scrubbed environment from `tools.tool_environment`,
+  stopped by the toolbox at the action's deadline). It may store the runner
+  (`self._runner = runner`, with `run_subprocess` as the default), but it
+  touches the runner only from `run` and its private helpers. From the
+  `subprocess` module a plugin may use only `TimeoutExpired`, to catch the
+  runner's timeout. `os.system`, `os.exec*`, `os.spawn*`, `pty`,
+  `multiprocessing`, `asyncio` subprocesses and third-party launchers are
+  forbidden, as in every other module.
+- **Network.** A plugin imports its network client inside `run` or a private
+  helper that only `run` reaches, never at module level, and uses it only
+  there. The network modules are the standard library's `socket`, `ssl`,
+  `http.client`, `http.server`, `socketserver`, `urllib.request`, `ftplib`,
+  `smtplib`, `telnetlib` and similar, `asyncio.open_connection` and
+  connection-opening event-loop methods, and third-party clients such as
+  `requests`, `httpx`, `urllib3`, `aiohttp`, `websockets`, `gvm` (python-gvm)
+  and `paramiko`. The full list is `NETWORK_MODULES` and
+  `NETWORK_ANY_RECEIVER` in the test. `urllib.parse` and `urllib.error` are
+  not network modules.
+- **Target.** `run` gets the address the gate pinned. A plugin never resolves
+  a hostname itself; the `hostname` argument is for virtual-host or SNI
+  correctness only, never something to connect to.
+- A private helper reached from `run` and also from a hook, a public method or
+  module-level code is not a `run` helper, and the same use there fails.
+- No method or function in a tool module may call the tool's own `run`; only
+  the toolbox calls it.
+
+## Hooks stay clean
+
+The toolbox calls these hooks before the gate, during `preview`, and to
+describe the tool to the planner: `parameter_schema`, `validate_parameters`,
+`risk_for`, `destructive_for`, `approval_reason`, `refusal_for`,
+`window_refusal`, `describe`, `check_available` and `target_problem`. They and
+any method whose name contains `argv` (an argv builder) never start a process
+or use the network, directly, through a helper, or by reflection such as
+`getattr(self, "_runner")`. A hook name with a leading underscore is still a
+hook.
+
+## Deliberate exceptions
+
+Two modules outside the tool layer use the network. Both are allowlisted in
+`NETWORK_USE_ALLOWLIST`, scoped to the functions that do it, and neither
+reaches a scan target.
+
+| Module | Functions | Why |
+|---|---|---|
+| `llm.py` | `_local_transport`, `_NoRedirect`, `AnthropicLLM.__init__`, and the module-level `urllib.request` import | The planner's model endpoint. That is the model, not a target: the endpoint comes from operator configuration and is validated, and the planner never chooses where it goes. |
+| `resolve.py` | `system_resolver`, and the module-level `socket` import | The resolve-once DNS lookup. The gate resolves a hostname once and every tool gets the pinned address. |
+
+Anything else that needs the network belongs in a tool's `run`, behind the gate.
+
+## Lab scripts
+
+Some scripts in `lab/` call a tool's `run` directly, outside the gate, to test
+a wrapper as built: `lab/ambient_config_probe.py`,
+`lab/steps/nmap_privilege.py` and `lab/steps/wrapper_argv.py`. Each says
+`Lab-only:` in its module docstring, and `LAB_DIRECT_TOOL_CALLERS` pins the
+list; a new lab script that imports a tool class and calls `run` fails until it
+is added there and marked. lab/ never enters the product image: `.dockerignore`
+is an allowlist that excludes it, no Dockerfile stage copies or mounts it, and
+the lab stage gets the working tree through a read-only bind mount in
+`lab/docker-compose.yml`.
+
+## How the tests enforce it
+
+The checks are static: they parse every module under `src/op06d`, subpackages
+included, and never import the code they check. Every allowlist is a
+module-level constant at the top of `tests/test_gate_chokepoint.py`, with a
+comment on why each entry is there; a stale entry fails too.
+
+| Check | What fails |
+|---|---|
+| `check_layout` | a subpackage of `src/op06d` other than `plugins/` |
+| `check_process` | process creation outside `tools.run_subprocess`, by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
+| `check_network` | a network import or use outside a tool's `run` scopes and the `llm.py` and `resolve.py` functions |
+| `check_tool_runner` | the process runner touched outside `run` scopes in a tool module, including in a hook; a method that reaches `run` |
+| `check_wrapper_references` | a plugin module imported, or a tool class named, outside its own module and `TOOL_CONSTRUCTORS` |
+| `check_registry_loader_slot` | more than one registry-loader entry, or a malformed one |
+| `check_tools_module`, `check_toolbox_use`, `check_raw_tool_use` | a tool invoked from anywhere but `GatedToolbox.execute`, or the toolbox used beyond its public surface |
+| `test_chokepoint_boundary.py` | a concrete wrapper or plugin module imported by anything but `tools.py` (and, for plugins, other plugin modules) |
+| `test_container_image.py` | lab/ reachable from the image build |
+
+Each rule has a negative fixture in `tests/fixtures/chokepoint/` that breaks
+it, and `plugin_clean.py` is a minimal plugin whose `run` opens a socket and
+whose hooks are clean; it must pass every check. To run the checks:
+
+```
+uv run --frozen --extra dev pytest -q tests/test_gate_chokepoint.py tests/test_chokepoint_boundary.py tests/test_container_image.py
+```
+
+If a check fails on a legitimate change, move the side effect into `run`, or
+change the allowlist in the same review with a comment saying why. Weakening a
+check to make it pass defeats the guarantee.
