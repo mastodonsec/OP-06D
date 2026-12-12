@@ -138,13 +138,13 @@ Metrics per run (definitions in `lab/benchmark_metrics.py`):
 **Finding identity** (what "the same finding" means for coverage): the normalizer's
 `finding_id`, i.e. the first 16 hex characters of SHA-256 over (source tool,
 asset IP or else hostname, port, category, key), where the key is the nuclei
-template id or the nmap finding title / script id. A nuclei network result's
+template id, the nmap finding title / script id, or httpx's `web <port>/tcp`. A nuclei network result's
 port comes from its `host:port`; a category the severity mapping sets is the
 category hashed. It has no timestamp or run
 id, and a hostname target is keyed by the IP that was scanned. Consequences:
 an nmap port found without version detection is a different finding from the
-same port with a detected product, and nmap and nuclei reporting the same
-service are two findings.
+same port with a detected product, and nmap, httpx and nuclei reporting the
+same service are separate findings.
 
 Each run also records its environment: GPU name and VRAM (`nvidia-smi` on the
 host, else `unknown`), quantization label, context size, Ollama version,

@@ -6,9 +6,10 @@ would scan that host twice for the same results. ``plan_targets`` groups the
 in-scope entries that resolve to the same address and plans each registered
 plugin's ``plan_steps`` (``op06d.registry``), in plugin order:
 
-* a ``PER_ADDRESS`` step (nmap) once per address. A listed range is scanned as
-  a range, so an address inside it (and a smaller range inside it) gets no
-  separate action.
+* a ``PER_ADDRESS`` step (nmap) once per address. A step that scans ranges
+  scans a listed range as a range, so an address inside it (and a smaller
+  range inside it) gets no separate action from that step; a step that does
+  not scan ranges still runs once on each listed address inside one.
 * a ``PER_ENTRY`` step (nuclei) per entry, by the engagement's
   ``intensity.name_and_ip``: ``once`` (default) runs it on each listed
   hostname and skips a listed IP that a listed hostname resolves to (the
@@ -59,7 +60,7 @@ class AddressGroup:
 
     address: str
     entries: tuple[str, ...]
-    address_target: str | None  # the entry PER_ADDRESS steps run against; None when a listed range covers it
+    address_target: str | None  # the entry range-scanning PER_ADDRESS steps run against; None when a listed range covers it
     covering_range: str | None
     entry_targets: tuple[str, ...]  # the entries PER_ENTRY steps run against
     skipped_ips: tuple[str, ...]  # listed IPs PER_ENTRY steps do not scan (name_and_ip: once)
@@ -73,8 +74,9 @@ class AddressGroup:
         else:
             subject = f"scope: {names} is inside {self.covering_range}"
         registry = active_registry()
-        parts = [(f"{p.name} scans it as part of {self.covering_range}" if self.covering_range
-                  else f"{p.name} scans it once") for p in _step_plugins(registry, PER_ADDRESS)]
+        parts = [(f"{p.name} scans it as part of {self.covering_range}"
+                  if self.covering_range and _scans_ranges(p) else f"{p.name} scans it once")
+                 for p in _step_plugins(registry, PER_ADDRESS) if _scans_ranges(p) or "/" not in self.address]
         if self.entry_targets:
             n = len(self.entry_targets)
             for p in _step_plugins(registry, PER_ENTRY):
@@ -88,16 +90,26 @@ class AddressGroup:
                 parts.append(text)
         return f"{subject}; {', '.join(parts)}"
 
+    def _entry_target(self) -> str | None:
+        """The entry a PER_ADDRESS step that does not scan ranges runs on."""
+        return None if "/" in self.address else self.entries[0]
+
     def as_dict(self) -> dict[str, Any]:
         """As stored with the run: each plugin's targets under ``<name>_target``
         (PER_ADDRESS) or ``<name>_targets`` (PER_ENTRY)."""
         registry = active_registry()
         out: dict[str, Any] = {"address": self.address, "entries": list(self.entries)}
-        out.update({f"{p.name}_target": self.address_target for p in _step_plugins(registry, PER_ADDRESS)})
+        out.update({f"{p.name}_target": self.address_target if _scans_ranges(p) else self._entry_target()
+                    for p in _step_plugins(registry, PER_ADDRESS)})
         out["covering_range"] = self.covering_range
         out.update({f"{p.name}_targets": list(self.entry_targets) for p in _step_plugins(registry, PER_ENTRY)})
         out["skipped_ips"] = list(self.skipped_ips)
         return out
+
+
+def _scans_ranges(plugin: ToolPlugin) -> bool:
+    """Whether the plugin's PER_ADDRESS step scans a listed range as a range."""
+    return any(s.per == PER_ADDRESS and s.range_reason is not None for s in plugin.plan_steps)
 
 
 def _step_plugins(registry: Registry, per: str) -> list[ToolPlugin]:
@@ -188,6 +200,8 @@ def plan_targets(engagement: Engagement, preview: Preview | None = None) -> Targ
                 wanted = step.per == PER_ADDRESS and step.range_reason is not None and entry not in nested
             elif group is None:
                 wanted = True
+            elif step.per == PER_ADDRESS and step.range_reason is None:
+                wanted = group.entries[0] == entry  # a range scan does not cover it
             elif step.per == PER_ADDRESS:
                 wanted = group.address_target == entry
             else:

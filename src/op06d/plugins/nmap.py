@@ -14,9 +14,9 @@ from typing import Any, Mapping
 from op06d import nmap_tool
 from op06d.normalize import (
     NMAP_SEVERITY_CONDITIONS,
-    NUCLEI_IDENTIFIED,
     Severity,
     SeverityRule,
+    identified_as_http,
     nmap_script_details,
     nmap_service_view,
     normalize_nmap,
@@ -120,8 +120,9 @@ def finding_view(title: str, port: int | None, protocol: str | None,
     if isinstance(cleartext, dict):
         # The finding an nmap severity rule rated: a web service served over HTTP without TLS.
         title = f"{CLEARTEXT_HTTP_TITLE}: {title}"
-        if cleartext.get("identified_by") == "nuclei":
-            details.append(("HTTP", NUCLEI_IDENTIFIED))
+        identified_by = cleartext.get("identified_by")
+        if isinstance(identified_by, str) and identified_by and identified_by != "nmap":
+            details.append(("HTTP", identified_as_http(identified_by)))
         for label_, key in (("HTTPS", "https"), ("Remediation", "remediation")):
             if isinstance(cleartext.get(key), str) and cleartext[key]:
                 details.append((label_, cleartext[key]))

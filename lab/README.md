@@ -115,7 +115,7 @@ docker compose -f lab/docker-compose.yml build scanner
 ```
 
 **Expected output:** the build ends with
-`Image op06d-lab-scanner:nmap-7.93-nuclei-3.11.1-templates-10.5.1 Built`. The build
+`Image op06d-lab-scanner:nmap-7.93-httpx-1.13.1-nuclei-3.11.1-templates-10.5.1 Built`. The build
 checks the nuclei download and the template set against pinned SHA-256 sums; if a
 checksum fails, stop.
 
@@ -193,9 +193,10 @@ If a session outlasts the window, run it again.
 
 ## 6. Preview and run OP-06D
 
-The fixed planner runs, through the gate, an nmap service scan once per address and a
-nuclei default-tag scan per host. The lab scope lists each target by name and by IP, so
-each address gets one nmap scan, and nuclei scans the hostname: 4 actions.
+The fixed planner runs, through the gate, an nmap service scan once per address, an
+httpx probe of the open TCP ports that scan found, and a nuclei default-tag scan per
+host. The lab scope lists each target by name and by IP, so each address gets one nmap
+scan and one httpx probe, and nuclei scans the hostname: 6 actions.
 
 First preview it. `op06d plan` shows every action the run will take and what the run
 will decide for it, without scanning anything or writing any file:
@@ -210,24 +211,26 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d plan --engagement
 
 ```
 preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
-window: open, closes in 3h59m (at 2026-12-02T06:33:54+00:00)
-time left: 3h59m (14390s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
+window: open, closes in 3h59m (at 2026-12-12T04:19:14+00:00)
+time left: 3h59m (14395s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-plan: 2 nmap + 2 nuclei
-[1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
-[3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
-4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 httpx + 2 nuclei
+[1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/6] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/6] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[5/6] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[6/6] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+6 actions: 6 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
 
 Then run it, attached to your terminal (no `-T`), so it can ask you. Before any action
 it prints which entries share an address, then the run brief: the same preview, built
-from the addresses the run pinned, so its four actions are the ones the run takes, in
+from the addresses the run pinned, so its six actions are the ones the run takes, in
 that order. It then asks EXIT / RUN NOW: type `run` and press Enter. Enter, anything
 else, or no answer within 120 seconds is EXIT: nothing is scanned, the run is closed as
 `exited`, and the command exits with status 3.
@@ -243,46 +246,54 @@ durations differ). The run prints its activity stream, one line per event, with 
 brief and the prompt before the first action, then a summary:
 
 ```
-05:02:07Z  run      21688add-9f8a-4e0f-a071-0826b048dcad engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-02T09:02:06+00:00 max_rps=50
-05:02:07Z  dns      juice-shop.lab pinned to 172.31.77.10
-05:02:07Z  dns      dvwa.lab pinned to 172.31.77.11
-05:02:07Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-05:02:07Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-05:02:07Z  plan     2 nmap + 2 nuclei
+00:19:19Z  run      60f605d0-6789-4add-8dc1-2b58287aa881 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-12T04:19:14+00:00 max_rps=50
+00:19:19Z  dns      juice-shop.lab pinned to 172.31.77.10
+00:19:19Z  dns      dvwa.lab pinned to 172.31.77.11
+00:19:19Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+00:19:19Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+00:19:19Z  plan     2 nmap + 2 httpx + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
-window: open, closes in 3h59m (at 2026-12-02T09:02:06+00:00)
-time left: 3h59m (14393s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
+window: open, closes in 3h59m (at 2026-12-12T04:19:14+00:00)
+time left: 3h59m (14391s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-plan: 2 nmap + 2 nuclei
-[1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
-[3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
-4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 httpx + 2 nuclei
+[1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/6] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/6] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[5/6] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[6/6] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+6 actions: 6 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-05:02:10Z  brief    RUN NOW from prompt (answer: "run"): 4 action(s), plan sha256 d115ed4bfb9d
-05:02:10Z  gate     [1/4] allowed nmap juice-shop.lab
-05:02:10Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-05:02:42Z  done     [1/4] nmap ok 32s findings: info=1
-05:02:42Z  gate     [2/4] allowed nuclei juice-shop.lab
-05:02:42Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
-05:02:53Z  done     [2/4] nuclei ok 11s findings: none
-05:02:53Z  gate     [3/4] allowed nmap dvwa.lab
-05:02:53Z  start    [3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
-05:03:20Z  done     [3/4] nmap ok 26s findings: info=1
-05:03:20Z  gate     [4/4] allowed nuclei dvwa.lab
-05:03:20Z  start    [4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
-05:04:09Z  done     [4/4] nuclei ok 49s findings: info=2
-05:04:09Z  report   html /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
-run_id: 21688add-9f8a-4e0f-a071-0826b048dcad
+00:19:22Z  brief    RUN NOW from prompt (answer: "run"): 6 action(s), plan sha256 bc44c1069121
+00:19:19Z  gate     [1/6] allowed nmap juice-shop.lab
+00:19:19Z  start    [1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+00:19:51Z  done     [1/6] nmap ok 32s findings: info=1
+00:19:51Z  gate     [2/6] allowed httpx juice-shop.lab
+00:19:51Z  start    [2/6] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
+00:19:52Z  done     [2/6] httpx ok 1s findings: info=1
+00:19:52Z  gate     [3/6] allowed nuclei juice-shop.lab
+00:19:52Z  start    [3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+00:19:57Z  done     [3/6] nuclei ok 5s findings: none
+00:19:57Z  gate     [4/6] allowed nmap dvwa.lab
+00:19:57Z  start    [4/6] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
+00:20:24Z  done     [4/6] nmap ok 27s findings: info=1
+00:20:24Z  gate     [5/6] allowed httpx dvwa.lab
+00:20:24Z  start    [5/6] httpx dvwa.lab (172.31.77.11) open_tcp_ports=80 risk=ACTIVE_RECON
+00:20:25Z  done     [5/6] httpx ok 1s findings: info=1
+00:20:25Z  gate     [6/6] allowed nuclei dvwa.lab
+00:20:25Z  start    [6/6] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
+00:21:13Z  done     [6/6] nuclei ok 48s findings: info=2
+00:21:13Z  report   html /captures/quickstart/rc-lab-2026-11-60f605d0-6789-4add-8dc1-2b58287aa881.html
+run_id: 60f605d0-6789-4add-8dc1-2b58287aa881
 status: completed
-actions: executed=4 denied=0 declined=0 tool_errors=0
-findings by severity: info=3, low=1
-report (html): /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
+actions: executed=6 denied=0 declined=0 tool_errors=0
+findings by severity: info=4, low=1, medium=1
+report (html): /captures/quickstart/rc-lab-2026-11-60f605d0-6789-4add-8dc1-2b58287aa881.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl
 ```
@@ -305,15 +316,22 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
 
 - `rc-lab-2026-11-<run id>.html`: the report. Open it in a browser. Read the Scope and
   Methodology sections, then Assessment coverage (what each action assessed: the top
-  1000 TCP ports with service detection, and nuclei's default tags, for each target),
-  Findings, Assessment Activity (every action and the gate's decision) and Limitations
-  & Notes. The lab gives 4 findings, 3 Info and 1 Low: an open-port finding for each
-  target, with nmap's script output (such as the HTTP title) as lines on it, and two
-  nuclei findings on `dvwa.lab`. The `dvwa.lab` port finding is the Low one, titled
-  `Served over HTTP without TLS: Open 80/tcp - HTTP (Apache httpd 2.4.25)`: it serves
-  content over HTTP and the host offers no HTTPS. The `juice-shop.lab` port finding,
-  `Open 3000/tcp`, stays Info: nmap guessed `ppp` from the port number (shown as a
-  `Possible:` line) and the run's nuclei action does not scan port 3000. Limitations & Notes includes a
+  1000 TCP ports with service detection, the open ports httpx probed, and nuclei's
+  default tags, for each target), Findings, Assessment Activity (every action and the
+  gate's decision) and Limitations & Notes. The lab gives 6 findings, 4 Info, 1 Low and
+  1 Medium: an open-port finding for each target, with nmap's script output (such as the
+  HTTP title) as lines on it, an httpx finding for each web port (`HTTP 200 on 3000/tcp -
+  OWASP Juice Shop`; `HTTP 302 on 80/tcp`, with `Server: Apache/2.4.25 (Debian)`, its
+  technologies and the redirect to `login.php`, not followed), and two nuclei findings
+  on `dvwa.lab`. The two port findings are rated as web services served over HTTP
+  without TLS, and neither host offers HTTPS. The `juice-shop.lab` one is Medium,
+  `Served over HTTP without TLS: Open 3000/tcp`: nmap guessed `ppp` from the port
+  number (shown as a `Possible:` line), httpx got the Juice Shop page there (`HTTP:
+  identified as HTTP by httpx; nmap's service guess differs`), and a port other than
+  80 is Medium. The `dvwa.lab` one is Low,
+  `Served over HTTP without TLS: Open 80/tcp - HTTP (Apache httpd 2.4.25)`. The audit
+  log's `action_executed` entries for httpx record the ports it was given
+  (`open_tcp_ports=3000`, `open_tcp_ports=80`). Limitations & Notes includes a
   `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric` on
   `dvwa.lab`: that match is a known false positive, so it is not a finding. It includes a
   `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a

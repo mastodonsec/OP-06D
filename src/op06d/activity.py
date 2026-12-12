@@ -307,13 +307,15 @@ class ActivityStream:
         )
 
     def action_started(self, *, iteration: int, tool: str, target: str, parameters: dict,
-                       scan_ip: str | None, risk: str) -> None:
+                       scan_ip: str | None, risk: str, inputs: str = "") -> None:
+        """``inputs``: what the action takes from the run itself (the open
+        ports it probes), shown with its parameters."""
         label = self._label(iteration)
         tool, target = clean(tool, 40), clean(target, 100)
         pinned = f" ({clean(scan_ip, 45)})" if scan_ip and scan_ip != target else ""
         now = self._clock()
         self._starts[iteration] = (now, tool, label)
-        selection = _params(parameters) or "defaults"
+        selection = " ".join(x for x in (_params(parameters), clean(inputs, 300)) if x) or "defaults"
         self._emit(ActivityEvent(
             now, "start", f"{label} {tool} {target}{pinned} {selection} risk={risk}",
             "console", outcome="started", colour="yellow",

@@ -298,7 +298,7 @@ audit log, no evidence.
 
 ### Where op06d actually runs
 
-- **Operator host (product deployment):** op06d, nmap and nuclei run together
+- **Operator host (product deployment):** op06d, nmap, httpx and nuclei run together
   in the container image on the operator's host (or, from a source checkout,
   directly on it). The modes behave as described above; from the image, the
   local endpoint must be reachable from the container (see

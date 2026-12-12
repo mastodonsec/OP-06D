@@ -61,7 +61,7 @@ def test_release_runs_on_tags_and_only_its_job_can_write_and_sign():
     build = next(s for s in _steps(wf) if "build-push-action" in s.get("uses", ""))
     assert build["with"]["platforms"] == "linux/amd64,linux/arm64" and build["with"]["sbom"] is True
     assert "-${{ env.TOOLCHAIN_TAG }}" in build["with"]["tags"]
-    assert wf["env"]["TOOLCHAIN_TAG"] == "nmap7.93-nuclei3.11.1-tpl10.5.1"
+    assert wf["env"]["TOOLCHAIN_TAG"] == "nmap7.93-httpx1.13.1-nuclei3.11.1-tpl10.5.1"
     runs = " ".join(s.get("run", "") for s in _steps(wf))
     assert "cosign sign --yes" in runs and "cosign verify" in runs
     assert "secrets." not in (WORKFLOWS / "release.yml").read_text(encoding="utf-8").replace("secrets.GITHUB_TOKEN", "")

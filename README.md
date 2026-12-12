@@ -5,7 +5,7 @@ An AI-driven security validation tool. A fixed recon plan or an LLM planner choo
 reconnaissance actions and drives real security tools against **authorized** targets, with every action forced through a
 hard guardrail layer, and produces a client-grade report.
 
-**OP-06D runs reconnaissance with nmap and nuclei, driven by a fixed or an LLM planner,
+**OP-06D runs reconnaissance with nmap, httpx and nuclei, driven by a fixed or an LLM planner,
 and is validated against the pinned tools in an isolated lab.** Authorized use only:
 run it only against systems you own or hold signed authorization to test.
 
@@ -35,7 +35,7 @@ To report a vulnerability in OP-06D itself, see [`SECURITY.md`](SECURITY.md).
 
 OP-06D's design principle is **own the orchestration, rent the attack content.** The
 LLM is a *planner* that decides what to do next; the actual work is done by established,
-community-maintained tools (nmap, nuclei). The parts that are uniquely OP-06D's — and
+community-maintained tools (nmap, httpx, nuclei). The parts that are uniquely OP-06D's — and
 the parts that matter for safety — are the orchestration loop and the guardrail gate.
 
 The guarantee the tool is built around: **the model proposes, the gate disposes.** Nothing
@@ -51,7 +51,7 @@ replace one, and it isn't a one-click scanner. To use it well you need:
 ### Knowledge
 
 - Networking: TCP/IP, DNS, HTTP and TLS, CIDR notation.
-- nmap and nuclei: what they do and how to read their output.
+- nmap, httpx and nuclei: what they do and how to read their output.
 - Penetration-testing practice: scoping, rules of engagement, and written authorization
   from the system owner.
 - Judgment: telling real findings from false positives, and knowing what a finding means
@@ -92,7 +92,7 @@ Orchestrator (LLM loop)         plan → act → observe → repeat
    └───────────┘   every action passes through here; there is no other door
         │
         ▼
-Tool layer (nmap, nuclei)       argv only, no shell; rate-limited; risk-classified
+Tool layer (nmap, httpx, nuclei)  argv only, no shell; rate-limited; risk-classified
         │
         ▼
      Targets  (authorized scope only)
@@ -121,7 +121,7 @@ tool runs:
 ## Requirements
 
 Docker, and nothing else: Docker Desktop on Windows and macOS, Docker Engine on Linux.
-OP-06D, nmap, nuclei and the nuclei templates all ship in one signed image. Working on
+OP-06D, nmap, httpx, nuclei and the nuclei templates all ship in one signed image. Working on
 OP-06D from source needs more; see [For contributors](#for-contributors).
 
 ## Install
@@ -213,17 +213,20 @@ antivirus note, and full verification including the SBOM and build provenance.
 ## What's in the box
 
 - **Included.** The image ships the tools and templates OP-06D uses, at the versions
-  validated in the lab: nmap 7.93, nuclei v3.11.1 and nuclei-templates v10.5.1. You
+  validated in the lab: nmap 7.93, httpx v1.13.1 (ProjectDiscovery's), nuclei v3.11.1 and
+  nuclei-templates v10.5.1. You
   install only Docker.
 - **Nothing is downloaded at run time.** No tools, updates or templates are fetched
-  during an engagement: nuclei's update check is off and the template directory is
+  during an engagement: httpx's and nuclei's update checks are off and the template directory is
   read-only. What runs on a client network is exactly what was validated and signed,
   the report states which versions ran, and a compromised upstream can't reach a
   client network through OP-06D.
 - **New tools and template updates arrive as new image releases.**
 - **The planner chooses among the included tools.** It never installs anything.
-- **From source,** contributors bring their own nmap and nuclei; only the versions
-  above are supported.
+- **From source,** contributors bring their own nmap, httpx and nuclei; only the versions
+  above are supported. httpx must be ProjectDiscovery's httpx (OP-06D checks its
+  `-version` output and refuses anything else, such as the Python HTTP library's
+  `httpx` command); set `OP06D_HTTPX` to its path if another `httpx` comes first on PATH.
 
 ## Where to run OP-06D
 
@@ -384,19 +387,24 @@ preflight: acme-saas-external-2026-11, fixed planner; nothing is sent to the tar
 window: closed, ended 21d20h ago (at 2026-11-10T06:00:00+00:00)
 intensity: max_rps=20 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: not resolved: the window is not open, so no name was resolved and entries are not grouped by address
-plan: 2 nmap + 1 nuclei
-[1/3] nmap app.acme.com (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-[2/3] nuclei app.acme.com (not resolved) defaults risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-[3/3] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-3 actions: 0 allowed, 0 need approval, 0 refused, 3 denied at the gate
+plan: 2 nmap + 1 httpx + 1 nuclei
+[1/4] nmap app.acme.com (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[2/4] httpx app.acme.com (not resolved) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[3/4] nuclei app.acme.com (not resolved) defaults risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[4/4] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+4 actions: 0 allowed, 0 need approval, 0 refused, 4 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
 
 `--out` (required for `run`) is the directory for the HTML report, the evidence store and the
 audit log; in the container it must be the mounted `/out`, so the files land in your
 local `out` directory. The default **fixed planner** runs an nmap service scan once per
-in-scope address or CIDR, and a nuclei default-tag scan per in-scope host or IP;
-entries that resolve to the same address are scanned as one (see `name_and_ip` under
+in-scope address or CIDR; then, once per in-scope address, an httpx probe of the open
+TCP ports that nmap scan found (HTTPS, HTTP or neither, status, title, Server header,
+technologies, TLS basics; skipped, with the reason in the report, when nmap found none;
+see [docs/httpx-tool.md](docs/httpx-tool.md));
+and a nuclei default-tag scan per in-scope host or IP. Entries that resolve to the same
+address are scanned as one (see `name_and_ip` under
 [Engagement file](#engagement-file)). nuclei uses the image's pinned template set.
 
 While it runs, it prints a live activity stream: one time-stamped line per event, built
@@ -417,26 +425,28 @@ that. For a real engagement, write your own engagement file.
 
 ```
 04:50:36Z  run      e8914a7f-dedc-4f45-b557-b019fee89f61 engagement=acme-saas-external-2026-11 planner=fixed window-end=2026-11-10T06:00:00+00:00 max_rps=20
-04:50:36Z  plan     2 nmap + 1 nuclei
+04:50:36Z  plan     2 nmap + 1 httpx + 1 nuclei
 brief: acme-saas-external-2026-11, fixed planner; nothing has been sent to the targets yet
 window: closed, ended 21d22h ago (at 2026-11-10T06:00:00+00:00)
 intensity: max_rps=20 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: not resolved: the window is not open, so no name was resolved and entries are not grouped by address
-plan: 2 nmap + 1 nuclei
-[1/3] nmap app.acme.com (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-[2/3] nuclei app.acme.com (not resolved) defaults risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-[3/3] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-3 actions: 0 allowed, 0 need approval, 0 refused, 3 denied at the gate
+plan: 2 nmap + 1 httpx + 1 nuclei
+[1/4] nmap app.acme.com (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[2/4] httpx app.acme.com (not resolved) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[3/4] nuclei app.acme.com (not resolved) defaults risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[4/4] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+4 actions: 0 allowed, 0 need approval, 0 refused, 4 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-04:50:38Z  brief    RUN NOW from prompt (answer: "run"): 3 action(s), plan sha256 f4945eec5d51
-04:50:38Z  gate     [1/3] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-04:50:38Z  gate     [2/3] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-04:50:38Z  gate     [3/3] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  brief    RUN NOW from prompt (answer: "run"): 4 action(s), plan sha256 e38adf9c1a49
+04:50:38Z  gate     [1/4] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [2/4] DENIED httpx app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [3/4] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [4/4] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 04:50:38Z  report   html /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
 run_id: e8914a7f-dedc-4f45-b557-b019fee89f61
 status: completed
-actions: executed=0 denied=3 declined=0 tool_errors=0
+actions: executed=0 denied=4 declined=0 tool_errors=0
 findings: none
 report (html): /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
 evidence store: /out/evidence.db
@@ -518,8 +528,10 @@ The `planner:` block, `name_and_ip` and `approve_ports_over` are not in `example
 
 A scope often lists one host by name and by IP. The fixed planner groups the in-scope
 entries that resolve to the same address (using the gate's resolve-once DNS pin) and
-runs nmap on that address once. A range is scanned as a range, so an address inside a
-listed range gets no separate nmap. `intensity.name_and_ip` decides nuclei:
+runs nmap and httpx on that address once. A range is scanned as a range, so an address
+inside a listed range gets no separate nmap; httpx still probes each listed address,
+on the open ports the range scan found there (it does not probe a range on its own).
+`intensity.name_and_ip` decides nuclei:
 
 - `once` (default): nuclei scans each listed hostname, which reaches the named virtual
   host. A listed IP that a listed hostname resolves to is not scanned by nuclei, and the
@@ -636,7 +648,7 @@ uv sync
 Preview and run an engagement from source. Without the image, nuclei runs only when
 `--template-dir` points at a pinned nuclei template directory, and is otherwise refused
 as an unknown tool (`op06d plan` shows it as refused); `--templates-pin`,
-`--nmap-version` and `--nuclei-version` record the versions in the report.
+`--nmap-version`, `--httpx-version` and `--nuclei-version` record the versions in the report.
 
 PowerShell 7:
 
@@ -695,7 +707,7 @@ The lab is optional: OP-06D runs against any authorized target without it. It's 
 Docker network with deliberately vulnerable targets (OWASP Juice Shop, DVWA and a small
 nginx redirect service) and a scanner built from the OP-06D image itself (the
 `Dockerfile`'s `lab` stage: the same image plus test tools), so it runs the same pinned
-nmap, nuclei and templates. Nothing in the lab can reach the internet, your network or
+nmap, httpx, nuclei and templates. Nothing in the lab can reach the internet, your network or
 your host, and an isolation check proves that before anything scans. The one exception
 is opt-in: for LLM planner runs, a model relay opens a single path, to Anthropic's API
 or to Ollama on your host, and has its own isolation check.
@@ -732,13 +744,14 @@ src/op06d/
   limits.py              time-window and rate-cap primitives used by the gate
   llm.py                 LLM planner adapters: hosted Anthropic, local Ollama / llama.cpp / OpenAI-compatible
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)
-  normalize.py           maps nmap and nuclei output to one findings schema
+  normalize.py           maps every tool's output to one findings schema; the severity rules
   nuclei_method_audit.py finds nuclei templates that declare an HTTP write method
   nuclei_false_positives.json  bundled known false-positive nuclei matches (template id, matcher, reason)
   nuclei_tool.py         nuclei wrapper (curated templates, no out-of-band, no redirects, write-method backstop)
   nuclei_write_method_exclusions.json  bundled write-method template ids for the pinned template set
   orchestrator.py        the plan-act-observe loop and its run limits
-  plugins/               one module per tool (nmap, nuclei): what the rest of OP-06D knows about it, and its only constructor
+  plugins/               one module per tool (nmap, httpx, nuclei): what the rest of OP-06D knows about it, and its only constructor
+  plugins/httpx.py       the httpx plugin and wrapper (HTTP(S) probe of the open ports nmap found; no redirects)
   redaction.py           secret scrubbing for the audit log, evidence store and CLI errors
   registry.py            the pinned tuple of shipped tool plugins (frozen) and build_tools, which builds every tool
   report.py              client report model and Markdown rendering

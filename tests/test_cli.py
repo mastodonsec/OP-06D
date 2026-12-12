@@ -20,6 +20,7 @@ from op06d.cli import RunSummary, build_parser, main, run_engagement
 from op06d.evidence import EvidenceStore
 from op06d.report import build_report
 from op06d.toolchain import TOOLCHAIN_ENV
+from op06d.nmap_tool import NmapTool
 from op06d.tools import Outcome, Risk, ToolAction, ToolOutput
 
 
@@ -40,6 +41,7 @@ class FakeNmapTool:
     risk = Risk.ACTIVE_RECON
     destructive = False
     allowed_parameters = frozenset({"profile", "ports", "scripts"})
+    open_tcp_ports = staticmethod(NmapTool.open_tcp_ports)
 
     def __init__(self):
         self.calls: list[tuple[str, dict, str | None]] = []
@@ -98,6 +100,34 @@ class FakeNucleiTool:
         return ToolOutput(findings, raw="{}", status="ok")
 
 
+class FakeHttpxTool:
+    """httpx as the toolbox sees it: no parameters, ports from the run; every
+    port answers HTTP 200."""
+
+    name = "httpx"
+    description = "fake httpx for tests"
+    risk = Risk.ACTIVE_RECON
+    destructive = False
+    allowed_parameters = frozenset()
+    open_ports_from_run = "probe the open TCP ports nmap found for this address in this run"
+
+    def __init__(self):
+        self.calls: list[tuple[str, tuple[int, ...], str | None]] = []
+
+    def run(self, target, parameters, *, hostname=None, deadline=None, open_ports=()):
+        self.calls.append((target, tuple(open_ports), hostname))
+        results = [{"answered": True, "port": p, "url": f"http://{target}:{p}", "scheme": "http",
+                    "status_code": 200, "title": "Fake page", "server": "FakeHTTP/1.0"} for p in open_ports]
+        findings = {
+            "scanner": "httpx", "version": "1.13.1", "target": target, "ports": list(open_ports),
+            "results": results, "summary": {"ports": len(open_ports), "http": len(results)},
+            "coverage": {"ports": list(open_ports), "follows_redirects": False},
+        }
+        if hostname:
+            findings["target_hostname"] = hostname
+        return ToolOutput(findings, raw="{}", status="ok")
+
+
 def _fake_resolver(host: str) -> list[str]:
     return ["203.0.113.5"]
 
@@ -131,18 +161,21 @@ def test_run_engagement_end_to_end_produces_report_evidence_and_valid_audit_log(
     eng_path = _write_engagement(tmp_path / "engagement.yaml", in_scope=["app.example.test"])
     out_dir = tmp_path / "out"
 
+    httpx = FakeHttpxTool()
     summary = run_engagement(
         eng_path, out_dir,
-        tools=[FakeNmapTool(), FakeNucleiTool()],
+        tools=[FakeNmapTool(), httpx, FakeNucleiTool()],
         resolver=_fake_resolver,
         non_interactive=True, run_now=True,
     )
 
     assert isinstance(summary, RunSummary)
-    assert summary.executed == 2  # nmap + nuclei, both on the one hostname
+    assert summary.executed == 3  # nmap, httpx and nuclei, all on the one hostname
+    assert httpx.calls == [("203.0.113.5", (80,), "app.example.test")]  # the port nmap found open
     assert summary.denied == 0
     assert summary.declined == 0
-    assert summary.severity_counts == {"info": 2}  # 1 nmap "service" finding + 1 nuclei finding, both info
+    # nmap's port 80 (low: httpx saw it serve content in cleartext), httpx's and nuclei's (info)
+    assert summary.severity_counts == {"info": 2, "low": 1}
 
     assert summary.report_html_path.exists()
     html = summary.report_html_path.read_text(encoding="utf-8")
@@ -157,9 +190,9 @@ def test_run_engagement_end_to_end_produces_report_evidence_and_valid_audit_log(
     assert run_row.audit_log_sha256 is not None
 
     actions = store.list_actions(summary.run_id)
-    assert len(actions) == 2
+    assert len(actions) == 3
     findings = store.list_findings(summary.run_id)
-    assert len(findings) == 2
+    assert len(findings) == 3
 
     assert summary.audit_log_path.exists()
     assert verify_log(summary.audit_log_path) > 0
@@ -219,15 +252,15 @@ def test_summary_severity_counts_match_the_report(tmp_path):
 def _name_and_ip_run(tmp_path, mode=None):
     eng_path = _write_engagement(tmp_path / "engagement.yaml", in_scope=["app.example.test", "203.0.113.5"],
                                  name_and_ip=mode)
-    nmap, nuclei = FakeNmapTool(), FakeNucleiTool()
+    nmap, httpx, nuclei = FakeNmapTool(), FakeHttpxTool(), FakeNucleiTool()
     lines: list[str] = []
 
     def notice(line):
-        assert not nmap.calls and not nuclei.calls, "start-up lines come before any action"
+        assert not nmap.calls and not httpx.calls and not nuclei.calls, "start-up lines come before any action"
         lines.append(line)
 
     summary = run_engagement(
-        eng_path, tmp_path / "out", tools=[nmap, nuclei], resolver=_fake_resolver,
+        eng_path, tmp_path / "out", tools=[nmap, httpx, nuclei], resolver=_fake_resolver,
         non_interactive=True, notice=notice, run_now=True,
     )
     return summary, nmap, nuclei, _startup(lines)
@@ -245,13 +278,13 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
 
     assert [c[0] for c in nmap.calls] == ["203.0.113.5"]  # app.example.test, scanned on its pinned IP
     assert [(c[0], c[2]) for c in nuclei.calls] == [("203.0.113.5", "app.example.test")]
-    assert summary.executed == 2 and summary.severity_counts == {"info": 2}
+    assert summary.executed == 3 and summary.severity_counts == {"info": 2, "low": 1}
     assert lines == [
         f"run_id: {summary.run_id}",
         "scope: app.example.test and 203.0.113.5 resolve to the same address; nmap scans it once, "
-        "nuclei scans app.example.test (203.0.113.5 default vhost not scanned; "
+        "httpx scans it once, nuclei scans app.example.test (203.0.113.5 default vhost not scanned; "
         "set name_and_ip: both to include it)",
-        "plan: 1 nmap + 1 nuclei",
+        "plan: 1 nmap + 1 httpx + 1 nuclei",
     ]
 
     entries = read_log(summary.audit_log_path)
@@ -259,6 +292,7 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
     assert group.parameters["name_and_ip"] == "once"
     assert group.parameters["entries"] == ["app.example.test", "203.0.113.5"]
     assert group.parameters["nuclei_targets"] == ["app.example.test"]
+    assert group.parameters["httpx_target"] == "app.example.test"
     assert group.parameters["skipped_ips"] == ["203.0.113.5"]
     assert group.seq < min(e.seq for e in entries if e.event == "gate_decision")
     assert entries[0].parameters["intensity"]["name_and_ip"] == "once"
@@ -280,9 +314,10 @@ def test_name_and_ip_both_adds_nuclei_on_the_ip_and_no_skip_note(tmp_path):
 
     assert len(nmap.calls) == 1
     assert [(c[0], c[2]) for c in nuclei.calls] == [("203.0.113.5", "app.example.test"), ("203.0.113.5", None)]
-    assert summary.executed == 3 and summary.severity_counts == {"info": 2}
-    assert lines[-1] == "plan: 1 nmap + 2 nuclei"
-    assert lines[1].endswith("nmap scans it once, nuclei scans both (2 nuclei runs for this address)")
+    assert summary.executed == 4 and summary.severity_counts == {"info": 2, "low": 1}
+    assert lines[-1] == "plan: 1 nmap + 1 httpx + 2 nuclei"
+    assert lines[1].endswith(
+        "nmap scans it once, httpx scans it once, nuclei scans both (2 nuclei runs for this address)")
 
     with EvidenceStore.open(summary.evidence_db_path) as store:
         report = build_report(store.reconstruct_run(summary.run_id))
@@ -293,9 +328,9 @@ def test_name_and_ip_both_adds_nuclei_on_the_ip_and_no_skip_note(tmp_path):
 def test_a_scope_without_shared_addresses_prints_only_the_plan(tmp_path):
     eng_path = _write_engagement(tmp_path / "engagement.yaml", in_scope=["app.example.test"])
     lines: list[str] = []
-    summary = run_engagement(eng_path, tmp_path / "out", tools=[FakeNmapTool(), FakeNucleiTool()],
+    summary = run_engagement(eng_path, tmp_path / "out", tools=[FakeNmapTool(), FakeHttpxTool(), FakeNucleiTool()],
                              resolver=_fake_resolver, non_interactive=True, notice=lines.append, run_now=True)
-    assert _startup(lines) == [f"run_id: {summary.run_id}", "plan: 1 nmap + 1 nuclei"]
+    assert _startup(lines) == [f"run_id: {summary.run_id}", "plan: 1 nmap + 1 httpx + 1 nuclei"]
     assert not [e for e in read_log(summary.audit_log_path) if e.event == "address_group"]
 
 

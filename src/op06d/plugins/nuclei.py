@@ -12,7 +12,14 @@ import re
 from typing import Any, Mapping
 
 from op06d import nuclei_tool
-from op06d.normalize import SEVERITY_CONDITIONS, Category, Severity, SeverityRule, normalize_nuclei
+from op06d.normalize import (
+    SEVERITY_CONDITIONS,
+    Category,
+    Severity,
+    SeverityRule,
+    normalize_nuclei,
+    url_scheme_port,
+)
 from op06d.report import NOT_RECORDED
 from op06d.severity_mapping import SeverityMappingError
 from op06d.toolplugin import PER_ENTRY, PlanStep, ToolPlugin
@@ -122,6 +129,15 @@ def severity_rule(entry: dict, where: str, common: dict) -> SeverityRule:
     )
 
 
+def http_observation(finding: Any) -> dict[str, Any] | None:
+    """The scheme and port of the URL a result matched at; a panel result says
+    so. nuclei does not record the response's status."""
+    scheme, port = url_scheme_port(finding.evidence.get("matched_at"))
+    if scheme not in ("http", "https") or port is None:
+        return None
+    return {"scheme": scheme, "port": port, "panel": "panel" in finding.tags}
+
+
 PLUGIN = ToolPlugin(
     name=NAME,
     plan_order=20,
@@ -143,4 +159,5 @@ PLUGIN = ToolPlugin(
     severity_source=NAME,
     severity_rule_keys=RULE_KEYS,
     severity_rule=severity_rule,
+    http_observation=http_observation,
 )

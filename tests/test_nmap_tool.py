@@ -289,8 +289,9 @@ def test_max_rate_comes_from_the_engagement_and_is_always_passed(rps):
 
 
 def test_default_tools_are_built_from_the_engagement():
-    (t,) = default_tools(engagement(max_rps=9))
+    t, httpx = default_tools(engagement(max_rps=9))
     assert isinstance(t, NmapTool) and t.max_rps == 9
+    assert httpx.name == "httpx" and httpx.max_rps == 9
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, None, "5", 1.5])

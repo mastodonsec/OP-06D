@@ -56,9 +56,12 @@ def test_every_stage_starts_from_the_recorded_base_image():
 
 def test_every_downloaded_input_is_pinned_and_verified():
     assert re.search(r"^ARG BASE_IMAGE=debian:bookworm-slim@sha256:[0-9a-f]{64}$", DOCKERFILE, re.M)
-    for arg in ("NUCLEI_ZIP_SHA256_AMD64", "NUCLEI_ZIP_SHA256_ARM64", "TEMPLATES_TARBALL_SHA256"):
+    for arg in ("HTTPX_ZIP_SHA256_AMD64", "HTTPX_ZIP_SHA256_ARM64", "NUCLEI_ZIP_SHA256_AMD64",
+                "NUCLEI_ZIP_SHA256_ARM64", "TEMPLATES_TARBALL_SHA256"):
         assert re.search(rf"^ARG {arg}=[0-9a-f]{{64}}$", DOCKERFILE, re.M), arg
-    assert DOCKERFILE.count("sha256sum -c -") == 2
+    assert DOCKERFILE.count("sha256sum -c -") == 3
+    for arg in ("HTTPX_VERSION", "NUCLEI_VERSION"):
+        assert re.search(rf"^ARG {arg}=\d+\.\d+\.\d+$", DOCKERFILE, re.M), arg
     assert "nmap=${NMAP_PACKAGE}" in DOCKERFILE and "ARG NMAP_PACKAGE=7.93+dfsg1-1" in DOCKERFILE
     assert "--require-hashes" in DOCKERFILE and ":latest" not in DOCKERFILE
 
@@ -114,6 +117,17 @@ def test_the_image_runs_non_root_with_op06d_under_tini():
     assert "tini=${TINI_PACKAGE}" in product and re.search(r"^ARG TINI_PACKAGE=\S+$", product, re.M)
     assert "setcap cap_net_raw,cap_net_admin+eip /usr/lib/op06d/nmap-raw" in product
     assert "OP06D_NMAP_RAW=/usr/lib/op06d/nmap-raw" in product and "NMAP_PRIVILEGED" not in product.split("ENV", 1)[1]
+
+
+def test_httpx_is_projectdiscoverys_checked_at_build_and_named_by_path():
+    fetch = DOCKERFILE.split("AS fetch", 1)[1].split("AS build", 1)[0]
+    assert "https://github.com/projectdiscovery/httpx/releases/download/v${HTTPX_VERSION}/" in fetch
+    product = DOCKERFILE.split("AS product", 1)[1].split("AS lab", 1)[0]
+    assert "COPY --from=fetch /out/bin/httpx /usr/local/bin/httpx" in product
+    assert 'grep -q "projectdiscovery.io"' in product and "Current Version: v${HTTPX_VERSION}" in product
+    # The image's venv puts its own bin first on PATH; the wrapper uses this path, not PATH.
+    assert "OP06D_HTTPX=/usr/local/bin/httpx" in product
+    assert '"httpx": "%s"' in product
 
 
 def test_the_lab_stage_runs_the_mounted_code_first():

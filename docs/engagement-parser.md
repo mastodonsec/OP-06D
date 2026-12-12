@@ -182,12 +182,15 @@ gate (`Gate.preview`) what each in-scope entry would be scanned on: the
 hostname's resolve-once pin, the same address `Gate.check` later hands the
 tool. `Gate.preview` writes no gate decision and takes no rate token, and
 returns nothing for an entry the window or scope would refuse; such an entry gets
-its own nmap and nuclei actions and the gate refuses them.
+its own nmap, httpx and nuclei actions and the gate refuses them.
 
 - Entries that resolve to the same address form one group. nmap scans the group
   once, on its first entry.
 - A listed range is scanned by nmap as a range. An address inside it, and a
   smaller listed range inside it, get no separate nmap.
+- httpx probes each group once, on its address, after nmap: the open TCP ports
+  this run's nmap found there, including a listed address inside a listed
+  range. A range itself gets no httpx.
 - nuclei scans each hostname in the group. A listed IP in the group is scanned
   by nuclei with `both`, or with `once` when no listed hostname resolves to it.
   Two hostnames on one address are two named virtual hosts and each gets its
@@ -198,15 +201,15 @@ each action without running anything. Before any action, `op06d run` shows one
 line per group and the action totals in its activity stream, for example:
 
 ```
-04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-04:08:39Z  plan     1 nmap + 1 nuclei
+04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+04:08:39Z  plan     1 nmap + 1 httpx + 1 nuclei
 ```
 
 With `--quiet` the same two lines are printed without the time and kind, as
 `scope: ...` and `plan: ...`.
 
 Each group is also written to the audit log as an `address_group` entry
-(entries, address, nmap target, nuclei targets, skipped IPs and the mode), and
+(entries, address, nmap target, httpx target, nuclei targets, skipped IPs and the mode), and
 the report's Scope section lists the mode and every group.
 
 ## How the parser connects to the gate

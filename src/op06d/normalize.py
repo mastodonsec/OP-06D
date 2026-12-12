@@ -34,7 +34,8 @@ Design rules, each load-bearing:
   mapping's tag table maps further nuclei tags to a category before
   "other". The mapping's nmap rules (``apply_nmap_severity_rules``) rate a
   web service served over HTTP without TLS on its nmap port finding; they
-  read nuclei results too, so the run applies them once, to the whole run's
+  read the HTTP responses other tools recorded too (each plugin's
+  ``http_observation``), so the run applies them once, to the whole run's
   findings, after every action has been normalized.
 * **Nothing is silently dropped.** Anything that cannot be mapped - a
   malformed dict, a host reported down, an off-target nuclei hit, unparsed
@@ -49,7 +50,7 @@ from __future__ import annotations
 import hashlib
 import re
 from enum import Enum
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -67,6 +68,12 @@ __all__ = [
     "SEVERITY_CONDITIONS",
     "NMAP_SEVERITY_CONDITIONS",
     "CLEARTEXT_HTTP_REMEDIATION",
+    "identified_as_http",
+    "tool_finding",
+    "tool_issue",
+    "url_scheme_port",
+    "same_host_redirect",
+    "redirect_target_issue",
     "SeverityRule",
     "SeverityMapping",
     "apply_severity_mapping",
@@ -214,6 +221,22 @@ def _malformed(kind: str, detail: str, raw: object) -> NormalizationIssue:
     return NormalizationIssue(kind=kind, detail=detail, raw=raw)
 
 
+def tool_finding(
+    source_tool: str, category: Category, title: str, severity: Severity, asset: Asset,
+    description: str | None, evidence: dict[str, Any], provenance: Provenance, *, key: str,
+    tags: Sequence[str] = (),
+) -> Finding:
+    """A finding for a plugin's normalizer, with the deterministic
+    ``finding_id`` every finding gets (``key``: what identifies it on its asset)."""
+    return _finding(source_tool, category, title, severity, asset, description, evidence, [], [], None,
+                    list(tags), provenance, key=key)
+
+
+def tool_issue(kind: str, detail: str, raw: object = None) -> NormalizationIssue:
+    """A normalization issue for a plugin's normalizer."""
+    return _malformed(kind, detail, raw)
+
+
 # --- nmap ---------------------------------------------------------------------
 
 def nmap_service_confirmed(svc: dict[str, Any]) -> bool:
@@ -339,14 +362,19 @@ def _redirect_observation(
     )
     if in_scope is not None and in_scope(host):
         return finding, None
-    issue = _malformed(
+    return finding, redirect_target_issue(location, host, where)
+
+
+def redirect_target_issue(location: str, host: str, where: str) -> NormalizationIssue:
+    """The limitation for a redirect from ``where`` (``ip:port``) to ``location``
+    on ``host``, a host outside the engagement scope: that site was not assessed."""
+    return _malformed(
         "redirect_target_not_assessed",
         f"The site at {host} was not assessed: {where} redirects to {location}, and {host} is "
         f"not in the engagement scope. If {host} belongs to the client and is covered by the "
         f"signed authorization, add it to the engagement scope to cover it.",
         {"location": location, "redirect_host": host, "redirecting_asset": where},
     )
-    return finding, issue
 
 
 def _same_host_redirect(
@@ -363,11 +391,20 @@ def _same_host_redirect(
     location = script.get("redirect_url")
     if script.get("id") != "http-title" or not isinstance(location, str) or not location:
         return None
+    svc = service or {}
+    scheme = "https" if svc.get("tunnel") == "ssl" or str(svc.get("name") or "").startswith("https") else "http"
+    return same_host_redirect(location, asset, scheme)
+
+
+def same_host_redirect(location: str, asset: Asset, scheme: str) -> NormalizationIssue | None:
+    """The ``redirect_not_followed`` limitation for a redirect from the base URL
+    of ``asset`` (served over ``scheme``) to ``location``, when ``location``
+    stays on the scanned host; None for a redirect to another host. Every tool
+    that records a base URL's redirect without following it reports it this
+    way, so the same redirect reads the same whoever saw it."""
     host = _redirect_host(location)
     if host is not None and not _same_host(host, asset.ip, asset.hostname):
         return None
-    svc = service or {}
-    scheme = "https" if svc.get("tunnel") == "ssl" or str(svc.get("name") or "").startswith("https") else "http"
     base = f"{scheme}://{asset.ip or asset.hostname}:{asset.port}/"
     raw: dict[str, Any] = {"base_url": base, "location": location,
                            "hosts": sorted({n for n in (asset.ip, asset.hostname) if n})}
@@ -555,6 +592,13 @@ def _nuclei_scheme_port(matched_at: object) -> tuple[str | None, int | None]:
         return None, None
 
 
+def url_scheme_port(url: object) -> tuple[str | None, int | None]:
+    """``(scheme, port)`` of a result URL; the port defaults to the scheme's
+    (80 for http, 443 for https) when the URL names none."""
+    scheme, port = _nuclei_scheme_port(url)
+    return scheme, port if port is not None else _DEFAULT_PORTS.get(scheme or "")
+
+
 def _cve_list(value: object) -> list[str]:
     if isinstance(value, list):
         return [str(v).strip() for v in value if str(v).strip()]
@@ -658,7 +702,14 @@ CLEARTEXT_HTTP_REMEDIATION = ("Serve this service only over HTTPS, or redirect H
                               "if it is not needed, disable it.")
 HTTPS_OFFERED = "Also served over HTTPS; HTTP should redirect to it."
 HTTPS_NOT_FOUND = "No HTTPS endpoint was found on this host."
-NUCLEI_IDENTIFIED = "identified as HTTP by nuclei; nmap's service guess differs"
+
+
+def identified_as_http(tool: str) -> str:
+    """The detail line of a port finding rated because ``tool``, not nmap, saw HTTP on it."""
+    return f"identified as HTTP by {tool}; nmap's service guess differs"
+
+
+NUCLEI_IDENTIFIED = identified_as_http("nuclei")
 
 
 def _ssl_service(svc: dict[str, Any]) -> bool:
@@ -694,41 +745,67 @@ def _redirect_scheme(location: str) -> str:
         return "http"
 
 
+# One HTTP observation of the run: the finding, its tool's order, and what it saw
+# (``op06d.toolplugin.HttpObservation``).
+_Observation = tuple[Finding, int, Mapping[str, Any]]
+
+
+def _observed(view_location: str | None, status: object) -> str:
+    if isinstance(status, int) and 300 <= status < 400 and view_location:
+        return "redirects_to_https" if _redirect_scheme(view_location) == "https" else "content"
+    return "content"
+
+
 def _cleartext_http_view(
-    f: Finding, nuclei_http: list[tuple[Finding, int]], port_findings: list[Finding],
+    f: Finding, observations: list[_Observation], port_findings: list[Finding],
 ) -> dict[str, Any] | None:
     """What the run saw of one nmap port finding's web service without TLS;
-    None when it is not one (TLS, or neither nmap nor nuclei saw HTTP)."""
+    None when it is not one (TLS, or neither nmap nor another tool saw HTTP).
+
+    Redirect behaviour comes from nmap's http-title when it ran, else from a
+    tool that recorded the base URL's HTTP status (and Location); with
+    neither it was not checked."""
     svc = f.evidence.get("service") if isinstance(f.evidence.get("service"), dict) else {}
     if _ssl_service(svc):
         return None
-    hits = sorted((h for h, port in nuclei_http if port == f.asset.port and _same_asset_host(h.asset, f.asset)),
-                  key=lambda h: h.finding_id)
+    same = [(h, order, o) for h, order, o in observations
+            if o.get("port") == f.asset.port and _same_asset_host(h.asset, f.asset)]
+    hits = sorted((x for x in same if x[2].get("scheme") == "http"), key=lambda x: (x[1], x[0].finding_id))
     by_nmap = _nmap_http_service(svc)
     if not by_nmap and not hits:
         return None
     title = _http_title(f.evidence)
     location = title.get("redirect_url") if title else None
     location = location if isinstance(location, str) and location else None
-    if title is None:
-        observed = "not_checked"
-    elif location and _redirect_scheme(location) == "https":
-        observed = "redirects_to_https"
+    answered = next((o for _, _, o in hits if isinstance(o.get("status"), int)), None)
+    if title is not None:
+        observed = "redirects_to_https" if location and _redirect_scheme(location) == "https" else "content"
+        checked_by = "nmap"
+    elif answered is not None:
+        loc = answered.get("location")
+        location = loc if isinstance(loc, str) and loc and 300 <= answered["status"] < 400 else None
+        observed = _observed(location, answered["status"])
+        checked_by = next(h.source_tool for h, _, o in hits if o is answered)
     else:
-        observed = "content"
+        observed, checked_by = "not_checked", None
     https_elsewhere = any(
         p is not f and p.asset.port != f.asset.port and _same_asset_host(p.asset, f.asset)
         and isinstance(p.evidence.get("service"), dict) and _ssl_service(p.evidence["service"])
-        for p in port_findings)
-    panels = [h for h in hits if "panel" in h.tags]
-    return {
-        "identified_by": "nmap" if by_nmap else "nuclei",
+        for p in port_findings) or any(
+        o.get("scheme") == "https" and o.get("port") != f.asset.port and _same_asset_host(h.asset, f.asset)
+        for h, _, o in observations)
+    panels = [h for h, _, o in hits if o.get("panel")]
+    view: dict[str, Any] = {
+        "identified_by": "nmap" if by_nmap else hits[0][0].source_tool,
         "observed": observed,
         "redirect_url": location,
         "panels": [{"template_id": h.evidence.get("template_id"), "matched_at": h.evidence.get("matched_at")}
                    for h in panels],
         "https_available": https_elsewhere or observed == "redirects_to_https",
     }
+    if checked_by not in (None, "nmap"):
+        view["checked_by"] = checked_by
+    return view
 
 
 def _cleartext_http_description(f: Finding, view: dict[str, Any]) -> str:
@@ -740,7 +817,7 @@ def _cleartext_http_description(f: Finding, view: dict[str, Any]) -> str:
                 f"{base} serves content over HTTP without TLS.")
     elif observed == "redirects_to_https":
         text = f"{base} redirects its base URL to {location}."
-    elif view["identified_by"] == "nuclei":
+    elif view["identified_by"] != "nmap":
         text = (f"{base} answers over HTTP without TLS. Redirect behaviour not checked: nmap's http-title "
                 "did not run because nmap did not identify the service as HTTP.")
     else:
@@ -769,14 +846,15 @@ def _nmap_rule_applies(rule: SeverityRule, port: int, view: dict[str, Any]) -> b
 
 
 def apply_nmap_severity_rules(findings: Sequence[Finding], mapping: SeverityMapping) -> list[Finding]:
-    """Apply the mapping's nmap rules to a whole run's findings, nmap and
-    nuclei together; every other finding is returned unchanged, in the same
-    order. The result depends only on the set of findings, not their order.
+    """Apply the mapping's nmap rules to a whole run's findings, every tool's
+    together; every other finding is returned unchanged, in the same order.
+    The result depends only on the set of findings, not their order.
 
     A rule applies to an nmap port finding (tcp) for a web service without
     TLS: nmap named the service ``http*`` (not ``https*``, tunnel not ssl), or
-    a nuclei result on the same host:port has scheme http and nmap did not
-    see TLS. Of the rules whose condition and ports match, the highest
+    another tool's finding on the same host:port shows an HTTP response with
+    scheme http (its plugin's ``http_observation``, such as nuclei's matched
+    URL) and nmap did not see TLS. Of the rules whose condition and ports match, the highest
     severity wins (the first in the file on a tie). Raise-only: when the
     finding's severity is above the rule's, it is left unchanged. The finding
     keeps its ``finding_id``; it takes the rule's severity and category, a
@@ -787,20 +865,25 @@ def apply_nmap_severity_rules(findings: Sequence[Finding], mapping: SeverityMapp
     rules = [r for r in mapping.rules if r.source_tool == "nmap"]
     if not rules:
         return list(findings)
-    nuclei_http: list[tuple[Finding, int]] = []
+    registry = active_registry()
+    observations: list[_Observation] = []
     for f in findings:
-        if f.source_tool != "nuclei":
+        plugin = registry.get(f.source_tool)
+        if plugin is None or plugin.http_observation is None:
             continue
-        scheme, port = _nuclei_scheme_port(f.evidence.get("matched_at"))
-        if scheme == "http":
-            nuclei_http.append((f, port if port is not None else _DEFAULT_PORTS["http"]))
+        try:
+            seen = plugin.http_observation(f)
+        except Exception:
+            seen = None
+        if seen and seen.get("scheme") in ("http", "https") and isinstance(seen.get("port"), int):
+            observations.append((f, plugin.plan_order, seen))
     port_findings = [f for f in findings if _nmap_port_finding(f)]
 
     out = list(findings)
     for index, f in enumerate(out):
         if not _nmap_port_finding(f):
             continue
-        view = _cleartext_http_view(f, nuclei_http, port_findings)
+        view = _cleartext_http_view(f, observations, port_findings)
         if view is None:
             continue
         matching = [r for r in rules if _nmap_rule_applies(r, f.asset.port, view)]

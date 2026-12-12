@@ -248,26 +248,35 @@ def test_window():
     assert vh.classify_window(dt.datetime(2026, 11, 4, tzinfo=dt.timezone.utc), s, e).status == vh.FAIL
 
 
-LAB_VERSIONS = "nmap=7.93+dfsg1-1\nnuclei=3.11.1\nnuclei-templates=v10.5.1\nbase=debian\n"
+LAB_VERSIONS = "nmap=7.93+dfsg1-1\nhttpx=1.13.1\nnuclei=3.11.1\nnuclei-templates=v10.5.1\nbase=debian\n"
 NMAP_OUT = "Nmap version 7.93 ( https://nmap.org )\nPlatform: x86_64-pc-linux-gnu\n"
 NUCLEI_OUT = "[INF] Nuclei Engine Version: v3.11.1\n"
+HTTPX_OUT = "\t\tprojectdiscovery.io\n\n[INF] Current Version: v1.13.1\n"
 
 
 def test_versions_match_pins():
-    found = vh.parse_versions(LAB_VERSIONS, NMAP_OUT, NUCLEI_OUT)
+    found = vh.parse_versions(LAB_VERSIONS, NMAP_OUT, NUCLEI_OUT, HTTPX_OUT)
+    assert found["httpx"] == "1.13.1"
     assert vh.classify_versions(found, BASELINE["pins"], "ab" * 32).status == vh.PASS
 
 
+def test_an_httpx_that_is_not_projectdiscoverys_fails_the_versions_step():
+    found = vh.parse_versions(LAB_VERSIONS, NMAP_OUT, NUCLEI_OUT, "HTTPX 0.28.1\nCurrent Version: v1.13.1\n")
+    r = vh.classify_versions(found, BASELINE["pins"], "ab" * 32)
+    assert r.status == vh.FAIL and "ProjectDiscovery" in r.detail
+
+
 def test_versions_mismatch_or_missing_hash_fails():
-    found = vh.parse_versions(LAB_VERSIONS, "Nmap version 7.94\n", NUCLEI_OUT)
+    found = vh.parse_versions(LAB_VERSIONS, "Nmap version 7.94\n", NUCLEI_OUT, HTTPX_OUT)
     assert vh.classify_versions(found, BASELINE["pins"], "ab" * 32).status == vh.FAIL
-    found = vh.parse_versions(LAB_VERSIONS, NMAP_OUT, NUCLEI_OUT)
+    found = vh.parse_versions(LAB_VERSIONS, NMAP_OUT, NUCLEI_OUT, HTTPX_OUT)
     assert vh.classify_versions(found, BASELINE["pins"], None).status == vh.FAIL
 
 
 def _argvs():
     from op06d.nmap_tool import PROFILES, NmapTool
     from op06d.nuclei_tool import NucleiTool
+    from op06d.plugins.httpx import HttpxTool
     nm = NmapTool(50)
     out = [nm.build_argv("/usr/bin/nmap", "172.31.77.11", {"profile": p}) for p in PROFILES]
     out.append(nm.build_argv("/usr/bin/nmap", "172.31.77.11", {"profile": "service", "ports": "80,443"}))
@@ -276,6 +285,9 @@ def _argvs():
     nu = NucleiTool(50, template_dir="/opt/nuclei-templates")
     out.append(nu.build_argv("/usr/local/bin/nuclei", "dvwa.lab", {}))
     out.append(nu.build_argv("/usr/local/bin/nuclei", "dvwa.lab", {"tags": ["tech", "cve"], "severity": ["info", "high"]}))
+    hx = HttpxTool(50)
+    out.append(hx.build_argv("/usr/local/bin/httpx", "172.31.77.11", [80], "dvwa.lab", config_path="/tmp/c.yaml"))
+    out.append(hx.build_argv("/usr/local/bin/httpx", "172.31.77.11", [80, 443], config_path="/tmp/c.yaml"))
     return out
 
 
@@ -287,7 +299,8 @@ def test_flags_pass_on_the_real_wrapper_argvs():
 
 def test_flags_fail_when_one_is_dropped():
     argvs = _argvs()
-    argvs[-1] = [a for a in argvs[-1] if a != "-disable-redirects"]
+    last_nuclei = max(i for i, a in enumerate(argvs) if a[0].endswith("/nuclei"))
+    argvs[last_nuclei] = [a for a in argvs[last_nuclei] if a != "-disable-redirects"]
     r = vh.classify_flags(argvs)
     assert r.status == vh.FAIL and "-disable-redirects" in r.detail
 

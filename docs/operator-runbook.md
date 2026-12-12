@@ -4,7 +4,7 @@ The ordered procedure for running an OP-06D engagement against a live, authorize
 target, from the paperwork to the record you keep. It is written for the operator the
 README's [Prerequisites](../README.md#prerequisites) describe: someone who already
 scopes engagements, works to rules of engagement, holds written authorization and
-reads nmap and nuclei output. It does not teach penetration testing.
+reads nmap, httpx and nuclei output. It does not teach penetration testing.
 
 Each step repeats only what you need at that point and links to the component docs
 for the detail. This operator runbook is separate from the lab runbook,
@@ -171,6 +171,7 @@ docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d484
 ```
 op06d 0.0.7
 nmap 7.93
+httpx 1.13.1 (ProjectDiscovery)
 nuclei 3.11.1
 nuclei-templates v10.5.1 (/opt/nuclei-templates, read-only)
 base_image debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
@@ -256,13 +257,14 @@ end. An action that would not finish in the time left is refused when its turn c
 (`deadline_reached`) and reported as incomplete coverage
 ([gate-rate-and-window.md](gate-rate-and-window.md#the-window-bounds-every-action)).
 Plan the window with margin: at `max_rps` 50 an nmap `service` scan needs about 260 s
-per host, `quick` about 65 s, and nuclei is not started with less than 90 s left. The
+per host, `quick` about 65 s, httpx needs 55 s for up to 10 open ports and 40 s more per
+further 10, and nuclei is not started with less than 90 s left. The
 last minutes of a window run only short actions, or none.
 
 **`intensity.max_rps`** (1 to 10000) is one budget for the whole engagement. The gate
 admits at most that many actions per second, nmap runs with `--max-rate <max_rps>`
-(packets per second, shared by the hosts of a range scanned in parallel) and nuclei
-with `-rate-limit <max_rps>`. Size it for the link and for what the client's systems
+(packets per second, shared by the hosts of a range scanned in parallel), httpx with
+`-rl <max_rps>` and nuclei with `-rate-limit <max_rps>`. Size it for the link and for what the client's systems
 and monitoring can take. A lower rate makes each scan slower: nmap's host timeout is
 sized from the port count and `max_rps`, and the table in
 [nmap-tool.md](nmap-tool.md#host-timeouts-and-timeout-sizing) shows what to expect.
@@ -355,18 +357,20 @@ exactly as the run does, using the same network as the run (so use the same
 
 ```
 preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
-window: open, closes in 3h59m (at 2026-12-02T06:33:54+00:00)
-time left: 3h59m (14390s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
+window: open, closes in 3h59m (at 2026-12-12T04:19:14+00:00)
+time left: 3h59m (14395s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-plan: 2 nmap + 2 nuclei
-[1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
-[3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
-4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 httpx + 2 nuclei
+[1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/6] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/6] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[5/6] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[6/6] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+6 actions: 6 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
 
@@ -382,8 +386,10 @@ op06d run decides each action again when it runs it, and also applies the rate c
 - One `scope` line appears for each set of entries that share an address, and for
   each entry inside a listed range. A host you listed by name and by IP that has no
   `scope` line did not resolve to that IP from the scanning host.
-- `plan` counts the actions: one nmap per address or range, and nuclei per hostname
-  (and per IP, as `name_and_ip` decides).
+- `plan` counts the actions: one nmap per address or range, one httpx per listed
+  address (it probes the open TCP ports that nmap scan finds there, so its line says
+  where its ports come from, not which), and nuclei per hostname (and per IP, as
+  `name_and_ip` decides).
 - Each numbered line is one action, in the order the run takes them: tool, target, the
   address it would scan, its parameters (redacted as in the audit log), its risk, and
   what the run would decide before the tool runs: `allowed`; `needs approval` with the
@@ -655,36 +661,41 @@ the UTC time and the kind of event. This is how you monitor a run. The run brief
 printed as it is, without time or kind. A fixed-planner run in the lab, answered `run`:
 
 ```
-05:02:07Z  run      21688add-9f8a-4e0f-a071-0826b048dcad engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-02T09:02:06+00:00 max_rps=50
-05:02:07Z  dns      juice-shop.lab pinned to 172.31.77.10
-05:02:07Z  dns      dvwa.lab pinned to 172.31.77.11
-05:02:07Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-05:02:07Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-05:02:07Z  plan     2 nmap + 2 nuclei
+00:19:19Z  run      60f605d0-6789-4add-8dc1-2b58287aa881 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-12T04:19:14+00:00 max_rps=50
+00:19:19Z  dns      juice-shop.lab pinned to 172.31.77.10
+00:19:19Z  dns      dvwa.lab pinned to 172.31.77.11
+00:19:19Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+00:19:19Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+00:19:19Z  plan     2 nmap + 2 httpx + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
-window: open, closes in 3h59m (at 2026-12-02T09:02:06+00:00)
-time left: 3h59m (14393s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
+window: open, closes in 3h59m (at 2026-12-12T04:19:14+00:00)
+time left: 3h59m (14391s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-plan: 2 nmap + 2 nuclei
-[1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
-[3/4] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[4/4] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
-4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 httpx + 2 nuclei
+[1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/6] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/6] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[5/6] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[6/6] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+6 actions: 6 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-05:02:10Z  brief    RUN NOW from prompt (answer: "run"): 4 action(s), plan sha256 d115ed4bfb9d
-05:02:10Z  gate     [1/4] allowed nmap juice-shop.lab
-05:02:10Z  start    [1/4] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-05:02:42Z  done     [1/4] nmap ok 32s findings: info=1
-05:02:42Z  gate     [2/4] allowed nuclei juice-shop.lab
-05:02:42Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
-05:02:53Z  done     [2/4] nuclei ok 11s findings: none
+00:19:22Z  brief    RUN NOW from prompt (answer: "run"): 6 action(s), plan sha256 bc44c1069121
+00:19:19Z  gate     [1/6] allowed nmap juice-shop.lab
+00:19:19Z  start    [1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+00:19:51Z  done     [1/6] nmap ok 32s findings: info=1
+00:19:51Z  gate     [2/6] allowed httpx juice-shop.lab
+00:19:51Z  start    [2/6] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
+00:19:52Z  done     [2/6] httpx ok 1s findings: info=1
+00:19:52Z  gate     [3/6] allowed nuclei juice-shop.lab
+00:19:52Z  start    [3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+00:19:57Z  done     [3/6] nuclei ok 5s findings: none
 ...
-05:04:09Z  report   html /captures/quickstart/rc-lab-2026-11-21688add-9f8a-4e0f-a071-0826b048dcad.html
+00:21:13Z  report   html /captures/quickstart/rc-lab-2026-11-60f605d0-6789-4add-8dc1-2b58287aa881.html
 ```
 
 The first line carries the `run_id`, before any action: note it, it names the run in the
@@ -703,7 +714,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `invalid`, `repeat` | LLM planner: a reply that was not a valid action; a refused action proposed again |
 | `gate` | the gate's decision: `allowed` (with `(needs approval: ...)` when the action waits for you), `DENIED` with the reason, or `rate limited` |
 | `approve` | an approval request (what, its risk, why it needs approval and the planner's reason), then your answer: `approved` or `declined`, with the answer as read |
-| `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none) and risk |
+| `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none), what it takes from the run (httpx: `open_tcp_ports=3000`) and risk |
 | `running` | every 60 seconds while a tool runs: how long it has been running |
 | `done` | an action finished: `ok`, how long it took and its findings by severity |
 | `error` | an action ran and failed: its error code (for example `timeout`, or `deadline_reached`) and how long it took |
@@ -730,8 +741,8 @@ The run ends with a summary like this one (lab quick start, Docker Desktop):
 ```
 run_id: fe58117c-2efa-4db7-9985-e5648c97bf2e
 status: completed
-actions: executed=4 denied=0 declined=0 tool_errors=0
-findings by severity: info=3, low=1
+actions: executed=6 denied=0 declined=0 tool_errors=0
+findings by severity: info=4, low=1, medium=1
 report (html): /out/rc-lab-2026-11-fe58117c-2efa-4db7-9985-e5648c97bf2e.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
@@ -831,8 +842,8 @@ A declined nmap service scan in the lab, with the engagement's `approve_ports_ov
 to 100, and its prompt:
 
 ```
-05:14:48Z  gate     [1/4] allowed nmap juice-shop.lab (needs approval: 1000 ports > 100)
-05:14:48Z  approve  [1/4] nmap juice-shop.lab profile=service risk=ACTIVE_RECON (needs approval: 1000 ports > 100): recon: service scan - waiting for the operator
+05:14:48Z  gate     [1/6] allowed nmap juice-shop.lab (needs approval: 1000 ports > 100)
+05:14:48Z  approve  [1/6] nmap juice-shop.lab profile=service risk=ACTIVE_RECON (needs approval: 1000 ports > 100): recon: service scan - waiting for the operator
 
 --- OP-06D: operator approval required ---
 iteration : 1
@@ -844,7 +855,7 @@ asked for : 1000 ports > 100
 reason    : recon: service scan
 Approve? [y/N] (times out after 120s and denies):
 n
-05:14:51Z  approve  [1/4] declined nmap juice-shop.lab (needs approval: 1000 ports > 100) (answer: "n")
+05:14:51Z  approve  [1/6] declined nmap juice-shop.lab (needs approval: 1000 ports > 100) (answer: "n")
 ```
 
 The answer is typed on the line after the prompt. The `approve` line that follows says
@@ -853,7 +864,9 @@ Backspace or Delete, quoted and cut to 40 characters; it is also the `answer_rea
 `approval` entry in the audit log (null when nothing was answered, for example on a
 timeout). The report's Assessment Activity lists the action as `declined` with the gate reason
 `deny: operator approval not granted (needs approval: 1000 ports > 100)`; an
-approved one shows `...; operator approved (needs approval: ...)`.
+approved one shows `...; operator approved (needs approval: ...)`. With the nmap scan
+of an address declined, that address's httpx action has no open ports to probe and is
+refused as `no_open_ports`, listed as `httpx_not_run` in Limitations.
 
 ### Follow the audit log
 
@@ -924,19 +937,26 @@ starting `deny:`, for example:
 - too slow at the engagement's rate (nmap):
   `deny: profile_too_slow: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, over the 3600s limit, so nmap was not started. Use the 'quick' profile, a shorter 'ports' list, or an engagement with a higher max_rps.`
   No `approval` entry follows it, even for a scan that would need approval.
-- would not finish before the window end (nmap's estimate, or nuclei's 90 s minimum):
+- would not finish before the window end (nmap's estimate, httpx's for the open ports
+  it would probe, or nuclei's 90 s minimum):
   `deny: window_too_short: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, but only <left>s are left before the deadline, so nmap was not started. Use the 'quick' profile or a shorter 'ports' list, or plan a longer window. (deadline: the authorization window end, <time>)`
+  or `deny: window_too_short: httpx needs about <estimate>s to probe <ports> port(s), but only <left>s are left before the deadline, so httpx was not started. Plan a longer window. (deadline: ...)`
   or `deny: window_too_short: nuclei needs at least 90s, but only <left>s are left before the deadline, so nuclei was not started. Plan a longer window. (deadline: ...)`.
   Like `profile_too_slow`, no rate slot is taken and no approval is asked for; the run
   goes on with the next action. An action that waited for your approval is checked
   again before it runs, and the reason then ends with `(after operator approval)`.
+- nothing for httpx to probe: `deny: no_open_ports: nmap found no open TCP ports on <address> in this run, so httpx had nothing to probe there`,
+  or `deny: no_open_ports: no port scan of <address> completed in this run, so httpx had no open TCP ports to probe there`
+  when the nmap action for that address failed, was refused or did not run. No rate slot
+  is taken and no approval is asked for. An httpx action that runs has
+  `open_tcp_ports=<ports>` in its `action_executed` reason.
 - LLM planner, after the run's wall-clock end: `deny: deadline_passed: the run wall-clock end (<time>) has passed`.
 
 A declined approval is an `approval` entry with `"allowed":false`, the reason
 `operator declined <risk> action (needs approval: <reasons>)` and the reasons as a list
 in `parameters.approval`; the `gate_decision` entry before it carries the same list. A tool error is an `action_executed` entry whose
 `reason` starts with the error code instead of `ok`, for example `timeout`,
-`host_timeout`, `host_unreachable` or `nuclei_failed`; the same
+`host_timeout`, `host_unreachable`, `httpx_failed` or `nuclei_failed`; the same
 code and its message appear in the report's Limitations. Every `action_executed` reason
 also carries the action's deadline and the seconds it had: `deadline=<time> seconds_left=<n>`.
 An action stopped at its deadline has a `deadline_reached` entry
@@ -959,7 +979,7 @@ A stop at the EXIT / RUN NOW prompt ends the run before any action: the `run_int
 entry lists every action of the plan as not run. Once the actions have started, op06d
 handles both signals the same way, with either planner:
 
-1. The nmap or nuclei process that is running is terminated (and killed if it has not
+1. The nmap, httpx or nuclei process that is running is terminated (and killed if it has not
    exited 3 seconds later), together with any process it started, and no further
    action or model call starts. That action is
    not stored in the evidence store, and its partial output is discarded.
@@ -979,11 +999,11 @@ In the activity stream a stop looks like this (lab, stopped while nuclei ran); t
 `stop` line is op06d's acknowledgement on stderr, the others are the audit entries:
 
 ```
-04:11:41Z  gate     [2/4] allowed nuclei juice-shop.lab
-04:11:41Z  start    [2/4] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+04:11:41Z  gate     [3/6] allowed nuclei juice-shop.lab
+04:11:41Z  start    [3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
 04:11:41Z  stop     SIGINT received: stopping the run (press again to exit at once)
-04:11:41Z  stop     [2/4] nuclei juice-shop.lab: stopped by SIGINT while running; partial output discarded
-04:11:41Z  stop     run stopped by SIGINT; closing it as interrupted; stopped: nuclei juice-shop.lab; not run: 2 action(s)
+04:11:41Z  stop     [3/6] nuclei juice-shop.lab: stopped by SIGINT while running; partial output discarded
+04:11:41Z  stop     run stopped by SIGINT; closing it as interrupted; stopped: nuclei juice-shop.lab; not run: 3 action(s)
 04:11:42Z  report   html /out/rc-lab-2026-11-f75139f1-bcb0-44d9-b74f-e72f2517be54.html
 ```
 
@@ -1341,6 +1361,9 @@ target and tool:
 - nmap: the ports per host and the profile (for example `top 1000 TCP ports (service profile)`),
   the detection it added, its scripts, and the scan type (`SYN scan`, or
   `TCP connect scan (no raw-socket privileges)` on Docker Desktop). TCP only: no UDP.
+- httpx: the open TCP ports it probed, what it recorded per port (status code, page
+  title, Server header, technologies, and the TLS version, cipher and certificate over
+  HTTPS), and that HTTP redirects are not followed.
 - nuclei: the template pin, the tags, the number of templates loaded, that templates
   tagged `vuln` and the other intrusive and exploit tags were excluded (so generic web
   checks tagged `vuln`, such as missing security headers, did not run), and that HTTP
@@ -1368,7 +1391,7 @@ It names up to three such actions (tool, target, cause) and counts the rest. An 
 counts when:
 
 - it ran and its status is not ok (a tool error code such as `host_timeout`,
-  `timeout`, `host_unreachable` or `nuclei_failed`): "did not complete";
+  `timeout`, `host_unreachable`, `httpx_failed` or `nuclei_failed`): "did not complete";
 - it was stopped at its deadline (`deadline_reached`): "did not complete", with the
   cause `stopped at the authorization window end` (or `stopped at the run's wall-clock
   limit`);
@@ -1376,6 +1399,9 @@ counts when:
   for the skipped hosts;
 - its approval was not granted (declined, no answer in time): "did not run";
 - it was refused as `profile_too_slow` or `window_too_short`: "did not run".
+
+An httpx action skipped because nmap found no open TCP ports there is not listed:
+nothing was left unprobed. It is in Limitations as `httpx_not_run`.
 
 A "did not run" action is not listed when a later action with the same tool on the same
 target ran with status ok.
@@ -1407,6 +1433,16 @@ Look for these in particular:
   `nuclei reported an error (details are kept in the evidence)`. nuclei's full error
   output is kept with the entry in the evidence store
   ([nuclei-tool.md](nuclei-tool.md#carried-over-from-the-nmap-wrapper)).
+- `httpx_not_run`: the httpx action for a host did not run because nmap found no open
+  TCP ports there, or no port scan of it completed:
+  `httpx on <target> did not run: nmap found no open TCP ports on <address> in this run, so httpx had nothing to probe there`.
+  When the nmap action failed, its own entry says why.
+- `httpx_no_http`: a port open in nmap's scan answered neither HTTPS nor HTTP:
+  `<address>:<port>/tcp (open in this run's port scan) answered neither HTTPS nor HTTP to httpx (<error>), so it was not assessed as a web service.`
+- `httpx_not_projectdiscovery`: the `httpx` on the path is not ProjectDiscovery's (the
+  Python HTTP library installs a command of the same name), so httpx did not run. From
+  the image this does not happen; from source, set `OP06D_HTTPX` to ProjectDiscovery's
+  binary.
 - `nmap_degraded`: nmap ran in a reduced mode. On Docker Desktop this is the connect
   scan (step 2). When nmap gave up on hosts it reads, with the fixed planner,
   `nmap skipped <n> host(s) (<addresses>) at --host-timeout <seconds>s before the scan finished (profile '<profile>', <ports> ports per host, max_rps <max_rps>). No port or service results were recorded for them, so the absence of findings does not mean no ports are open. Raise the engagement's max_rps, and if the scanning host is a VM, check that it uses bridged networking, not the hypervisor's NAT.`
@@ -1418,8 +1454,8 @@ Look for these in particular:
   covers it: the report does not list the `host_timeout` issue that names the same
   hosts.
 - `redirect_not_followed`: the base URL of an HTTP service answered with a redirect
-  to the same host, and nuclei, which does not follow redirects, saw only the
-  redirect. A redirect to another path on the same scheme and port reads
+  to the same host, and nmap, httpx and nuclei, which do not follow redirects, saw
+  only the redirect. It is listed once, whichever tools saw it. A redirect to another path on the same scheme and port reads
   `http://<ip>:<port>/ answered with a redirect to <location>. Checks that read the base URL's response saw only the redirect; the pages behind it were not assessed. Templates that request their own paths were not affected.`
   A redirect to another scheme or port reads
   `http://<ip>:<port>/ answered with a redirect to <location>; checks were not run past the redirect.`
@@ -1446,7 +1482,8 @@ Look for these in particular:
 
 Any other tool error code (`timeout`, `host_unreachable`, `off_target_activity` and
 the rest) means that action's results are missing or were
-cut; [nmap-tool.md](nmap-tool.md) and [nuclei-tool.md](nuclei-tool.md) explain each.
+cut; [nmap-tool.md](nmap-tool.md), [httpx-tool.md](httpx-tool.md) and
+[nuclei-tool.md](nuclei-tool.md) explain each.
 Also compare the Assessment Activity table with the `plan` line: every action in the
 plan should be there, and a refused one says why.
 
@@ -1471,10 +1508,13 @@ A web service served over HTTP without TLS is rated on its nmap open-port
 finding, titled `Served over HTTP without TLS: Open <port>/tcp ...`, in
 category misconfiguration. Content over HTTP on port 80 is Low; on any other
 port, Medium, and the finding asks you to confirm with the owner whether the
-service is in use. A nuclei panel over HTTP is Medium. When nmap's
-`http-title` did not run, port 80 is Info with `Redirect behaviour not
-checked` and any other port is Medium. A port whose base URL redirects to
-HTTPS is not rated. The finding says whether the host also offers HTTPS and
+service is in use. A nuclei panel over HTTP is Medium. A port counts when nmap
+named the service HTTP or httpx got an HTTP answer there, so a web service on an
+unusual port that nmap guessed as something else is rated too, with the line
+`HTTP: identified as HTTP by httpx; nmap's service guess differs`. When nmap's
+`http-title` did not run, httpx's answer decides; with neither, port 80 is Info
+with `Redirect behaviour not checked` and any other port is Medium. A port whose
+base URL redirects to HTTPS is not rated. The finding says whether the host also offers HTTPS and
 how to fix it; the full rule is in
 [nmap-tool.md](nmap-tool.md#output) under "Web services served over HTTP
 without TLS". This rating is applied when the run ends, so the stream's

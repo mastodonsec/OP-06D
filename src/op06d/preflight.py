@@ -280,7 +280,10 @@ def _action_line(n: int, total: int, a: ActionPreview, resolved: bool) -> str:
     else:
         where = ""
     risk = f" risk={a.risk.name}" if a.risk is not None else ""
-    return f"[{n}/{total}] {clean(a.tool, 40)} {target}{where} {_params(a.parameters)}{risk}: {_decision(a)}"
+    # A tool that takes its ports from this run says so instead of "defaults".
+    shown = (clean(a.inputs, 160) + (f" {_params(a.parameters)}" if a.parameters else "")
+             if a.inputs else _params(a.parameters))
+    return f"[{n}/{total}] {clean(a.tool, 40)} {target}{where} {shown}{risk}: {_decision(a)}"
 
 
 def _summary(p: Preflight) -> str:

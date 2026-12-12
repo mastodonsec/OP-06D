@@ -243,6 +243,7 @@ WRAPPER_CALL = "wrapper-call"
 SURFACE = "toolbox-surface"
 TOOLBOX_USE = "toolbox-use"
 RAW_TOOL = "raw-tool-use"
+REGISTRY_BINDING = "registry-binding"
 
 @dataclass(frozen=True)
 class Violation:
@@ -729,6 +730,82 @@ def check_registry_loader_slot(slot: object, source: str = "REGISTRY_LOADER_SLOT
     return out
 
 
+# --- 8b. the registry binding -------------------------------------------------------------
+
+# The registry the run uses is ``op06d.registry.REGISTRY``, read through
+# ``op06d.toolplugin.active_registry``. Each is bound once, in its own module;
+# nothing else in src/ may bind, rebind or replace either (a test may, with
+# monkeypatch). A read-only import of the same name from its module is not a binding.
+REGISTRY_NAME = "REGISTRY"
+ACTIVE_REGISTRY = "active_registry"
+REGISTRY_BINDERS = {
+    REGISTRY_NAME: ("registry.py", "op06d.registry"),  # REGISTRY = Registry(SHIPPED_PLUGINS)
+    ACTIVE_REGISTRY: ("toolplugin.py", "op06d.toolplugin"),  # def active_registry(): reads REGISTRY
+}
+
+
+def _binds(node: ast.AST) -> list[tuple[str, str]]:
+    """(name, how) for each binding of a registry name by ``node``."""
+    names = REGISTRY_BINDERS
+    if isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return [(node.id, "assigned" if isinstance(node.ctx, ast.Store) else "deleted")]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in names:
+        return [(node.name, "defined")]
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return [(n, "declared global") for n in node.names if n in names]
+    if isinstance(node, ast.Import):
+        return [(a.asname, "imported as") for a in node.names if a.asname in names]
+    if isinstance(node, ast.ImportFrom):
+        out = []
+        for a in node.names:
+            bound = a.asname or a.name
+            if bound in names and not (a.name == bound and node.module == names[bound][1]):
+                out.append((bound, f"imported from {node.module or '.'} as"))
+        return out
+    return []
+
+
+def _rebinds(node: ast.AST) -> str | None:
+    """How ``node`` replaces a registry name on another object, or None."""
+    names = REGISTRY_BINDERS
+    if isinstance(node, ast.Attribute) and node.attr in names and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return f"attribute .{node.attr} {'assigned' if isinstance(node.ctx, ast.Store) else 'deleted'}"
+    if (isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del))
+            and isinstance(node.slice, ast.Constant) and node.slice.value in names):
+        return f"item [{node.slice.value!r}] assigned"
+    if isinstance(node, ast.Call) and _call_name(node) in ("setattr", "delattr") and len(node.args) >= 2:
+        name = node.args[1]
+        if isinstance(name, ast.Constant) and name.value in names:
+            return f"{_call_name(node)}() on {name.value!r}"
+    return None
+
+
+def check_registry_binding(tree: ast.Module, filename: str) -> list[Violation]:
+    """``REGISTRY`` is bound only in registry.py and ``active_registry`` only in
+    toolplugin.py, each once at module level; nothing anywhere rebinds either on
+    another object (``op06d.registry.REGISTRY = ...``, setattr, ``__dict__``)."""
+    out: list[Violation] = []
+    seen = {name: 0 for name in REGISTRY_BINDERS}
+    for node in ast.walk(tree):
+        scope = getattr(node, "_scope", "") or "<module>"
+        for name, how in _binds(node):
+            home = REGISTRY_BINDERS[name][0]
+            at_module_level = scope == "<module>"
+            if filename == home and how in ("assigned", "defined") and at_module_level:
+                seen[name] += 1
+                continue
+            out.append(Violation(filename, _line(node), REGISTRY_BINDING,
+                                 f"{name} {how} in {scope}: only {home} binds it, once, at module level"))
+        how = _rebinds(node)
+        if how:
+            out.append(Violation(filename, _line(node), REGISTRY_BINDING,
+                                 f"{how} in {scope}: nothing in src/ replaces the registry"))
+    for name, count in seen.items():
+        if count > 1:
+            out.append(Violation(filename, 0, REGISTRY_BINDING, f"{name} is bound {count} times"))
+    return out
+
+
 # --- 7. tool references (who may name a wrapper, a plugin, the runner, default_tools) --
 
 PLUGIN_MODULE_PREFIX = f"op06d.{PLUGIN_PACKAGE}"
@@ -1133,6 +1210,18 @@ def test_tool_modules_start_processes_only_from_run():
         assert not {f"{cls}.{h}" for h in TOOL_HOOKS} & tool_run_scopes(tree), filename
 
 
+def test_only_the_registry_module_binds_the_registry_and_nothing_replaces_it():
+    modules = src_modules()
+    found = [v for name, tree in modules.items() for v in check_registry_binding(tree, name)]
+    assert not found, _report(found)
+    for name, (home, _) in REGISTRY_BINDERS.items():
+        tree = modules[home]
+        bound = [n for n in tree.body if (isinstance(n, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in n.targets)) or (
+            isinstance(n, _FUNCS) and n.name == name)]
+        assert len(bound) == 1, (home, name)
+
+
 def test_registry_loader_slot_is_reserved_and_dynamic_imports_stay_forbidden():
     assert not check_registry_loader_slot(REGISTRY_LOADER_SLOT), _report(
         check_registry_loader_slot(REGISTRY_LOADER_SLOT))
@@ -1505,6 +1594,31 @@ def test_network_detection_covers_aliases_and_any_receiver():
     assert "urlsplit" not in joined and "URLError" not in joined
 
 
+def test_fixture_registry_rebound_is_caught():
+    details = _details(check_registry_binding(_fixture("registry_rebound.py"), "cli.py"), REGISTRY_BINDING)
+    joined = " | ".join(details)
+    for expected in (
+        "attribute .REGISTRY assigned in widen",
+        "setattr() on 'REGISTRY' in widen",
+        "item ['REGISTRY'] assigned in widen",
+        "attribute .active_registry assigned in swap",
+        "REGISTRY assigned in <module>: only registry.py binds it",
+        "active_registry defined in <module>: only toolplugin.py binds it",
+        "REGISTRY imported from op06d.toolplugin as in <module>",
+    ):
+        assert expected in joined, expected
+    assert not [d for d in details if "from op06d.registry import REGISTRY" in d]
+    # in its own module, one module-level binding is the registry itself
+    assert not check_registry_binding(ast.parse("REGISTRY = Registry(())\n"), "registry.py")
+    twice = ast.parse("REGISTRY = Registry(())\nREGISTRY = Registry(())\n")
+    _annotate(twice, None, "", None)
+    assert _details(check_registry_binding(twice, "registry.py"), REGISTRY_BINDING) == [
+        "REGISTRY is bound 2 times"]
+    nested = ast.parse("def f():\n    global REGISTRY\n    REGISTRY = None\n")
+    _annotate(nested, None, "", None)
+    assert len(_details(check_registry_binding(nested, "registry.py"), REGISTRY_BINDING)) == 2
+
+
 def test_fixture_registry_loader_second_entry_is_caught():
     slot = _literal(_fixture("registry_loader_second_entry.py"), "REGISTRY_LOADER_SLOT")
     details = _details(check_registry_loader_slot(slot, "registry_loader_second_entry.py"), REGISTRY_SLOT)
@@ -1556,7 +1670,7 @@ def _fixture_filename(name: str) -> str:
 def _all_checks(tree: ast.Module, name: str) -> list[Violation]:
     found = check_process(tree, name) + check_wrapper_references(tree, name) + check_raw_tool_use(tree, name)
     found += check_network(tree, name) + check_tool_runner(tree, name)
-    found += check_toolbox_use(tree, name)[0]
+    found += check_toolbox_use(tree, name)[0] + check_registry_binding(tree, name)
     if any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "REGISTRY_LOADER_SLOT"
                                              for t in n.targets) for n in tree.body):
         found += check_registry_loader_slot(_literal(tree, "REGISTRY_LOADER_SLOT"), name)
@@ -1577,7 +1691,7 @@ def test_every_fixture_fails_at_least_one_check(path):
 
 
 def test_fixtures_exist():
-    assert len(list(FIXTURES.glob("*.py"))) >= 20
+    assert len(list(FIXTURES.glob("*.py"))) >= 22
     assert (FIXTURES / POSITIVE_FIXTURE).exists() and (FIXTURES / "layout_other_subpackage").is_dir()
 
 

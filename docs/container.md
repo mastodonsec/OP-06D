@@ -7,16 +7,20 @@ in the isolated lab:
 |---|---|
 | nmap | 7.93 (Debian package `7.93+dfsg1-1`) |
 | tini | Debian package `0.19.0-1+b3`, the container's init |
+| httpx | v1.13.1, ProjectDiscovery's HTTP(S) prober, at `/usr/local/bin/httpx` (`OP06D_HTTPX`) |
 | nuclei | v3.11.1 |
 | nuclei-templates | v10.5.1, at `/opt/nuclei-templates`, read-only |
 | Python dependencies | hash-pinned from `uv.lock`, including the hosted LLM provider (`llm-anthropic`) and PDF reports (weasyprint) |
 
 It is built for `linux/amd64` and `linux/arm64` from the repository
 `Dockerfile`; the lab's scanner is the same image plus test tools (see the lab
-runbook, [lab/RUNBOOK.md](../lab/RUNBOOK.md)). It fetches nothing at run time: nuclei's
-update check is off and the template set is read-only.
+runbook, [lab/RUNBOOK.md](../lab/RUNBOOK.md)). The httpx and nuclei release zips
+are checked against the SHA-256 in each release's checksums file during the build,
+and the build checks that the httpx binary is ProjectDiscovery's at the pinned
+version. It fetches nothing at run time: the httpx and nuclei update checks are
+off and the template set is read-only.
 
-Tags: `<version>` and `<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`. Pin by digest
+Tags: `<version>` and `<version>-nmap7.93-httpx1.13.1-nuclei3.11.1-tpl10.5.1`. Pin by digest
 (`ghcr.io/mastodonsec/op06d@sha256:...`) and verify the signature first (see
 [Verify the image](#verify-the-image)).
 
@@ -28,8 +32,8 @@ Tags: `<version>` and `<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`. Pin by digest
   same preview, asks EXIT / RUN NOW and, on RUN NOW, runs it. The
   entrypoint is `/usr/bin/tini -- op06d`: tini is PID 1, passes SIGINT (Ctrl+C on an
   attached `docker run`) and SIGTERM (`docker stop`) on to op06d, and reaps the tool
-  processes. op06d handles both signals the same way: it stops the running nmap or
-  nuclei process, closes the run as `interrupted`, writes the partial report and
+  processes. op06d handles both signals the same way: it stops the running nmap,
+  httpx or nuclei process, closes the run as `interrupted`, writes the partial report and
   exits with 130 (SIGINT) or 143 (SIGTERM), well inside `docker stop`'s default
   10 seconds; `docker stop -t <seconds>` allows longer, for a PDF report. A second
   signal makes it exit at once and leaves the run `running`; `op06d runs --close`
@@ -38,9 +42,9 @@ Tags: `<version>` and `<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`. Pin by digest
   [Stopping a run](operator-runbook.md#stopping-a-run) and
   [Closing a run left running](operator-runbook.md#closing-a-run-left-running).
 - **Baked toolchain.** `op06d run` (and `op06d plan`) uses the image's template
-  directory, and `run` records the image's nmap, nuclei and template versions in the report, so you
-  pass none of `--template-dir`, `--templates-pin`, `--nmap-version`,
-  `--nuclei-version`. A flag that names something else is refused (the report
+  directory, and `run` records the image's nmap, httpx, nuclei and template versions in the
+  report, so you pass none of `--template-dir`, `--templates-pin`, `--nmap-version`,
+  `--httpx-version`, `--nuclei-version`. A flag that names something else is refused (the report
   must not claim versions that did not run).
 - **Non-root.** The image runs as uid 10001 by default; on Linux run it as your
   own user (`--user`).
@@ -217,7 +221,7 @@ and the provenance with `--format '{{ json (index .Provenance "linux/amd64") }}'
 ## Licenses in the image
 
 `/usr/share/doc/op06d/licenses/`: OP-06D (AGPL-3.0-or-later), nmap (the
-Debian copyright file, NPSL), nuclei and nuclei-templates (MIT). The Python
+Debian copyright file, NPSL), httpx, nuclei and nuclei-templates (MIT). The Python
 dependencies' licenses are in their `dist-info` directories under `/opt/op06d`.
 
 ## Building it yourself

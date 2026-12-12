@@ -43,7 +43,7 @@ from typing import Callable, Sequence
 
 DEFAULT_COMPOSE = "lab/docker-compose.yml"
 DEFAULT_PROJECT = "rc-lab"
-CONTROL_IMAGE = "op06d-lab-scanner:nmap-7.93-nuclei-3.11.1-templates-10.5.1"
+CONTROL_IMAGE = "op06d-lab-scanner:nmap-7.93-httpx-1.13.1-nuclei-3.11.1-templates-10.5.1"
 CONTROL_URL = "https://example.com"
 SCANNER_SERVICE = "scanner"
 IN_SCANNER_SCRIPT = "/lab/check_isolation.sh"

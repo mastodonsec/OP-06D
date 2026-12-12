@@ -66,6 +66,11 @@ class PlanStep:
 
 
 Normalizer = Callable[..., tuple[list[Any], list[Any]]]
+# What one finding shows of an HTTP response on its host and port: "scheme"
+# ("http" or "https"), "port" (int), and when the tool records them "status"
+# (int) and "location" (the Location header, never followed); "panel" (bool)
+# when the finding is a login or administration panel.
+HttpObservation = Mapping[str, Any]
 FindingView = Callable[[str, "int | None", "str | None", dict[str, Any]],
                        tuple[str, list[tuple[str, str]], dict[str, Any]]]
 
@@ -83,7 +88,10 @@ class ToolPlugin:
     from the coverage facts the tool recorded).
 
     Optional: ``plan_steps`` for the fixed planner; ``status_causes`` (plain
-    words for the tool's own failure statuses); ``once_per_run_issue_kinds``
+    words for the tool's own failure statuses); ``refusal_limitations`` (a
+    refusal code the tool gives before it runs, such as ``no_open_ports``,
+    and the Limitations entry kind the report lists it under);
+    ``once_per_run_issue_kinds``
     (issues the report lists once however many actions stored them);
     ``stderr_issue_kind`` (the issue that keeps the tool's raw stderr as
     evidence); ``skipped_hosts`` (``(issue kind, detail) -> hosts`` the tool
@@ -96,8 +104,10 @@ class ToolPlugin:
     ``version_keys`` (the run's recorded tool versions it shows, the first
     being its own version) and ``version_display`` (its Methodology line);
     ``severity_source`` with ``severity_rule_keys`` and ``severity_rule``
-    (its rules in the severity mapping); ``decline_examples`` (louder variants
-    the LLM planner is told not to propose after a decline)."""
+    (its rules in the severity mapping); ``http_observation`` (what one of its
+    findings shows of an HTTP response, for the run-level cleartext-HTTP
+    rules); ``decline_examples`` (louder variants the LLM planner is told not
+    to propose after a decline)."""
 
     name: str
     plan_order: int
@@ -107,6 +117,7 @@ class ToolPlugin:
     coverage_text: Callable[["Mapping[str, Any] | None"], str]
     plan_steps: tuple[PlanStep, ...] = ()
     status_causes: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
+    refusal_limitations: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
     once_per_run_issue_kinds: frozenset[str] = frozenset()
     stderr_issue_kind: str | None = None
     skipped_hosts: Callable[[str, str], "str | None"] | None = None
@@ -122,12 +133,14 @@ class ToolPlugin:
     severity_source: str | None = None
     severity_rule_keys: tuple[str, ...] = ()
     severity_rule: Callable[[dict, str, dict], Any] | None = None
+    http_observation: Callable[[Any], "HttpObservation | None"] | None = None
     decline_examples: str | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.isidentifier():
             raise ValueError(f"plugin name {self.name!r} must be a non-empty identifier")
         object.__setattr__(self, "status_causes", MappingProxyType(dict(self.status_causes)))
+        object.__setattr__(self, "refusal_limitations", MappingProxyType(dict(self.refusal_limitations)))
         for key in ("plan_steps", "toolchain_keys", "version_keys", "severity_rule_keys"):
             object.__setattr__(self, key, tuple(getattr(self, key)))
         for step in self.plan_steps:
@@ -189,6 +202,17 @@ class Registry:
             if status in p.status_causes:
                 return p.status_causes[status]
         return None
+
+    def refusal_limitation(self, tool: object, reason: str) -> tuple[str, str] | None:
+        """``(issue kind, text)`` for an action of ``tool`` refused before it
+        ran with ``deny: <code>: <text>``, when ``tool``'s plugin lists
+        ``<code>`` in its ``refusal_limitations``; else None."""
+        plugin = self.get(tool)
+        if plugin is None or not reason.startswith("deny: "):
+            return None
+        code, _, text = reason[len("deny: "):].partition(": ")
+        kind = plugin.refusal_limitations.get(code)
+        return (kind, text.strip()) if kind and text.strip() else None
 
     def once_per_run_issue_kinds(self) -> frozenset[str]:
         return frozenset().union(*(p.once_per_run_issue_kinds for p in self._plugins))

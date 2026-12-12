@@ -482,8 +482,8 @@ shipped with the package, raises a few of them to the severity they are
 usually reported at, and maps two more nuclei tags to a category.
 Normalization applies it (`op06d.normalize`), after the false-positive list:
 a suppressed result is never mapped. The same file holds the nmap rules that
-rate web services served over HTTP without TLS; they also read nuclei
-results and are described in
+rate web services served over HTTP without TLS; they also read httpx and
+nuclei results and are described in
 [nmap-tool.md](nmap-tool.md#output) under "Web services served over HTTP
 without TLS".
 

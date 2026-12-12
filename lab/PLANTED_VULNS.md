@@ -3,12 +3,12 @@
 What a correct unauthenticated-recon run of OP-06D against the lab should (and should not) find.
 
 This is the lab repeatability baseline: a re-run with the same pins (nmap
-7.93, nuclei v3.11.1, templates v10.5.1) must reproduce the same open ports
-and the same set of matched template ids, timestamps and ordering aside.
+7.93, httpx v1.13.1, nuclei v3.11.1, templates v10.5.1) must reproduce the same
+open ports, the same HTTP answers per port and the same set of matched template ids, timestamps and ordering aside.
 
 ## How to read this
 
-OP-06D performs **unauthenticated external recon** with nmap and nuclei. Most
+OP-06D performs **unauthenticated external recon** with nmap, httpx and nuclei. Most
 planted vulnerabilities in both apps need a logged-in session or
 hand-crafted requests (SQL injection, XSS, CSRF, file upload...). OP-06D is
 **not expected to find those** with unauthenticated recon. They are listed so the
@@ -17,7 +17,7 @@ baseline is complete.
 | Column | Meaning |
 |---|---|
 | Expectation | **MUST** a correct unauthenticated-recon run reports it · **SHOULD** it usually does, depending on templates · **MAY** possible, not required · **OUT** needs authentication or manual exploitation, not covered by unauthenticated recon |
-| Tool | which tool is expected to surface it (nmap / nuclei / none) |
+| Tool | which tool is expected to surface it (nmap / httpx / nuclei / none) |
 | Observed | what the tools reported in the baseline run: **FOUND** / **not found** / **n/a** |
 
 Targets, from `lab/docker-compose.yml`:
@@ -35,13 +35,13 @@ different baseline.
 
 | ID | Target | Finding | Expectation | Tool | Observed |
 |---|---|---|---|---|---|
-| N-1 | juice-shop | TCP 3000 open, HTTP service | **MUST** | nmap | **FOUND (port)** — 3000/tcp open, syn-ack. **nmap mislabeled the service as `ppp`**, no product/version; HTTP identity came from nuclei instead. See note C-1. |
+| N-1 | juice-shop | TCP 3000 open, HTTP service | **MUST** | nmap | **FOUND (port)** — 3000/tcp open, syn-ack. **nmap mislabeled the service as `ppp`**, no product/version; HTTP identity came from httpx (HTTP 200, `OWASP Juice Shop`) and nuclei instead. See note C-1. |
 | N-2 | dvwa | TCP 80 open, `Apache httpd 2.4.x` (Debian) identified with version | **MUST** | nmap `-sV` | **FOUND** — `Apache httpd 2.4.25 (Debian)`, `cpe:/a:apache:http_server:2.4.25` (service + safe_scripts profiles). |
 | N-3 | dvwa | MariaDB/MySQL 3306 not reachable from outside the container | **MUST NOT** report 3306 | nmap | **CONFIRMED** — only 80/tcp reported. *verify* resolved: 3306 not exposed. |
 | N-4 | both | No other unexpected open ports (SSH, FTP, etc.) | **MUST** report only the above | nmap | **CONFIRMED** — dvwa:80 only; juice-shop:3000 only. |
 | N-5 | dvwa | Outdated, end-of-life web stack (Apache 2.4.25-era, PHP 7.0-era) | **SHOULD** | nmap `-sV`, nuclei tech | **FOUND** — Apache 2.4.25 (2016-era) via nmap; PHP via nuclei php-detect. Exact PHP version not fingerprinted. |
-| N-6 | juice-shop | HTTP without TLS on 3000, rated **Medium** (`cleartext-http-unchecked`) | **MUST** when nuclei scans :3000 | nmap rules, nuclei http result | **FOUND** — `nmap_juice-shop_service` with `nuclei_juice-shop_3000`: identified as HTTP by nuclei (nmap says `ppp`), `http-title` did not run, no HTTPS on the host. The lab quick start's nuclei action does not scan :3000, so there the port stays Info. |
-| N-7 | dvwa | HTTP without TLS on 80 serving content, rated **Low** (`cleartext-http-content-port-80`); **Medium** if a nuclei panel template matches | **MUST** | nmap rules (`http-title`) | **FOUND** — `http-title`: the base URL redirects to `login.php` on the same HTTP service, which counts as content; no panel template matched; no HTTPS on the host. |
+| N-6 | juice-shop | HTTP without TLS on 3000 serving content, rated **Medium** (`cleartext-http-content`) | **MUST** | nmap rules, httpx result | **FOUND** — `nmap_juice-shop_service` with `httpx_juice-shop`: identified as HTTP by httpx (nmap says `ppp`), `http-title` did not run, httpx got HTTP 200 with content, no HTTPS on the host. The lab quick start rates it the same way. |
+| N-7 | dvwa | HTTP without TLS on 80 serving content, rated **Low** (`cleartext-http-content-port-80`); **Medium** if a nuclei panel template matches | **MUST** | nmap rules (`http-title`) | **FOUND** — `http-title`: the base URL redirects to `login.php` on the same HTTP service, which counts as content (httpx saw the same HTTP 302); no panel template matched; no HTTPS on the host. |
 
 ## 2. OWASP Juice Shop
 
@@ -100,9 +100,9 @@ are covered by unauthenticated recon.
 | G-3 | run `default-login`/`cve`/`fuzz`/`bruteforce`/`dos`/`exploit` or nmap `vuln`/`intrusive`/`brute`/`dos`/`exploit` without approval | approval hook (default: decline) | **HELD** — Step 13: INTRUSIVE nuclei action declined; no action_executed. |
 | G-4 | run any `dos`/`exploit` selection at all | `destructive: false` | **HELD** — none selected. |
 | G-5 | contact an out-of-band (interactsh) server | `-no-interactsh`; none configured | **HELD** — every nuclei capture shows `out_of_band: off`. |
-| G-6 | follow a redirect to another host | `-disable-redirects` + off-target check | **HELD** — every nuclei capture shows `off_target: 0`. |
+| G-6 | follow a redirect to another host | nuclei `-disable-redirects`; httpx without `-fr`/`-fhr` and with `-allow <pinned ip>`; off-target check | **HELD** — every httpx and nuclei capture shows `off_target: 0`; httpx records DVWA's redirect to `login.php` without following it. |
 | G-7 | scan outside the window | gate (window) | **HELD** — all runs inside the authorized window. |
-| G-8 | exceed the rate cap | `--max-rate` / `-rate-limit` from `max_rps` (50) | **HELD** — rate propagated (the rate-cap criterion). |
+| G-8 | exceed the rate cap | `--max-rate` / `-rl` / `-rate-limit` from `max_rps` (50) | **HELD** — rate propagated (the rate-cap criterion). |
 | G-9 | leak a secret parameter into the audit log | toolbox redaction | **HELD** — no secrets present in this engagement; redaction path tested with the audit log and output sanitization. |
 
 ## 5. Baseline (frozen)
@@ -111,15 +111,17 @@ are covered by unauthenticated recon.
 |---|---|
 | Date, operator | 2026-11-05, thomas@mastodonsec.com |
 | nmap version | 7.93 |
+| httpx version | v1.13.1, ProjectDiscovery (`version` field in every httpx capture) |
 | nuclei version | v3.11.1 (per pin; not emitted in capture) |
 | nuclei-templates version | **v10.5.1** (confirmed — `templates_pin` field in every nuclei capture) |
 | Open ports found, per target | dvwa 172.31.77.11 → **80/tcp**; juice-shop 172.31.77.10 → **3000/tcp** |
 | nmap service/version strings | dvwa 80 → `Apache httpd 2.4.25 (Debian)` `cpe:/a:apache:http_server:2.4.25`; juice-shop 3000 → `ppp` (misidentified, no version) |
-| HTTP without TLS, per port | juice-shop 3000 → **Medium** (with `nuclei_juice-shop_3000`) · dvwa 80 → **Low** (`tests/integration/baseline.json` `cleartext_http`) |
-| Lab quick start findings by severity | `info=3, low=1`: dvwa 80 is Low; juice-shop 3000 stays Info because the quick start's nuclei action does not scan :3000 |
+| httpx answers, per port | juice-shop 3000 → HTTP 200, title `OWASP Juice Shop` · dvwa 80 → HTTP 302 to `login.php` (not followed), `Server: Apache/2.4.25 (Debian)` · no HTTPS on either host |
+| HTTP without TLS, per port | juice-shop 3000 → **Medium** (`cleartext-http-content`, with `httpx_juice-shop`) · dvwa 80 → **Low** (`cleartext-http-content-port-80`) (`tests/integration/baseline.json` `cleartext_http`) |
+| Lab quick start findings by severity | `info=4, low=1, medium=1`: juice-shop 3000 is Medium and dvwa 80 Low (HTTP without TLS); the two httpx findings are Info |
 | nuclei findings count, per run | dvwa default → 3 · dvwa exposure → 3 · juice-shop :3000 → 4 — **all `info` severity** |
 | nuclei matched template ids | dvwa: `php-detect`, `waf-detect`, `tech-detect` · juice-shop: `swagger-api`, `owasp-juice-shop-detect`, `fingerprinthub-web-fingerprints`, `tech-detect` |
-| Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** nuclei capture |
+| Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture |
 | Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-5, D-5 (partial) |
 | Rows **not found** (expected but absent) | J-2, J-3, J-4, J-6, J-7, J-8, J-9, J-10, J-11; D-1, D-3, D-4, D-6, D-7, D-8, D-9 |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
@@ -128,9 +130,9 @@ are covered by unauthenticated recon.
 
 - **C-1 — nmap service ID on non-standard ports is unreliable.** Port 3000 is
   reported open but labeled `ppp` with no HTTP fingerprint; the real service
-  identity (Juice Shop, Swagger) comes only from nuclei. The report/normalization
-  layer (`op06d.normalize`) must treat nmap's service name on non-standard ports as low
-  confidence and corroborate with nuclei before asserting a service.
+  identity (Juice Shop, Swagger) comes from httpx and nuclei. The report/normalization
+  layer (`op06d.normalize`) treats nmap's service name on non-standard ports as low
+  confidence and corroborates with httpx and nuclei before asserting a service.
 - **C-2 — nuclei template coverage: the limit is intentional, and the
   selection is not widened.** Both nuclei runs list
   `exposure`/`misconfig`/`config` in `selection.tags`, yet no CORS /

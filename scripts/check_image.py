@@ -5,7 +5,7 @@
     python scripts/check_image.py op06d:dev [--platform linux/arm64]
 
 Checks, each in a throwaway container with no network:
-  * `op06d version` runs and prints the baked nmap, nuclei and template pins;
+  * `op06d version` runs and prints the baked nmap, httpx, nuclei and template pins;
   * the image runs as a non-root user;
   * no environment variable in the image has a secret-like name;
   * no key-shaped string (API key, private key) under the paths the image adds
@@ -23,7 +23,7 @@ import json
 import subprocess
 import sys
 
-EXPECTED_PINS = ("nmap 7.93", "nuclei 3.11.1", "nuclei-templates v10.5.1")
+EXPECTED_PINS = ("nmap 7.93", "httpx 1.13.1 (ProjectDiscovery)", "nuclei 3.11.1", "nuclei-templates v10.5.1")
 TINI_ENTRYPOINT = ["/usr/bin/tini", "--", "op06d"]
 SECRET_NAME = r"(?i)(api_?key|token|secret|passw|credential)"
 SCANNED = ("/opt/op06d", "/usr/share/op06d", "/usr/share/doc/op06d", "/work", "/usr/lib/op06d")

@@ -22,6 +22,7 @@ from op06d.activity import ActivityEvent, ActivityStream, clean
 from op06d.audit import AuditEntry, read_log
 from op06d.cli import main, run_engagement
 from op06d.llm import LLMSettings
+from op06d.nmap_tool import NmapTool
 from op06d.redaction import clear_registered_secrets
 from op06d.toolchain import TOOLCHAIN_ENV
 from op06d.tools import Risk, ToolAction, ToolOutput
@@ -71,6 +72,8 @@ class FakeTool:
         self.signal_on_call = signal_on_call
         self.calls = []
 
+    open_tcp_ports = staticmethod(NmapTool.open_tcp_ports)
+
     def risk_for(self, parameters):
         return Risk.INTRUSIVE if parameters.get("profile") == "aggressive" else Risk.ACTIVE_RECON
 
@@ -94,6 +97,18 @@ class FakeTool:
             "summary": {"hosts_up": 1, "hosts_down": 0, "hosts_total": 1, "elapsed_seconds": 0.1},
         }
         return ToolOutput(findings, raw=f"<raw {self.banner}/>", status="ok")
+
+
+class FakeProbe:
+    """httpx as the toolbox sees it: no parameters, ports from the run."""
+
+    name, description, risk, destructive = "httpx", "fake httpx", Risk.ACTIVE_RECON, False
+    allowed_parameters = frozenset()
+    open_ports_from_run = "probe the open TCP ports nmap found for this address in this run"
+
+    def run(self, target, parameters, *, hostname=None, deadline=None, open_ports=()):
+        return ToolOutput({"scanner": "httpx", "target": target, "results": [], "summary": {}},
+                          raw="", status="ok")
 
 
 class ScriptLLM:
@@ -198,7 +213,7 @@ def test_fixed_planner_stream_has_every_event_in_order(tmp_path):
     assert all(LINE.match(ln) for ln in lines), lines
     assert f"run      {summary.run_id} engagement=stream-test planner=fixed" in lines[0]
     assert "max_rps=50" in lines[0] and "window-end=" in lines[0]
-    assert lines[1].endswith("plan     3 nmap + 0 nuclei")
+    assert lines[1].endswith("plan     3 nmap + 0 httpx + 0 nuclei")
     assert re.search(r"brief    RUN NOW from --run-now: 3 action\(s\), plan sha256 [0-9a-f]{12}$", lines[2])
     assert "[1/3] nmap 203.0.113.5 ports=22 risk=ACTIVE_RECON" in lines[4]
     assert re.search(r"done     \[1/3\] nmap ok \d+s findings: info=1$", lines[5])
@@ -437,7 +452,7 @@ def test_stop_line_on_stderr_uses_the_stream_colour(monkeypatch, tty, environ, c
 # --- the CLI: default stream, --quiet, --activity jsonl ---------------------------------------
 
 def _cli(tmp_path, monkeypatch, capsys, *extra):
-    tools = [FakeTool("nmap"), FakeTool("nuclei")]
+    tools = [FakeTool("nmap"), FakeProbe(), FakeTool("nuclei")]
     monkeypatch.setattr(cli, "default_tools", lambda eng, **kw: tools)
     rc = main(["run", "--run-now", "--engagement", str(_engagement(tmp_path)), "--out", str(tmp_path / "o"),
                "--non-interactive", *extra])
@@ -455,7 +470,7 @@ BRIEF_LAST = ("RUN NOW runs these actions in this order; each is decided again w
 def _without_brief(lines):
     """The lines without the run brief, asserted to be one plain block."""
     start, end = lines.index(BRIEF_FIRST), lines.index(BRIEF_LAST)
-    assert start < end and "2 actions: 2 allowed, 0 need approval, 0 refused, 0 denied at the gate"         in lines[start:end]
+    assert start < end and "3 actions: 3 allowed, 0 need approval, 0 refused, 0 denied at the gate"         in lines[start:end]
     return lines[:start] + lines[end + 1:]
 
 
@@ -464,10 +479,10 @@ def test_quiet_prints_only_the_startup_lines_the_brief_and_the_summary(tmp_path,
     assert rc == 0
     assert lines[2] == BRIEF_FIRST
     lines = _without_brief(lines)
-    assert SUMMARY_START.match(lines[0]) and lines[1] == "plan: 1 nmap + 1 nuclei"
+    assert SUMMARY_START.match(lines[0]) and lines[1] == "plan: 1 nmap + 1 httpx + 1 nuclei"
     assert lines[2] == "brief: RUN NOW from --run-now"
     assert lines[3] == lines[0] and lines[4] == "status: completed"
-    assert lines[5] == "actions: executed=2 denied=0 declined=0 tool_errors=0"
+    assert lines[5] == "actions: executed=3 denied=0 declined=0 tool_errors=0"
     assert lines[-1].startswith("audit log:") and not any(LINE.match(ln) for ln in lines)
 
 
@@ -493,7 +508,9 @@ def test_jsonl_prints_one_json_object_per_event(tmp_path, monkeypatch, capsys):
     assert [e["line_no"] for e in brief] == list(range(1, len(brief) + 1))
     events = [e for e in every if e not in brief]
     assert [e["kind"] for e in events] == ["run", "plan", "brief", "gate", "start", "done", "gate", "start",
-                                           "done", "report"]
+                                           "done", "gate", "start", "done", "report"]
+    # httpx's start line names the ports it was given (nmap found 80 open), not "defaults"
+    assert events[7]["tool"] == "httpx" and events[7]["text"].endswith(" open_tcp_ports=80 risk=ACTIVE_RECON")
     assert events[2]["outcome"] == "run_now" and events[2]["answered_by"] == "--run-now"
     for e in events:
         assert {"ts", "kind", "source", "audit_seq", "audit_event", "outcome", "text"} <= set(e)

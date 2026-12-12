@@ -66,6 +66,11 @@ def template_ids(nuclei_findings: dict) -> set:
     return {f["template_id"] for f in nuclei_findings["findings"]}
 
 
+def web_ports(httpx_findings: dict) -> dict:
+    """What httpx saw per probed port that answered: {port: {scheme, status_code, ...}}."""
+    return {str(r["port"]): r for r in httpx_findings["results"] if r.get("answered")}
+
+
 def assert_runs_against_baseline(summary: dict, baseline: dict) -> None:
     runs_by_name = {row["name"]: row for row in summary["runs"]}
     for name, expected in baseline["runs"].items():
@@ -80,6 +85,18 @@ def assert_runs_against_baseline(summary: dict, baseline: dict) -> None:
             for port_str, expected_svc in expected.get("service_strings", {}).items():
                 svc = service_string(findings, int(port_str))
                 _check(svc == expected_svc, f"{name}: port {port_str} service {svc!r} != {expected_svc!r}")
+        elif expected["tool"] == "httpx":
+            _check(findings["ports"] == expected["ports"],
+                   f"{name}: probed ports {findings['ports']} != {expected['ports']} (the nmap rows' open ports)")
+            seen = web_ports(findings)
+            _check(set(seen) == set(expected["web"]), f"{name}: HTTP(S) ports {sorted(seen)} != {sorted(expected['web'])}")
+            for port_str, fields in expected["web"].items():
+                got = {k: seen[port_str].get(k) for k in fields}
+                _check(got == fields, f"{name}: port {port_str} {got} != {fields}")
+            _check(findings["summary"]["off_target"] == 0, f"{name}: off_target must be 0")
+            _check(findings["coverage"]["follows_redirects"] is False, f"{name}: redirects must not be followed")
+            _check(findings.get("target_hostname") == expected["hostname_target"],
+                   f"{name}: target_hostname missing/wrong for a hostname target")
         else:
             ids = template_ids(findings)
             _check(ids == set(expected["template_ids"]), f"{name}: template ids {ids} != {expected['template_ids']}")
@@ -125,13 +142,16 @@ def assert_scan_summary(summary: dict, baseline: dict) -> None:
 
 
 def fingerprint(summary: dict) -> dict:
-    """The repeatability fingerprint: open ports per nmap row, matched
-    template ids per nuclei row."""
+    """The repeatability fingerprint: open ports per nmap row, scheme and
+    status per HTTP(S) port per httpx row, matched template ids per nuclei row."""
     out = {}
     for row in summary["runs"]:
         findings = row["findings"]
         if row["tool"] == "nmap":
             out[row["name"]] = {"ports": sorted(open_ports(findings))}
+        elif row["tool"] == "httpx":
+            out[row["name"]] = {"web": {p: [r.get("scheme"), r.get("status_code")]
+                                        for p, r in sorted(web_ports(findings).items())}}
         else:
             out[row["name"]] = {"template_ids": sorted(template_ids(findings))}
     return out

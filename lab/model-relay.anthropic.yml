@@ -27,7 +27,7 @@ name: rc-lab
 
 services:
   scanner:
-    image: op06d-lab-scanner:nmap-7.93-nuclei-3.11.1-templates-10.5.1   # the base lab scanner, unchanged
+    image: op06d-lab-scanner:nmap-7.93-httpx-1.13.1-nuclei-3.11.1-templates-10.5.1   # the base lab scanner, unchanged
     extra_hosts:
       - "api.anthropic.com:172.31.78.2"
     networks:
