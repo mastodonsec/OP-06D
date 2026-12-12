@@ -74,10 +74,13 @@ PROJECT = "rc-lab"
 SCANNER_IMAGE = "op06d-lab-scanner:nmap-7.93-httpx-1.13.1-nuclei-3.11.1-templates-10.5.1"
 
 sys.path.insert(0, str(LAB_DIR))
+sys.path.insert(0, str(ROOT / "src"))
 import check_isolation  # noqa: E402
 import lab_asserts  # noqa: E402
 import lab_stack as stack  # noqa: E402
 from scan_driver import RUNS, isolation_failure_reason  # noqa: E402
+
+from op06d.plugins.httpx_identity import projectdiscovery_httpx_version  # noqa: E402
 
 PASS, FAIL, NEEDS_REVIEW, SKIP = "PASS", "FAIL", "NEEDS-REVIEW", "SKIP"
 EXIT_OK, EXIT_FAIL, EXIT_ISOLATION, EXIT_SKIPPED = 0, 1, 2, 3
@@ -155,12 +158,10 @@ def parse_versions(lab_versions: str, nmap_out: str, nuclei_out: str, httpx_out:
     nuclei_ver = nuclei_bin.group(1) if nuclei_bin else None
     if nuclei_ver and not nuclei_ver.startswith("v"):
         nuclei_ver = "v" + nuclei_ver
-    # ProjectDiscovery's httpx names projectdiscovery.io in its -version banner.
-    httpx_bin = re.search(r"Current Version:\s*v?(\d+\.\d+\.\d+)", httpx_out)
     return {
         "lab_versions": kv,
         "nmap": nmap_bin.group(1) if nmap_bin else None,
-        "httpx": httpx_bin.group(1) if httpx_bin and "projectdiscovery.io" in httpx_out else None,
+        "httpx": projectdiscovery_httpx_version(httpx_out),
         "nuclei": nuclei_ver,
         "templates": kv.get("nuclei-templates"),
     }

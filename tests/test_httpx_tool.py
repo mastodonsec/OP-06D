@@ -46,14 +46,10 @@ DVWA = (FIXTURES / "httpx_dvwa.jsonl").read_text(encoding="utf-8")
 CROSS = (FIXTURES / "httpx_cross_host_redirect.jsonl").read_text(encoding="utf-8")
 TLS = (FIXTURES / "httpx_tls.jsonl").read_text(encoding="utf-8")
 HTTPX = "/usr/local/bin/httpx"
-# What ProjectDiscovery's httpx prints for -version (on stderr), from the image.
-PD_VERSION = (
-    "\n    __    __  __       _  __\n   / /_  / /_/ /_____ | |/ /\n  / __ \\/ __/ __/ __ \\|   /\n"
-    " / / / / /_/ /_/ /_/ /   |\n/_/ /_/\\__/\\__/ .___/_/|_|\n             /_/\n\n"
-    "\t\tprojectdiscovery.io\n\n[INF] Current Version: v1.13.1\n"
-)
-# What the Python HTTP library's command-line client prints instead.
-PYTHON_HTTPX_VERSION = "HTTPX 0.28.1\n"
+# What ProjectDiscovery's httpx v1.13.1 prints for -version (on stderr), from the image.
+PD_VERSION = (FIXTURES / "httpx_version_projectdiscovery.txt").read_text(encoding="utf-8")
+# What the Python HTTP library's command-line client prints for the same argv.
+PYTHON_HTTPX_VERSION = (FIXTURES / "httpx_version_python_cli.txt").read_text(encoding="utf-8")
 
 
 class Runner:

@@ -511,8 +511,9 @@ The hash and file count are those of the pinned v10.5.1 set and are the same
 on every run; a different value means the template set on disk is not the
 one validated.
 
-Save to `lab/captures/versions.txt`. Confirm: nmap 7.93, httpx v1.13.1 with
-`projectdiscovery.io` in its banner (not the Python library's `httpx` command),
+Save to `lab/captures/versions.txt`. Confirm: nmap 7.93, httpx v1.13.1, with a banner line that is exactly
+`projectdiscovery.io` and the line `[INF] Current Version: v1.13.1` (not the Python
+library's `httpx` command),
 nuclei v3.11.1, templates v10.5.1. Fill these into `lab/PLANTED_VULNS.md` section 5. (`nuclei -version` may
 print to stderr and may mention an update check: note anything it says about
 networking.)

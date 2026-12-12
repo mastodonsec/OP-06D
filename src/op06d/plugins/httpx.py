@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from op06d.engagement import Engagement
+from op06d.plugins import httpx_identity
 from op06d.normalize import (
     Asset,
     Category,
@@ -96,7 +97,6 @@ RETRIES = 1
 # Fixed costs of one call: the version check and httpx's own start-up.
 STARTUP_SECONDS = 15
 IDENTITY_TIMEOUT_S = 30
-_VERSION_RE = re.compile(r"Current Version:\s*v?(\d+\.\d+\.\d+\S*)")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _LOG_LEVEL_RE = re.compile(r"\[(FTL|ERR)\]\s*(.*)")
 
@@ -346,12 +346,12 @@ class HttpxTool:
             proc = self._runner(self.version_argv(httpx), IDENTITY_TIMEOUT_S, env=env)
         except subprocess.TimeoutExpired:
             return None, f"{httpx} -version did not answer within {IDENTITY_TIMEOUT_S}s"
-        text = _ANSI_RE.sub("", (proc.stdout + proc.stderr).decode("utf-8", errors="replace"))
-        m = _VERSION_RE.search(text)
-        if proc.returncode != 0 or not m or "projectdiscovery" not in text.lower():
-            return None, (f"{httpx} is not ProjectDiscovery's httpx (its -version output does not name "
-                          "projectdiscovery.io and a version); refusing to run")
-        return m.group(1), ""
+        version = httpx_identity.projectdiscovery_httpx_version(
+            (proc.stdout + proc.stderr).decode("utf-8", errors="replace"))
+        if proc.returncode != 0 or version is None:
+            return None, (f"{httpx} is not ProjectDiscovery's httpx (its -version output has no "
+                          "projectdiscovery.io banner line and Current Version line); refusing to run")
+        return version, ""
 
     def _run(self, target: str, parameters: Mapping[str, Any], hostname: str | None,
              deadline: datetime | None, open_ports: Sequence[int]) -> ToolOutput:

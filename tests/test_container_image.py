@@ -124,7 +124,11 @@ def test_httpx_is_projectdiscoverys_checked_at_build_and_named_by_path():
     assert "https://github.com/projectdiscovery/httpx/releases/download/v${HTTPX_VERSION}/" in fetch
     product = DOCKERFILE.split("AS product", 1)[1].split("AS lab", 1)[0]
     assert "COPY --from=fetch /out/bin/httpx /usr/local/bin/httpx" in product
-    assert 'grep -q "projectdiscovery.io"' in product and "Current Version: v${HTTPX_VERSION}" in product
+    # The same identity rule as the plugin and the lab, with the pinned version.
+    assert ("/usr/local/bin/httpx -version -disable-update-check -no-color 2>&1" in product
+            and "from op06d.plugins.httpx_identity import projectdiscovery_httpx_version" in product
+            and '"${HTTPX_VERSION}"' in product)
+    assert "grep -q \"projectdiscovery" not in product
     # The image's venv puts its own bin first on PATH; the wrapper uses this path, not PATH.
     assert "OP06D_HTTPX=/usr/local/bin/httpx" in product
     assert '"httpx": "%s"' in product

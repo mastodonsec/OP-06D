@@ -160,8 +160,8 @@ RUN chmod 0644 /usr/share/doc/op06d/LICENSE /usr/share/doc/op06d/NOTICE \
 # no NET_ADMIN.)
 RUN /usr/bin/nmap --version | grep -q "^Nmap version ${NMAP_VERSION} " \
  && [ "$(sha256sum < /usr/bin/nmap)" = "$(sha256sum < /usr/lib/op06d/nmap-raw)" ] \
- && /usr/local/bin/httpx -version -disable-update-check -no-color 2>&1 | grep -q "projectdiscovery.io" \
- && /usr/local/bin/httpx -version -disable-update-check -no-color 2>&1 | grep -qE "Current Version: v${HTTPX_VERSION}( |$)" \
+ && /usr/local/bin/httpx -version -disable-update-check -no-color 2>&1 \
+    | /opt/op06d/bin/python -c "import sys; from op06d.plugins.httpx_identity import projectdiscovery_httpx_version as pd; sys.exit(pd(sys.stdin.read(), sys.argv[1]) is None)" "${HTTPX_VERSION}" \
  && /usr/local/bin/nuclei -version -disable-update-check 2>&1 | grep -q "v${NUCLEI_VERSION}" \
  && mkdir -p /usr/share/op06d \
  && printf '{"nmap": "%s", "nmap_package": "%s", "httpx": "%s", "nuclei": "%s", "templates_pin": "%s", "template_dir": "/opt/nuclei-templates", "base_image": "%s", "nmap_raw": "/usr/lib/op06d/nmap-raw"}\n' \

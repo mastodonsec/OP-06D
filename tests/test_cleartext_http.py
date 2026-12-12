@@ -491,7 +491,7 @@ def test_the_report_says_when_nuclei_identified_the_service(tmp_path):
 
 
 JUICE = (Path(__file__).parent / "fixtures" / "httpx_juice_shop.jsonl").read_text(encoding="utf-8")
-PD_VERSION = "projectdiscovery.io\n[INF] Current Version: v1.13.1\n"
+PD_VERSION = (Path(__file__).parent / "fixtures" / "httpx_version_projectdiscovery.txt").read_text(encoding="utf-8")
 
 
 def _httpx_tool() -> HttpxTool:

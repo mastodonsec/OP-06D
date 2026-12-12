@@ -90,7 +90,7 @@ to probe there."
 | Rate | `-rl <max_rps>` from `intensity.max_rps`; `-t` (concurrent requests) is `min(max_rps, 10)`, at least 1, as for nuclei. `-timeout 10 -retries 1` per request. |
 | Redirects | Never followed: no `-fr`/`-fhr`. The `Location` header is recorded (`-location`). |
 | Environment | Only the tool-environment allowlist, with `HOME` and `XDG_CONFIG_HOME` set to a fresh per-run directory that is removed afterwards, and `-config` pointing at an empty file there, so no ambient httpx or ProjectDiscovery configuration or credentials are read. `-disable-update-check` always; `-no-stdin`. |
-| Identity | Before the probe, `run` runs `httpx -version -disable-update-check -no-color` and refuses (status `httpx_not_projectdiscovery`) unless the output names `projectdiscovery.io` and a version. The Python library's `httpx` command fails this check. |
+| Identity | Before the probe, `run` runs `httpx -version -disable-update-check -no-color` and refuses (status `httpx_not_projectdiscovery`) unless the output has a line that is exactly `projectdiscovery.io` and one `[INF] Current Version: v<x.y.z>` line. Text that only contains `projectdiscovery.io` inside another line or a URL does not count, and the Python library's `httpx` command fails this check. The image build and the lab harness apply the same rule (`op06d.plugins.httpx_identity`), with the pinned version. |
 | Window | Refused before the gate when the probe would not finish in the time left, sized for the ports it would probe (below). The subprocess timeout is capped at the deadline. |
 | Output | Treated as untrusted like every tool's: secrets are redacted and the planner sees only the sanitized findings. |
 

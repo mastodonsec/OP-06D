@@ -251,7 +251,7 @@ def test_window():
 LAB_VERSIONS = "nmap=7.93+dfsg1-1\nhttpx=1.13.1\nnuclei=3.11.1\nnuclei-templates=v10.5.1\nbase=debian\n"
 NMAP_OUT = "Nmap version 7.93 ( https://nmap.org )\nPlatform: x86_64-pc-linux-gnu\n"
 NUCLEI_OUT = "[INF] Nuclei Engine Version: v3.11.1\n"
-HTTPX_OUT = "\t\tprojectdiscovery.io\n\n[INF] Current Version: v1.13.1\n"
+HTTPX_OUT = (ROOT / "tests" / "fixtures" / "httpx_version_projectdiscovery.txt").read_text(encoding="utf-8")
 
 
 def test_versions_match_pins():
