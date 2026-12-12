@@ -13,7 +13,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/mastodonsec/op06d
-  TOOLCHAIN_TAG: nmap7.93-nuclei3.11.1-tpl10.5.1
+  TOOLCHAIN_TAG: nmap7.93-httpx1.13.1-nuclei3.11.1-tpl10.5.1
 
 jobs:
   release:

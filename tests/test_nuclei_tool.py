@@ -816,11 +816,11 @@ def test_only_each_plugin_imports_its_tool_wrapper():
 
 
 def test_default_tools_registers_nuclei_only_when_templates_are_configured():
-    assert [t.name for t in default_tools(ENG)] == ["nmap"]
+    assert [t.name for t in default_tools(ENG)] == ["nmap", "httpx"]
     tools = default_tools(engagement(max_rps=9, interactsh="oast.lab.acme-redteam.net"),
                           nuclei_template_dir=TEMPLATES, nuclei_templates_pin="pin-1")
-    assert [t.name for t in tools] == ["nmap", "nuclei"]
-    nuclei = tools[1]
+    assert [t.name for t in tools] == ["nmap", "httpx", "nuclei"]
+    nuclei = tools[2]
     assert isinstance(nuclei, NucleiTool) and nuclei.max_rps == 9
     assert nuclei._interactsh == "oast.lab.acme-redteam.net" and nuclei._pin == "pin-1"
 

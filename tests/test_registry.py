@@ -48,10 +48,10 @@ def _host_mode(monkeypatch):
 
 # --- the shipped registry ---------------------------------------------------------
 
-def test_the_shipped_registry_lists_exactly_nmap_then_nuclei():
-    assert [p.name for p in SHIPPED_PLUGINS] == ["nmap", "nuclei"]
-    assert REGISTRY.names == ("nmap", "nuclei")
-    assert [p.plan_order for p in REGISTRY] == [10, 20]
+def test_the_shipped_registry_lists_exactly_nmap_httpx_nuclei():
+    assert [p.name for p in SHIPPED_PLUGINS] == ["nmap", "httpx", "nuclei"]
+    assert REGISTRY.names == ("nmap", "httpx", "nuclei")
+    assert [p.plan_order for p in REGISTRY] == [10, 15, 20]
     assert active_registry() is REGISTRY
 
 
@@ -77,7 +77,7 @@ def test_the_registry_is_frozen():
         nmap_plugin.PLUGIN.build = DUMMY.build  # type: ignore[misc]
     with pytest.raises(TypeError):
         nmap_plugin.PLUGIN.status_causes["nmap_failed"] = "x"  # type: ignore[index]
-    assert REGISTRY.names == ("nmap", "nuclei")
+    assert REGISTRY.names == ("nmap", "httpx", "nuclei")
 
 
 def test_a_registry_refuses_duplicate_names_and_orders():
@@ -134,7 +134,7 @@ def _dummy_normalize(findings, *, provenance, in_scope=None, severity_mapping=No
 
 DUMMY = ToolPlugin(
     name="dummy",
-    plan_order=15,
+    plan_order=17,
     build=lambda context: DummyTool(**context.options_for("dummy")),
     normalize=_dummy_normalize,
     label=lambda parameters: "banner grab (dummy)",
@@ -199,8 +199,8 @@ RESOLVED = {"app.example.test": ["203.0.113.5"], "db.example.test": ["203.0.113.
 def test_a_dummy_plugin_is_built_into_the_toolbox_and_offered_to_the_planner(with_dummy, tmp_path):
     eng = load_engagement(_engagement(tmp_path / "e.yaml", ["app.example.test"]))
     tools = build_tools(eng, options={"dummy": {"fail_on": frozenset({"x"})}})
-    assert [t.name for t in tools] == ["nmap", "dummy"]  # nuclei: no template directory
-    assert isinstance(tools[1], DummyTool) and tools[1].fail_on == frozenset({"x"})
+    assert [t.name for t in tools] == ["nmap", "httpx", "dummy"]  # nuclei: no template directory
+    assert isinstance(tools[2], DummyTool) and tools[2].fail_on == frozenset({"x"})
     log = AuditLog.for_engagement(eng, tmp_path / "audit")
     box = GatedToolbox(eng, Gate(eng, resolver=lambda h: RESOLVED[h]), log, tools)
     described = {d["name"]: d for d in box.describe()}
@@ -213,11 +213,12 @@ def test_a_dummy_plugin_takes_its_place_in_the_fixed_plan(with_dummy, tmp_path):
     plan = plan_targets(eng)
     assert [(a.tool, a.target, a.reason) for a in plan.actions] == [
         ("nmap", "app.example.test", "recon: service scan"),
+        ("httpx", "app.example.test", "recon: probe the open TCP ports nmap found for this address in this run"),
         ("dummy", "app.example.test", "recon: banner grab"),
         ("nuclei", "app.example.test", "recon: default-tag detection"),
         ("nmap", "203.0.113.8/30", "recon: service scan of in-scope range"),
     ]
-    assert plan.plan_line() == "plan: 2 nmap + 1 dummy + 1 nuclei"
+    assert plan.plan_line() == "plan: 2 nmap + 1 httpx + 1 dummy + 1 nuclei"
 
 
 def test_a_dummy_plugin_normalizes_through_the_registry(with_dummy):
@@ -241,8 +242,9 @@ def test_a_dummy_plugin_runs_end_to_end_into_the_report(with_dummy, tmp_path):
     assert verify_log(summary.audit_log_path) > 0
     with EvidenceStore.open(summary.evidence_db_path) as store:
         run = store.reconstruct_run(summary.run_id)
+    # httpx is not in this toolset: its planned actions are refused as an unknown tool
     assert [a.tool for a in sorted(run.actions, key=lambda a: a.iteration)] == [
-        "nmap", "dummy", "nuclei", "nmap", "dummy", "nuclei"]
+        "nmap", "httpx", "dummy", "nuclei", "nmap", "httpx", "dummy", "nuclei"]
     report = build_report(run)
     md = render_markdown(report)
     # Tools used: its version line, in plugin order
@@ -259,19 +261,19 @@ def test_a_dummy_plugin_runs_end_to_end_into_the_report(with_dummy, tmp_path):
 
 
 def test_a_dummy_plugin_is_part_of_the_toolchain_record(with_dummy, tmp_path):
-    assert required_keys() == ("nmap", "dummy", "nuclei", "templates_pin", "template_dir")
+    assert required_keys() == ("nmap", "httpx", "dummy", "nuclei", "templates_pin", "template_dir")
     path = tmp_path / "toolchain.json"
-    values = {"nmap": "7.93", "nuclei": "3.3.7", "templates_pin": "v10.5.1",
+    values = {"nmap": "7.93", "httpx": "1.13.1", "nuclei": "3.3.7", "templates_pin": "v10.5.1",
               "template_dir": "/opt/nuclei-templates", "dummy": "0.1"}
     path.write_text(json.dumps(values), encoding="utf-8")
     baked = load_toolchain({TOOLCHAIN_ENV: str(path)})
     assert baked is not None and baked.values["dummy"] == "0.1"
     chain = resolve_run_toolchain(baked, template_dir=None, templates_pin=None)
-    assert chain.tool_versions == {"nmap": "7.93", "nuclei": "3.3.7", "dummy": "0.1"}
+    assert chain.tool_versions == {"nmap": "7.93", "httpx": "1.13.1", "nuclei": "3.3.7", "dummy": "0.1"}
     with pytest.raises(Exception, match="--dummy-version"):
         resolve_run_toolchain(baked, template_dir=None, templates_pin=None, dummy_version="0.2")
     assert "dummy 0.1" in version_text(baked).splitlines()
-    assert "nmap, dummy and nuclei are whatever is on PATH" in version_text(None)
+    assert "nmap, httpx, dummy and nuclei are whatever is on PATH" in version_text(None)
     path.write_text(json.dumps({k: v for k, v in values.items() if k != "dummy"}), encoding="utf-8")
     with pytest.raises(Exception, match="dummy"):
         load_toolchain({TOOLCHAIN_ENV: str(path)})

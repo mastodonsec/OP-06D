@@ -96,6 +96,7 @@ from op06d.report import SEVERITY_ORDER
 from op06d.resolve import Resolver, system_resolver
 from op06d.severity_mapping import DEFAULT_SEVERITY_MAPPING_PATH, SeverityMappingError, load_severity_mapping
 from op06d.targets import Preview, TargetPlan, plan_targets
+from op06d.toolplugin import active_registry
 from op06d.toolchain import ToolchainError, load_toolchain, resolve_run_toolchain, version_text
 from op06d.tools import (
     ApprovalHook,
@@ -918,7 +919,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         baked = load_toolchain()
         chain = resolve_run_toolchain(
             baked, template_dir=args.template_dir, templates_pin=args.templates_pin,
-            nmap_version=args.nmap_version, nuclei_version=args.nuclei_version,
+            **{f"{k}_version": getattr(args, f"{k}_version") for k in active_registry().version_keys()},
         )
         if args.planner == "llm":
             llm_kwargs = _llm_options(args)
@@ -968,7 +969,6 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     try:
         chain = resolve_run_toolchain(
             load_toolchain(), template_dir=args.template_dir, templates_pin=args.templates_pin,
-            nmap_version=None, nuclei_version=None,
         )
         if args.planner == "llm":
             llm_kwargs = _llm_options(args)
@@ -1264,10 +1264,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="pinned nuclei template directory (omit to skip nuclei; the image sets it)")
     run_p.add_argument("--templates-pin", default=None,
                        help="label recorded for the nuclei template set (the image sets it)")
-    run_p.add_argument("--nmap-version", default=None,
-                       help="nmap version to record in the report (the image sets it)")
-    run_p.add_argument("--nuclei-version", default=None,
-                       help="nuclei version to record in the report (the image sets it)")
+    for key in active_registry().version_keys():
+        run_p.add_argument(f"--{key}-version", default=None,
+                           help=f"{key} version to record in the report (the image sets it)")
     run_p.add_argument("--format", choices=["html", "pdf", "both"], default="html")
     run_p.add_argument(
         "--non-interactive", action="store_true",

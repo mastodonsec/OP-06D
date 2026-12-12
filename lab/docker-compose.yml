@@ -122,7 +122,7 @@ services:
     build:
       context: ..
       target: lab
-    image: op06d-lab-scanner:nmap-7.93-nuclei-3.11.1-templates-10.5.1
+    image: op06d-lab-scanner:nmap-7.93-httpx-1.13.1-nuclei-3.11.1-templates-10.5.1
     user: "0:0"               # root with Docker's default capabilities, as the lab scans
     restart: "no"
     init: true

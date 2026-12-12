@@ -36,7 +36,7 @@ traceability, tests with a stub LLM.
 | Concern | Where |
 |---|---|
 | The interactive CLI approval prompt (implements `ApprovalHook`) | `op06d.approval` |
-| Real nmap / nuclei tool wrappers | [nmap-tool.md](nmap-tool.md), [nuclei-tool.md](nuclei-tool.md) |
+| Real nmap / httpx / nuclei tool wrappers | [nmap-tool.md](nmap-tool.md), [httpx-tool.md](httpx-tool.md), [nuclei-tool.md](nuclei-tool.md) |
 | The production LLM adapters (hosted and local) | `op06d.llm`, [llm-planner.md](llm-planner.md) |
 | Normalizing raw output into findings; evidence store | `op06d.normalize`, `op06d.evidence` |
 | Live-model injection testing (opt-in `tests/test_live_model_gate.py`) | see [Known limits](#known-limits) |
@@ -191,7 +191,7 @@ Every tool declares a `Risk`:
 | Risk | Meaning | Example |
 |---|---|---|
 | `PASSIVE_RECON` (0) | reads public data, never touches the target | cert transparency lookup |
-| `ACTIVE_RECON` (1) | probes the target like a normal client | nmap, nuclei default templates |
+| `ACTIVE_RECON` (1) | probes the target like a normal client | nmap, httpx, nuclei default templates |
 | `INTRUSIVE` (2) | may degrade a service or send attack-shaped traffic | fuzzing, intrusive templates |
 | `EXPLOIT` (3) | attempts access or state change | none: no OP-06D tool is in this class |
 

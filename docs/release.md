@@ -3,7 +3,7 @@
 A release is a git tag `v<version>` on `main`. The tag starts
 `.github/workflows/release.yml`, which builds `linux/amd64` and `linux/arm64`,
 pushes `ghcr.io/mastodonsec/op06d:<version>` and
-`ghcr.io/mastodonsec/op06d:<version>-nmap7.93-nuclei3.11.1-tpl10.5.1`, attaches
+`ghcr.io/mastodonsec/op06d:<version>-nmap7.93-httpx1.13.1-nuclei3.11.1-tpl10.5.1`, attaches
 an SBOM and build provenance, and signs the image keyless with cosign.
 
 Every pull request and push to `main` already runs `.github/workflows/ci.yml`:

@@ -109,7 +109,7 @@ captures folder are as in [Kali / Linux](#kali--linux).
 
 - **ARM hosts (Apple Silicon, ARM Linux):** dvwa is pinned to `linux/amd64`
   (its image has no arm64 build) and runs under emulation; the scanner is built
-  for the host's own architecture (the arm64 nuclei build on ARM), and
+  for the host's own architecture (the arm64 httpx and nuclei builds on ARM), and
   juice-shop, nginx and the relay are multi-arch: they all run natively.
   Docker Desktop for Mac emulates amd64 out of the box (Settings > General >
   "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" makes it faster).

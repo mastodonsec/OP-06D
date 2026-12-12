@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Mapping
 
-from op06d.plugins import nmap, nuclei
+from op06d.plugins import httpx, nmap, nuclei
 from op06d.toolplugin import BuildContext, Registry, ToolPlugin
 
 if TYPE_CHECKING:
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 SHIPPED_PLUGINS: tuple[ToolPlugin, ...] = (
     nmap.PLUGIN,
+    httpx.PLUGIN,
     nuclei.PLUGIN,
 )
 

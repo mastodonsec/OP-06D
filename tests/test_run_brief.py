@@ -61,7 +61,42 @@ class Recording(NeverRun):
 
     def run(self, target, parameters, *, hostname=None, deadline=None):
         self.calls.append((self.name, target, dict(parameters)))
-        return ToolOutput({"hosts": []}, raw="raw", status="ok")
+        return ToolOutput({"hosts": [], "target": target}, raw="raw", status="ok")
+
+
+class RecordingScan(Recording):
+    """nmap: reports port 80 open on the address it scanned."""
+
+    def __init__(self, calls):
+        super().__init__("nmap", calls)
+
+    @staticmethod
+    def open_tcp_ports(findings):
+        return {findings["target"]: [80]}
+
+
+class NeverRunProbe(NeverRun):
+    """httpx as the toolbox sees it: no parameters, ports from the run."""
+
+    allowed_parameters = frozenset()
+    open_ports_from_run = "probe the open TCP ports nmap found for this address in this run"
+
+    def __init__(self):
+        super().__init__("httpx")
+
+
+class RecordingProbe(NeverRunProbe):
+    def __init__(self, calls):
+        super().__init__()
+        self.calls = calls
+
+    def run(self, target, parameters, *, hostname=None, deadline=None, open_ports=()):
+        self.calls.append((self.name, target, dict(parameters)))
+        return ToolOutput({"results": []}, raw="raw", status="ok")
+
+
+def _recording(calls):
+    return [RecordingScan(calls), RecordingProbe(calls), Recording("nuclei", calls)]
 
 
 class NoModel:
@@ -97,7 +132,7 @@ def _lab(tmp_path):
 
 
 def _never():
-    return [NeverRun("nmap"), NeverRun("nuclei")]
+    return [NeverRun("nmap"), NeverRunProbe(), NeverRun("nuclei")]
 
 
 def _run(tmp_path, *, tools=None, tty=True, answer=None, prompts=None, lines=None, **kw):
@@ -142,10 +177,10 @@ def _assert_exited(summary, answer, source="prompt"):
     with EvidenceStore.open(summary.evidence_db_path) as store:
         run = store.reconstruct_run(summary.run_id)
     assert run.run.status == "exited" and run.actions == []
-    assert run.interruption["brief"] == "exit" and len(run.interruption["not_run"]) == 4
+    assert run.interruption["brief"] == "exit" and len(run.interruption["not_run"]) == 6
     report = build_report(run)
     kinds = [i.kind for i in report.limitations.issues]
-    assert kinds.count("run_exited") == 1 and kinds.count("planned_action_not_run") == 4
+    assert kinds.count("run_exited") == 1 and kinds.count("planned_action_not_run") == 6
     html = summary.report_html_path.read_text(encoding="utf-8")
     assert "This run was not started" in html
     return entry
@@ -220,7 +255,7 @@ def test_ctrl_c_at_the_prompt_closes_the_run_as_interrupted_and_nothing_runs(tmp
     entries = read_log(summary.audit_log_path)
     assert not [e for e in entries if e.event in ("run_brief", "gate_decision", "action_executed")]
     [stop] = [e for e in entries if e.event == "run_interrupted"]
-    assert stop.parameters["signal"] == "SIGINT" and len(stop.parameters["not_run"]) == 4
+    assert stop.parameters["signal"] == "SIGINT" and len(stop.parameters["not_run"]) == 6
 
 
 @pytest.mark.parametrize("typed, run_now", [
@@ -258,29 +293,29 @@ def test_no_answer_records_none_and_says_nothing_back(tmp_path):
 def test_run_now_says_back_the_answer_in_the_stream_and_the_quiet_line(tmp_path):
     calls: list = []
     lines: list[str] = []
-    summary = _run(tmp_path, tools=[Recording("nmap", calls), Recording("nuclei", calls)],
+    summary = _run(tmp_path, tools=_recording(calls),
                    answer="rnuRun", lines=lines)
-    assert summary.executed == 4
+    assert summary.executed == 6
     entry = _brief_entry(summary)
     assert entry.parameters["answer_read"] == "Run" and entry.reason == 'RUN NOW from prompt (answer: "Run")'
     assert lines[-1] == 'brief: RUN NOW from prompt (answer: "Run")'
     stream = ActivityStream(io.StringIO())
     stream.on_audit(entry)
-    assert re.search(r'brief +RUN NOW from prompt \(answer: "Run"\): 4 action\(s\), plan sha256 [0-9a-f]{12}$',
+    assert re.search(r'brief +RUN NOW from prompt \(answer: "Run"\): 6 action\(s\), plan sha256 [0-9a-f]{12}$',
                      stream.out.getvalue().strip())
 
 
 def test_run_now_option_records_no_answer_read(tmp_path):
-    summary = _run(tmp_path, tools=[Recording("nmap", []), Recording("nuclei", [])], run_now=True)
+    summary = _run(tmp_path, tools=_recording([]), run_now=True)
     entry = _brief_entry(summary)
     assert "answer_read" not in entry.parameters and entry.reason == "RUN NOW from --run-now"
 
 
 def test_a_corrected_answer_at_the_brief_runs_the_plan(tmp_path):
     calls: list = []
-    summary = _run(tmp_path, tools=[Recording("nmap", calls), Recording("nuclei", calls)],
+    summary = _run(tmp_path, tools=_recording(calls),
                    answer="rnu\b\b\brun")
-    assert summary.status == "completed" and len(calls) == 4
+    assert summary.status == "completed" and len(calls) == 6
     assert _brief_entry(summary).parameters["answer"] == "run"
 
 
@@ -294,8 +329,8 @@ def test_ask_run_now_accepts_only_run():
 
 def test_run_at_the_prompt_runs_the_plan_and_the_audit_says_so(tmp_path):
     calls: list = []
-    summary = _run(tmp_path, tools=[Recording("nmap", calls), Recording("nuclei", calls)], answer="run")
-    assert summary.status == "completed" and summary.executed == 4 and len(calls) == 4
+    summary = _run(tmp_path, tools=_recording(calls), answer="run")
+    assert summary.status == "completed" and summary.executed == 6 and len(calls) == 6
     entry = _brief_entry(summary)
     assert entry.allowed is True and entry.parameters["decision"] == "run_now"
     assert entry.parameters["source"] == "prompt" and entry.parameters["answer"] == "run"
@@ -306,9 +341,9 @@ def test_run_at_the_prompt_runs_the_plan_and_the_audit_says_so(tmp_path):
 def test_run_now_option_prints_the_brief_and_runs_without_asking(tmp_path):
     calls: list = []
     lines: list[str] = []
-    summary = _run(tmp_path, tools=[Recording("nmap", calls), Recording("nuclei", calls)], tty=False,
+    summary = _run(tmp_path, tools=_recording(calls), tty=False,
                    answer=lambda: pytest.fail("asked despite --run-now"), lines=lines, run_now=True)
-    assert summary.status == "completed" and summary.executed == 4
+    assert summary.status == "completed" and summary.executed == 6
     assert "brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet" in lines
     assert lines[-1] == "brief: RUN NOW from --run-now"
     entry = _brief_entry(summary)
@@ -317,16 +352,17 @@ def test_run_now_option_prints_the_brief_and_runs_without_asking(tmp_path):
 
 def test_the_previewed_plan_is_the_executed_plan_for_the_lab_engagement(tmp_path):
     calls: list = []
-    summary = _run(tmp_path, tools=[Recording("nmap", calls), Recording("nuclei", calls)], answer="run")
+    summary = _run(tmp_path, tools=_recording(calls), answer="run")
     params = _brief_entry(summary).parameters
     plan = params["plan"]
-    assert params["actions"] == len(plan) == 4
+    assert params["actions"] == len(plan) == 6
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert params["plan_sha256"] == digest
     # Same actions, order, pinned addresses and parameters as the tools were called with.
     assert [(p["tool"], p["scan_addresses"][0], p["parameters"]) for p in plan] == calls
     assert [(p["tool"], p["target"]) for p in plan] == [
-        ("nmap", "juice-shop.lab"), ("nuclei", "juice-shop.lab"), ("nmap", "dvwa.lab"), ("nuclei", "dvwa.lab")]
+        ("nmap", "juice-shop.lab"), ("httpx", "juice-shop.lab"), ("nuclei", "juice-shop.lab"),
+        ("nmap", "dvwa.lab"), ("httpx", "dvwa.lab"), ("nuclei", "dvwa.lab")]
     assert all(p["decision"] == "allowed" for p in plan)
     with EvidenceStore.open(summary.evidence_db_path) as store:
         actions = store.reconstruct_run(summary.run_id).actions
@@ -349,10 +385,10 @@ def test_the_brief_is_the_plan_preview_with_its_own_first_and_last_lines(tmp_pat
                                                  resolver=_resolver))
     assert plan[0].startswith("preflight: rc-lab-2026-11, fixed planner")
     assert brief[1].startswith("window: open, closes in ") and plan[1].startswith("window: open, closes in ")
-    assert brief[2:-1] == plan[2:-1]  # intensity, dns, scope, plan, the 4 actions, the totals
+    assert brief[2:-1] == plan[2:-1]  # intensity, dns, scope, plan, the 6 actions, the totals
     assert brief[-1] == ("RUN NOW runs these actions in this order; each is decided again when it runs, "
                          "with the rate cap, and the approvals listed are asked for.")
-    assert lines[:start][0].startswith("run_id: ") and lines[start - 1] == "plan: 2 nmap + 2 nuclei"
+    assert lines[:start][0].startswith("run_id: ") and lines[start - 1] == "plan: 2 nmap + 2 httpx + 2 nuclei"
 
 
 # --- the LLM planner --------------------------------------------------------------------------
@@ -389,17 +425,17 @@ def test_jsonl_keeps_stdout_json_and_sends_the_prompt_to_stderr(tmp_path, capsys
     stream = ActivityStream(out, mode="jsonl")
     calls: list = []
     summary = run_engagement(
-        _lab(tmp_path), tmp_path / "out", tools=[Recording("nmap", calls), Recording("nuclei", calls)],
+        _lab(tmp_path), tmp_path / "out", tools=_recording(calls),
         resolver=_resolver, stdin_isatty=True, stdout_isatty=True, brief_input=lambda: "run", activity=stream,
     )
     stream.close()
-    assert summary.executed == 4
+    assert summary.executed == 6
     events = [json.loads(ln) for ln in out.getvalue().splitlines()]  # every line is one JSON object
     brief = [e for e in events if e["kind"] == "brief" and e["source"] == "console"]
     assert brief[0]["text"].startswith("brief: rc-lab-2026-11") and len(brief) >= 9
     [answer] = [e for e in events if e["kind"] == "brief" and e["source"] == "audit"]
     assert answer["audit_event"] == "run_brief" and answer["outcome"] == "run_now"
-    assert answer["answered_by"] == "prompt" and answer["actions"] == 4
+    assert answer["answered_by"] == "prompt" and answer["actions"] == 6
     err = capsys.readouterr()
     assert "EXIT / RUN NOW?" in err.err and "EXIT / RUN NOW?" not in err.out
 
@@ -415,7 +451,7 @@ def test_cli_without_a_terminal_prints_the_brief_and_exits_3(tmp_path, monkeypat
     out = capsys.readouterr().out.splitlines()
     assert rc == EXIT_CODE_EXITED == 3
     assert "brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet" in out
-    assert "4 actions: 4 allowed, 0 need approval, 0 refused, 0 denied at the gate" in out
+    assert "6 actions: 6 allowed, 0 need approval, 0 refused, 0 denied at the gate" in out
     assert "status: exited (EXIT at the run brief; nothing was run)" in out
     assert "actions: executed=0 denied=0 declined=0 tool_errors=0" in out
     assert main(["runs", "--db", str(tmp_path / "o" / "evidence.db")]) == 0
@@ -436,12 +472,11 @@ def test_cli_jsonl_without_a_terminal_is_all_json_until_the_summary(tmp_path, mo
 
 def test_cli_run_now_option_is_separate_from_non_interactive(tmp_path, monkeypatch, capsys):
     calls: list = []
-    monkeypatch.setattr(cli, "default_tools", lambda eng, **kw: [Recording("nmap", calls),
-                                                                  Recording("nuclei", calls)])
+    monkeypatch.setattr(cli, "default_tools", lambda eng, **kw: _recording(calls))
     monkeypatch.setattr(cli, "system_resolver", _resolver)
     rc = main(["run", "--run-now", "--quiet", "--engagement", str(_lab(tmp_path)), "--out", str(tmp_path / "o")])
     out = capsys.readouterr().out.splitlines()
-    assert rc == 0 and len(calls) == 4
+    assert rc == 0 and len(calls) == 6
     assert "brief: RUN NOW from --run-now" in out and "status: completed" in out
     args = cli.build_parser().parse_args(["run", "--engagement", "e", "--out", "o"])
     assert args.run_now is False and args.non_interactive is False
@@ -453,7 +488,7 @@ def test_cli_run_now_option_is_separate_from_non_interactive(tmp_path, monkeypat
 def test_line_editing_is_enabled_only_for_a_real_terminal_prompt(tmp_path, monkeypatch, tty, brief_input, enabled):
     calls: list = []
     monkeypatch.setattr(cli, "enable_line_editing", lambda: calls.append(True) or True)
-    run_engagement(_lab(tmp_path), tmp_path / "out", tools=[Recording("nmap", []), Recording("nuclei", [])],
+    run_engagement(_lab(tmp_path), tmp_path / "out", tools=_recording([]),
                    resolver=_resolver, stdin_isatty=tty, stdout_isatty=tty, brief_input=brief_input,
                    brief_prompt=lambda text: None, notice=lambda line: None, run_now=True)
     assert bool(calls) is enabled

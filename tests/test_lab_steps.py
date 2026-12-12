@@ -81,12 +81,13 @@ def test_tree_hash_changes_with_content_and_with_path(tmp_path):
 def _built_argvs():
     which = lambda name: f"/usr/bin/{name}"  # noqa: E731
     return wrapper_argv.build_argvs({"which": which, "privilege": lambda: (None, None)},
-                                    {"which": which, "isdir": lambda path: True})
+                                    {"which": which, "isdir": lambda path: True},
+                                    {"which": which, "httpx_path": "httpx"})
 
 
 def test_wrapper_argv_builds_what_the_harness_expects():
     argvs = _built_argvs()
-    assert len(argvs) == vh.EXPECTED_NMAP_ARGVS + vh.EXPECTED_NUCLEI_ARGVS
+    assert len(argvs) == vh.EXPECTED_NMAP_ARGVS + vh.EXPECTED_HTTPX_ARGVS + vh.EXPECTED_NUCLEI_ARGVS
     assert vh.classify_flags(json.loads(json.dumps(argvs))).status == vh.PASS
 
 
@@ -96,12 +97,27 @@ def test_wrapper_argv_text_is_one_line_per_argv():
     assert len(lines) == len(argvs)
     assert sum(line.startswith("/usr/bin/nmap ") for line in lines) == 8
     assert sum(line.startswith("/usr/bin/nuclei ") for line in lines) == 2
+    httpx = [line for line in lines if line.startswith("/usr/bin/httpx ")]
+    assert len(httpx) == 2 and "-version" not in " ".join(httpx)
+    assert " -u 172.31.77.11 -p 80 -allow 172.31.77.11 " in httpx[0] and "-H Host: dvwa.lab -sni dvwa.lab" in httpx[0]
+    assert " -p 80,443,3000 " in httpx[1] and " -H " not in httpx[1]
+
+
+def test_the_harness_fails_an_httpx_argv_that_follows_redirects():
+    argvs = _built_argvs()
+    for argv in argvs:
+        if argv[0].endswith("/httpx"):
+            argv.append("-fr")
+    r = vh.classify_flags(argvs)
+    assert r.status == vh.FAIL and "follows redirects: ['-fr']" in r.detail
 
 
 # -- flag_help ----------------------------------------------------------------
 
 def test_nuclei_flags_need_a_leading_space_nmap_flags_do_not():
     assert flag_help.listed("   -timeout int", "nuclei", "-timeout")
+    assert not flag_help.listed("   -nc, -no-color", "httpx", "-c")
+    assert flag_help.listed("   -sni, -sni-name string", "httpx", "-sni")
     assert not flag_help.listed("   -nc, -no-color", "nuclei", "-c")
     assert flag_help.listed("   -nc, -no-color", "nmap", "-c")
     assert flag_help.listed("--host-timeout <time>", "nmap", "--host-timeout")
@@ -109,20 +125,23 @@ def test_nuclei_flags_need_a_leading_space_nmap_flags_do_not():
 
 
 def test_flag_help_text_keeps_the_columns():
-    result = {"nmap": {"-oX": True, "-A": False}, "nuclei": {"-u": True, "-id": False}}
+    result = {"nmap": {"-oX": True, "-A": False}, "httpx": {"-probe": True},
+              "nuclei": {"-u": True, "-id": False}}
     assert flag_help.format_check(result).splitlines() == [
         "nmap listed      -oX",
         "nmap NOT LISTED  -A",
+        "httpx listed      -probe",
         "nuclei listed     -u",
         "nuclei NOT LISTED -id",
     ]
 
 
 def test_flag_help_checks_every_flag():
-    result = flag_help.check("", "")
+    result = flag_help.check("", "", "")
     assert set(result["nmap"]) == set(flag_help.NMAP_FLAGS)
+    assert set(result["httpx"]) == set(flag_help.HTTPX_FLAGS)
     assert set(result["nuclei"]) == set(flag_help.NUCLEI_FLAGS)
-    assert not any(result["nmap"].values()) and not any(result["nuclei"].values())
+    assert not any(v for tool in result.values() for v in tool.values())
 
 
 # -- parser_check -------------------------------------------------------------
@@ -140,6 +159,13 @@ def test_parser_check_rows_and_text(tmp_path):
     text = [parser_check.format_row(r) for r in rows]
     assert text[0].startswith("FAIL nmap_broken.xml ")
     assert text[1].startswith("OK   nmap_good.xml hosts: ")
+
+
+def test_parser_check_reads_real_httpx_output(tmp_path):
+    shutil.copy(FIXTURES / "httpx_juice_shop.jsonl", tmp_path / "httpx_juice-shop.jsonl")
+    [row] = parser_check.check_dir(tmp_path)
+    assert row == {"file": "httpx_juice-shop.jsonl", "ok": True, "unparsed": 0, "results": 2, "http_ports": [3000]}
+    assert parser_check.format_row(row) == "OK   httpx_juice-shop.jsonl results: 2 HTTP(S) ports: [3000] unparsed lines: 0"
 
 
 def test_parser_check_warns_on_unparsed_nuclei_lines():

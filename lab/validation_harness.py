@@ -71,13 +71,16 @@ LAB_DIR = pathlib.Path(__file__).resolve().parent
 ROOT = LAB_DIR.parent
 COMPOSE_FILE = LAB_DIR / "docker-compose.yml"
 PROJECT = "rc-lab"
-SCANNER_IMAGE = "op06d-lab-scanner:nmap-7.93-nuclei-3.11.1-templates-10.5.1"
+SCANNER_IMAGE = "op06d-lab-scanner:nmap-7.93-httpx-1.13.1-nuclei-3.11.1-templates-10.5.1"
 
 sys.path.insert(0, str(LAB_DIR))
+sys.path.insert(0, str(ROOT / "src"))
 import check_isolation  # noqa: E402
 import lab_asserts  # noqa: E402
 import lab_stack as stack  # noqa: E402
 from scan_driver import RUNS, isolation_failure_reason  # noqa: E402
+
+from op06d.plugins.httpx_identity import projectdiscovery_httpx_version  # noqa: E402
 
 PASS, FAIL, NEEDS_REVIEW, SKIP = "PASS", "FAIL", "NEEDS-REVIEW", "SKIP"
 EXIT_OK, EXIT_FAIL, EXIT_ISOLATION, EXIT_SKIPPED = 0, 1, 2, 3
@@ -147,7 +150,7 @@ def classify_window(now: dt.datetime, start: dt.datetime, end: dt.datetime) -> S
     )
 
 
-def parse_versions(lab_versions: str, nmap_out: str, nuclei_out: str) -> dict:
+def parse_versions(lab_versions: str, nmap_out: str, nuclei_out: str, httpx_out: str = "") -> dict:
     kv = dict(line.split("=", 1) for line in lab_versions.splitlines() if "=" in line)
     nmap_bin = re.search(r"Nmap version (\S+)", nmap_out)
     nuclei_bin = re.search(r"Engine Version:\s*(v?\d+\.\d+\.\d+)", nuclei_out) or re.search(
@@ -158,6 +161,7 @@ def parse_versions(lab_versions: str, nmap_out: str, nuclei_out: str) -> dict:
     return {
         "lab_versions": kv,
         "nmap": nmap_bin.group(1) if nmap_bin else None,
+        "httpx": projectdiscovery_httpx_version(httpx_out),
         "nuclei": nuclei_ver,
         "templates": kv.get("nuclei-templates"),
     }
@@ -169,6 +173,11 @@ def classify_versions(found: dict, pins: dict, template_hash: str | None) -> Ste
         problems.append(f"nmap {found.get('nmap')!r} != {pins['nmap_version']}")
     if found.get("nuclei") != pins["nuclei_version"]:
         problems.append(f"nuclei {found.get('nuclei')!r} != {pins['nuclei_version']}")
+    if found.get("httpx") != pins["httpx_version"]:
+        problems.append(f"httpx {found.get('httpx')!r} != {pins['httpx_version']} (ProjectDiscovery's httpx)")
+    if found.get("lab_versions", {}).get("httpx") != pins["httpx_version"]:
+        problems.append(f"/opt/lab-versions.txt httpx {found.get('lab_versions', {}).get('httpx')!r} "
+                        "disagrees with the pin")
     if found.get("templates") != pins["templates_pin"]:
         problems.append(f"templates {found.get('templates')!r} != {pins['templates_pin']}")
     lab_nmap = found.get("lab_versions", {}).get("nmap", "")
@@ -176,7 +185,8 @@ def classify_versions(found: dict, pins: dict, template_hash: str | None) -> Ste
         problems.append(f"/opt/lab-versions.txt nmap {lab_nmap!r} disagrees with the pin")
     if not template_hash:
         problems.append("template-set hash could not be computed")
-    detail = (f"nmap {found.get('nmap')}, nuclei {found.get('nuclei')}, templates {found.get('templates')}, "
+    detail = (f"nmap {found.get('nmap')}, httpx {found.get('httpx')}, nuclei {found.get('nuclei')}, "
+              f"templates {found.get('templates')}, "
               f"sha256 {template_hash or '?'}")
     if problems:
         return StepResult("5", "versions", FAIL, "; ".join(problems) + f"  ({detail})")
@@ -195,7 +205,11 @@ NMAP_SOMEWHERE = ("-sn", "-F", "-sV", "-p-", "-A", "-p", "--script=")
 NUCLEI_EVERY = ("-config", "-u", "-t", "-jsonl", "-silent", "-no-color", "-disable-update-check",
                 "-rate-limit", "-c", "-bs", "-timeout", "-retries", "-disable-redirects",
                 "-stats", "-eid", "-no-interactsh", "-severity", "-tags", "-exclude-tags")
-EXPECTED_NMAP_ARGVS, EXPECTED_NUCLEI_ARGVS = 8, 2  # what lab/steps/wrapper_argv.py builds (RUNBOOK 7a)
+HTTPX_EVERY = ("-config", "-u", "-p", "-allow", "-json", "-silent", "-no-color", "-no-stdin",
+               "-disable-update-check", "-probe", "-rl", "-t", "-timeout", "-retries")
+HTTPX_SOMEWHERE = ("-H", "-sni")
+HTTPX_NEVER = ("-fr", "-follow-redirects", "-fhr", "-follow-host-redirects")
+EXPECTED_NMAP_ARGVS, EXPECTED_HTTPX_ARGVS, EXPECTED_NUCLEI_ARGVS = 8, 2, 2  # lab/steps/wrapper_argv.py (RUNBOOK 7a)
 
 
 def _has_flag(argv: list[str], flag: str) -> bool:
@@ -204,20 +218,27 @@ def _has_flag(argv: list[str], flag: str) -> bool:
 
 def flag_problems(argvs: list[list[str]]) -> list[str]:
     nmap = [a for a in argvs if a and pathlib.PurePosixPath(a[0]).name == "nmap"]
+    httpx = [a for a in argvs if a and pathlib.PurePosixPath(a[0]).name == "httpx"]
     nuclei = [a for a in argvs if a and pathlib.PurePosixPath(a[0]).name == "nuclei"]
     problems = []
-    if len(nmap) != EXPECTED_NMAP_ARGVS:
-        problems.append(f"{len(nmap)} nmap argvs built, expected {EXPECTED_NMAP_ARGVS}")
-    if len(nuclei) != EXPECTED_NUCLEI_ARGVS:
-        problems.append(f"{len(nuclei)} nuclei argvs built, expected {EXPECTED_NUCLEI_ARGVS}")
-    for kind, group, every in (("nmap", nmap, NMAP_EVERY), ("nuclei", nuclei, NUCLEI_EVERY)):
+    for kind, group, expected in (("nmap", nmap, EXPECTED_NMAP_ARGVS), ("httpx", httpx, EXPECTED_HTTPX_ARGVS),
+                                  ("nuclei", nuclei, EXPECTED_NUCLEI_ARGVS)):
+        if len(group) != expected:
+            problems.append(f"{len(group)} {kind} argvs built, expected {expected}")
+    for kind, group, every in (("nmap", nmap, NMAP_EVERY), ("httpx", httpx, HTTPX_EVERY),
+                               ("nuclei", nuclei, NUCLEI_EVERY)):
         for i, argv in enumerate(group, 1):
             missing = [f for f in every if not _has_flag(argv, f)]
             if missing:
                 problems.append(f"{kind} argv #{i} missing {missing}")
-    for f in NMAP_SOMEWHERE:
-        if not any(_has_flag(a, f) for a in nmap):
-            problems.append(f"no nmap argv carries {f}")
+    for kind, group, somewhere in (("nmap", nmap, NMAP_SOMEWHERE), ("httpx", httpx, HTTPX_SOMEWHERE)):
+        for f in somewhere:
+            if not any(_has_flag(a, f) for a in group):
+                problems.append(f"no {kind} argv carries {f}")
+    for i, argv in enumerate(httpx, 1):
+        followed = [f for f in HTTPX_NEVER if f in argv]
+        if followed:
+            problems.append(f"httpx argv #{i} follows redirects: {followed}")
     return problems
 
 
@@ -540,12 +561,14 @@ class Harness:
         lv = _exec("cat", "/opt/lab-versions.txt", timeout=30)
         nm = _exec("nmap", "--version", timeout=30)
         nu = _exec("nuclei", "-version", "-disable-update-check", timeout=60)
+        hx = _exec("/usr/local/bin/httpx", "-version", "-disable-update-check", "-no-color", timeout=60)
         img = _run(["docker", "image", "inspect", SCANNER_IMAGE, "--format", "{{.Id}}"], timeout=30)
         imgs = _compose("images", timeout=60)
         th = _step("template_hash", timeout=600)
-        self.capture("step05-versions.txt", lv, nm, nu, img, imgs, th)
+        self.capture("step05-versions.txt", lv, nm, nu, hx, img, imgs, th)
         (self.host / "versions.txt").write_text(
-            lv.stdout + "\n" + nm.stdout + "\n" + nu.stdout + nu.stderr + "\nimage " + img.stdout,
+            lv.stdout + "\n" + nm.stdout + "\n" + nu.stdout + nu.stderr + "\n" + hx.stdout + hx.stderr
+            + "\nimage " + img.stdout,
             encoding="utf-8", newline="\n")
         try:
             th_json = _last_json(th)
@@ -555,7 +578,7 @@ class Harness:
         (self.host / "template-set.sha256").write_text(
             f"{tpl_hash or 'UNAVAILABLE'}  /opt/nuclei-templates ({th_json.get('files', '?')} files; "
             "sha256 over sorted relpath+NUL+sha256(content))\n", encoding="utf-8", newline="\n")
-        found = parse_versions(lv.stdout, nm.stdout, nu.stdout + nu.stderr)
+        found = parse_versions(lv.stdout, nm.stdout, nu.stdout + nu.stderr, hx.stdout + hx.stderr)
         self.extra["versions"] = {**found, "template_set_sha256": tpl_hash,
                                   "template_files": th_json.get("files"), "image_id": img.stdout.strip()}
         return classify_versions(found, self.baseline["pins"], tpl_hash)

@@ -331,7 +331,7 @@ def test_op06d_run_exits_130_or_143_and_prints_the_partial_report(tmp_path, monk
     out = capsys.readouterr().out
     assert rc == code
     lines = out.splitlines()
-    assert lines[0].startswith("run_id: ") and lines[1] == "plan: 1 nmap + 1 nuclei"
+    assert lines[0].startswith("run_id: ") and lines[1] == "plan: 1 nmap + 1 httpx + 1 nuclei"
     assert f"status: interrupted (stopped by {name}" in out and "report (html):" in out
     assert tools[1].calls == []
 
@@ -346,7 +346,7 @@ def test_completed_run_is_unchanged(tmp_path, monkeypatch, capsys):
     assert rc == 0 and "status: completed" in out
     db = tmp_path / "o" / "evidence.db"
     assert _rows(db, "SELECT status FROM runs") == [("completed",)]
-    assert _rows(db, "SELECT count(*) FROM actions") == [(2,)]
+    assert _rows(db, "SELECT count(*) FROM actions") == [(3,)]  # httpx: refused, no such tool here
     assert _rows(db, "SELECT count(*) FROM run_interruption") == [(0,)]
     [html] = list((tmp_path / "o").glob("*.html"))
     text = html.read_text(encoding="utf-8")

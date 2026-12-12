@@ -4,6 +4,7 @@
 #
 #   base image   debian:bookworm-slim, pinned by digest
 #   nmap         7.93+dfsg1-1   (Debian bookworm package, exact version)
+#   httpx        v1.13.1        (ProjectDiscovery release zip per architecture, sha256 verified)
 #   nuclei       v3.11.1        (release zip per architecture, sha256 verified)
 #   templates    v10.5.1        (nuclei-templates tag tarball, sha256 verified, read-only)
 #   OP-06D       this checkout, Python dependencies hash-pinned from uv.lock
@@ -12,8 +13,9 @@
 #   docker buildx build --platform linux/amd64,linux/arm64 -t op06d .
 # The lab scanner is the `lab` stage below (the product image plus test tools).
 #
-# BUILD needs internet (apt, GitHub, PyPI). RUN fetches nothing: nuclei's
-# update check is disabled by the wrapper and the template set is read-only.
+# BUILD needs internet (apt, GitHub, PyPI). RUN fetches nothing: the httpx and
+# nuclei update checks are disabled by their wrappers and the template set is
+# read-only.
 # If a checksum fails, STOP and investigate before re-pinning.
 
 # The base image is written out on every FROM line, not taken from a build
@@ -22,9 +24,13 @@
 # toolchain file; tests/test_container_image.py fails while they disagree.
 ARG BASE_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
-# --- fetch: nuclei and the template set, checksum verified -------------------
+# --- fetch: httpx, nuclei and the template set, checksum verified -----------
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS fetch
 ARG TARGETARCH
+ARG HTTPX_VERSION=1.13.1
+# From httpx_1.13.1_checksums.txt on the v1.13.1 GitHub release.
+ARG HTTPX_ZIP_SHA256_AMD64=04c90929d8b20afec1ba859036beb86277cefa91e48adeff770137c9b37a9866
+ARG HTTPX_ZIP_SHA256_ARM64=b31b6dab655705187cd739423125726f569286dbe11f320483e3352fa1a54e91
 ARG NUCLEI_VERSION=3.11.1
 # From nuclei_3.11.1_checksums.txt on the v3.11.1 GitHub release.
 ARG NUCLEI_ZIP_SHA256_AMD64=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
@@ -46,6 +52,20 @@ RUN case "${TARGETARCH}" in \
  && unzip -q /tmp/nuclei.zip nuclei LICENSE.md -d /tmp/nuclei \
  && install -m 0755 /tmp/nuclei/nuclei /out/bin/nuclei \
  && cp /tmp/nuclei/LICENSE.md /out/licenses/nuclei-LICENSE.md
+# ProjectDiscovery's httpx (the HTTP(S) prober), not the Python HTTP library's
+# command-line client: the product stage checks its -version banner.
+RUN case "${TARGETARCH}" in \
+      amd64) sha="${HTTPX_ZIP_SHA256_AMD64}" ;; \
+      arm64) sha="${HTTPX_ZIP_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture: '${TARGETARCH}' (build with BuildKit for linux/amd64 or linux/arm64)" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/httpx.zip \
+      "https://github.com/projectdiscovery/httpx/releases/download/v${HTTPX_VERSION}/httpx_${HTTPX_VERSION}_linux_${TARGETARCH}.zip" \
+ && echo "${sha}  /tmp/httpx.zip" | sha256sum -c - \
+ && mkdir -p /out/bin /out/licenses \
+ && unzip -q /tmp/httpx.zip httpx LICENSE.md -d /tmp/httpx \
+ && install -m 0755 /tmp/httpx/httpx /out/bin/httpx \
+ && cp /tmp/httpx/LICENSE.md /out/licenses/httpx-LICENSE.md
 RUN curl -fsSL -o /tmp/templates.tgz \
       "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/${TEMPLATES_VERSION}.tar.gz" \
  && echo "${TEMPLATES_TARBALL_SHA256}  /tmp/templates.tgz" | sha256sum -c - \
@@ -78,6 +98,7 @@ ARG BASE_IMAGE
 ARG NMAP_VERSION=7.93
 ARG NMAP_PACKAGE=7.93+dfsg1-1
 ARG TINI_PACKAGE=0.19.0-1+b3
+ARG HTTPX_VERSION=1.13.1
 ARG NUCLEI_VERSION=3.11.1
 ARG TEMPLATES_VERSION=v10.5.1
 ARG OP06D_VERSION=0.0.7
@@ -85,13 +106,14 @@ ARG REVISION=unknown
 ARG SOURCE=https://github.com/mastodonsec/OP-06D
 
 LABEL org.opencontainers.image.title="op06d" \
-      org.opencontainers.image.description="OP-06D: reconnaissance with nmap and nuclei behind a guardrail gate" \
+      org.opencontainers.image.description="OP-06D: reconnaissance with nmap, httpx and nuclei behind a guardrail gate" \
       org.opencontainers.image.source="${SOURCE}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.version="${OP06D_VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.op06d.nmap="${NMAP_VERSION}" \
       org.op06d.nmap-package="${NMAP_PACKAGE}" \
+      org.op06d.httpx="${HTTPX_VERSION}" \
       org.op06d.nuclei="${NUCLEI_VERSION}" \
       org.op06d.nuclei-templates="${TEMPLATES_VERSION}"
 
@@ -105,6 +127,7 @@ RUN apt-get update \
       libcap2-bin \
  && rm -rf /var/lib/apt/lists/*
 
+COPY --from=fetch /out/bin/httpx /usr/local/bin/httpx
 COPY --from=fetch /out/bin/nuclei /usr/local/bin/nuclei
 COPY --from=fetch /out/nuclei-templates /opt/nuclei-templates
 COPY --from=build /opt/op06d /opt/op06d
@@ -123,7 +146,7 @@ RUN mkdir -p /usr/lib/op06d \
  && rm -rf /var/lib/apt/lists/*
 
 # Third-party licenses: AGPL-3.0-or-later for OP-06D, NPSL for nmap (Debian's
-# copyright file), MIT for nuclei and the templates. Python dependency licenses
+# copyright file), MIT for httpx, nuclei and the templates. Python dependency licenses
 # stay in their dist-info directories under /opt/op06d.
 COPY LICENSE NOTICE /usr/share/doc/op06d/
 COPY --from=fetch /out/licenses/ /usr/share/doc/op06d/licenses/
@@ -137,10 +160,12 @@ RUN chmod 0644 /usr/share/doc/op06d/LICENSE /usr/share/doc/op06d/NOTICE \
 # no NET_ADMIN.)
 RUN /usr/bin/nmap --version | grep -q "^Nmap version ${NMAP_VERSION} " \
  && [ "$(sha256sum < /usr/bin/nmap)" = "$(sha256sum < /usr/lib/op06d/nmap-raw)" ] \
+ && /usr/local/bin/httpx -version -disable-update-check -no-color 2>&1 \
+    | /opt/op06d/bin/python -c "import sys; from op06d.plugins.httpx_identity import projectdiscovery_httpx_version as pd; sys.exit(pd(sys.stdin.read(), sys.argv[1]) is None)" "${HTTPX_VERSION}" \
  && /usr/local/bin/nuclei -version -disable-update-check 2>&1 | grep -q "v${NUCLEI_VERSION}" \
  && mkdir -p /usr/share/op06d \
- && printf '{"nmap": "%s", "nmap_package": "%s", "nuclei": "%s", "templates_pin": "%s", "template_dir": "/opt/nuclei-templates", "base_image": "%s", "nmap_raw": "/usr/lib/op06d/nmap-raw"}\n' \
-      "${NMAP_VERSION}" "${NMAP_PACKAGE}" "${NUCLEI_VERSION}" "${TEMPLATES_VERSION}" "${BASE_IMAGE}" \
+ && printf '{"nmap": "%s", "nmap_package": "%s", "httpx": "%s", "nuclei": "%s", "templates_pin": "%s", "template_dir": "/opt/nuclei-templates", "base_image": "%s", "nmap_raw": "/usr/lib/op06d/nmap-raw"}\n' \
+      "${NMAP_VERSION}" "${NMAP_PACKAGE}" "${HTTPX_VERSION}" "${NUCLEI_VERSION}" "${TEMPLATES_VERSION}" "${BASE_IMAGE}" \
       > /usr/share/op06d/toolchain.json \
  && /opt/op06d/bin/python -c "import json; json.load(open('/usr/share/op06d/toolchain.json'))"
 
@@ -151,6 +176,7 @@ RUN useradd --uid 10001 --user-group --no-create-home --home-dir /work --shell /
 ENV PATH="/opt/op06d/bin:${PATH}" \
     OP06D_TOOLCHAIN=/usr/share/op06d/toolchain.json \
     OP06D_NMAP_RAW=/usr/lib/op06d/nmap-raw \
+    OP06D_HTTPX=/usr/local/bin/httpx \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
@@ -183,7 +209,7 @@ RUN useradd --create-home --uid 1000 --shell /bin/bash scanner \
  && chmod 0777 /captures
 # The RUNBOOK's version step (Step 5) reads this key=value file.
 RUN /opt/op06d/bin/python -c "import json; t = json.load(open('/usr/share/op06d/toolchain.json')); \
-print(f\"nmap={t['nmap_package']}\nnuclei={t['nuclei']}\nnuclei-templates={t['templates_pin']}\nbase={t['base_image']}\")" \
+print(f\"nmap={t['nmap_package']}\nhttpx={t['httpx']}\nnuclei={t['nuclei']}\nnuclei-templates={t['templates_pin']}\nbase={t['base_image']}\")" \
       > /opt/lab-versions.txt
 ENV PYTHONPATH="/op06d/src"
 WORKDIR /op06d

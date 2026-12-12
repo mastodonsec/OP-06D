@@ -683,6 +683,28 @@ class NmapTool:
         return argv
 
     # -- run ------------------------------------------------------------------
+    @staticmethod
+    def open_tcp_ports(findings: object) -> dict[str, list[int]]:
+        """The open TCP ports of each host this scan finished (``op06d.tools``'s
+        ``open_tcp_ports`` hook): every host that was up and not skipped at
+        --host-timeout, by its first address, with an empty list when no TCP
+        port was open. Pure: reads the parsed result only."""
+        out: dict[str, list[int]] = {}
+        hosts = findings.get("hosts") if isinstance(findings, dict) else None
+        for host in hosts if isinstance(hosts, list) else []:
+            if not isinstance(host, dict) or host.get("status") != "up" or host.get("timed_out"):
+                continue
+            addresses = [a.get("address") for a in host.get("addresses") or []
+                         if isinstance(a, dict) and a.get("type") in ("ipv4", "ipv6") and a.get("address")]
+            if not addresses:
+                continue
+            ports = out.setdefault(str(addresses[0]), [])
+            for p in host.get("ports") or []:
+                if (isinstance(p, dict) and p.get("state") == "open" and p.get("protocol") == "tcp"
+                        and isinstance(p.get("port"), int) and p["port"] not in ports):
+                    ports.append(p["port"])
+        return out
+
     def run(self, target: str, parameters: Mapping[str, Any], *, hostname: str | None = None,
             deadline: datetime | None = None) -> ToolOutput:
         try:

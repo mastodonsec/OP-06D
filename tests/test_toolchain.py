@@ -24,7 +24,7 @@ from op06d.toolchain import (
 
 ROOT = Path(__file__).parent.parent
 EXAMPLE = ROOT / "examples" / "engagement.yaml"
-BAKED = {"nmap": "7.93", "nmap_package": "7.93+dfsg1-1", "nuclei": "3.11.1",
+BAKED = {"nmap": "7.93", "nmap_package": "7.93+dfsg1-1", "httpx": "1.13.1", "nuclei": "3.11.1",
          "templates_pin": "v10.5.1", "template_dir": "/opt/nuclei-templates"}
 
 
@@ -49,17 +49,17 @@ def test_flags_pass_through_without_a_baked_toolchain():
 
 def test_the_image_defaults_need_no_flags(baked):
     chain = resolve_run_toolchain(baked, template_dir=None, templates_pin=None,
-                                  nmap_version=None, nuclei_version=None)
+                                  nmap_version=None, nuclei_version=None, httpx_version=None)
     assert chain.template_dir == "/opt/nuclei-templates"
     assert chain.templates_pin == "v10.5.1"
-    assert chain.tool_versions == {"nmap": "7.93", "nuclei": "3.11.1"}
+    assert chain.tool_versions == {"nmap": "7.93", "httpx": "1.13.1", "nuclei": "3.11.1"}
 
 
 def test_flags_that_agree_with_the_image_are_accepted(baked):
     # The lab's model-relay run passes exactly these.
     chain = resolve_run_toolchain(baked, template_dir="/opt/nuclei-templates/", templates_pin="v10.5.1",
                                   nmap_version="7.93", nuclei_version="v3.11.1")
-    assert chain.tool_versions == {"nmap": "7.93", "nuclei": "3.11.1"}
+    assert chain.tool_versions == {"nmap": "7.93", "httpx": "1.13.1", "nuclei": "3.11.1"}
 
 
 @pytest.mark.parametrize("flag,value", [
@@ -67,9 +67,10 @@ def test_flags_that_agree_with_the_image_are_accepted(baked):
     ("templates_pin", "v10.6.0"),
     ("nmap_version", "7.94"),
     ("nuclei_version", "3.12.0"),
+    ("httpx_version", "1.14.0"),
 ])
 def test_a_flag_that_contradicts_the_image_is_refused(baked, flag, value):
-    kw = dict(template_dir=None, templates_pin=None, nmap_version=None, nuclei_version=None)
+    kw = dict(template_dir=None, templates_pin=None, nmap_version=None, nuclei_version=None, httpx_version=None)
     kw[flag] = value
     with pytest.raises(ToolchainError, match="fixed toolchain") as exc:
         resolve_run_toolchain(baked, **kw)
@@ -95,7 +96,7 @@ def test_the_package_version_matches_pyproject():
 
 def test_version_text_names_every_pin(baked):
     text = version_text(baked)
-    for want in ("op06d ", "nmap 7.93", "nuclei 3.11.1", "nuclei-templates v10.5.1", "nmap_package 7.93+dfsg1-1"):
+    for want in ("op06d ", "nmap 7.93", "httpx 1.13.1 (ProjectDiscovery)", "nuclei 3.11.1", "nuclei-templates v10.5.1", "nmap_package 7.93+dfsg1-1"):
         assert want in text
 
 
@@ -132,7 +133,7 @@ def test_run_in_the_image_records_the_baked_versions(baked, tmp_path, monkeypatc
 
     monkeypatch.setattr(cli, "run_engagement", fake_run)
     assert cli.main(["run", "--run-now", "--engagement", str(EXAMPLE), "--out", str(tmp_path)]) == 2
-    assert seen["tool_versions"] == {"nmap": "7.93", "nuclei": "3.11.1"}
+    assert seen["tool_versions"] == {"nmap": "7.93", "httpx": "1.13.1", "nuclei": "3.11.1"}
     assert seen["template_dir"] == "/opt/nuclei-templates" and seen["templates_pin"] == "v10.5.1"
     assert seen["require_output_volume"] is True
 

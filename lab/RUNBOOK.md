@@ -19,9 +19,9 @@ More on the lab: [The lab](../README.md#the-lab) in the main README.
 Working through this runbook shows that:
 
 - the lab is sealed: nothing inside it can get out (Step 4);
-- the scanner has exactly the nmap, nuclei and template versions OP-06D was
+- the scanner has exactly the nmap, httpx, nuclei and template versions OP-06D was
   validated with, listed under [Pinned versions](#pinned-versions) (Step 5);
-- nmap and nuclei accept every option OP-06D gives them, and OP-06D reads their
+- nmap, httpx and nuclei accept every option OP-06D gives them, and OP-06D reads their
   real output correctly (Steps 7-9);
 - which nuclei checks OP-06D runs without asking for approval, and whether any
   of them could change a target (Step 10), and whether a nuclei settings file
@@ -132,6 +132,7 @@ OP06D_LAB=1 uv run pytest -m lab --basetemp .pytest-tmp tests/integration/test_l
 | DVWA | `vulnerables/web-dvwa` (unmaintained; no version number) | image digest `sha256:dae203fe11646a86937bf04db0079adef295f426da68a92b40e3b181f337daa7` |
 | Scanner base image | `debian:bookworm-slim` | digest `sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e` |
 | **nmap** | **7.93+dfsg1-1** (Debian bookworm package) | exact apt version in the repository `Dockerfile` |
+| **httpx** (ProjectDiscovery) | **v1.13.1** | release zip per architecture, sha256 amd64 `04c90929d8b20afec1ba859036beb86277cefa91e48adeff770137c9b37a9866`, arm64 `b31b6dab655705187cd739423125726f569286dbe11f320483e3352fa1a54e91` (from the release's `httpx_1.13.1_checksums.txt`) |
 | **nuclei** | **v3.11.1** | release zip per architecture, sha256 amd64 `ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6`, arm64 `8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07` (from the release's `nuclei_3.11.1_checksums.txt`) |
 | **nuclei-templates** | **v10.5.1** | tag tarball, sha256 `30fe1cfaced4635f886e4a2673641bba86998dceec28e468274524e789aa56eb` |
 | Python packages (inside the scanner) | OP-06D's dependencies (incl. anthropic 2.8.0, weasyprint 70.0), plus pytest in the lab stage | `docker/requirements.txt`, `docker/requirements-lab.txt` (hash-pinned, exported from `uv.lock`) |
@@ -148,8 +149,8 @@ The `latest` tag is not used anywhere. Step 5 records what is actually installed
         +---------------------------------------------------------------------------+
         |                                                                           |
         |   scanner  172.31.77.20  ----->  juice-shop 172.31.77.10  :3000           |
-        |   (nmap, nuclei,         ----->  dvwa        172.31.77.11  :80            |
-        |    OP-06D code)          ----->  redirect    172.31.77.12  :80            |
+        |   (nmap, httpx,          ----->  dvwa        172.31.77.11  :80            |
+        |    nuclei, OP-06D code)  ----->  redirect    172.31.77.12  :80            |
         +---------------------------------------------------------------------------+
               |  no route out, no NAT, no published ports, no other network
               X  nothing reaches the internet, the host, or any other network
@@ -288,8 +289,9 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml build scanner
 ```
 
-The build verifies the nuclei zip and the templates tarball against their
-SHA-256. If a checksum fails, **stop and investigate** before changing the pin.
+The build verifies the httpx and nuclei zips and the templates tarball against
+their SHA-256, and checks that the httpx binary reports ProjectDiscovery's
+v1.13.1. If a checksum fails, **stop and investigate** before changing the pin.
 
 ## Step 3. Start the stack
 
@@ -475,7 +477,13 @@ docker compose -f lab/docker-compose.yml exec -T scanner nuclei -version
 PowerShell 7 or bash / zsh:
 
 ```bash
-docker image inspect op06d-lab-scanner:nmap-7.93-nuclei-3.11.1-templates-10.5.1 --format '{{.Id}}'
+docker compose -f lab/docker-compose.yml exec -T scanner httpx -version -disable-update-check -no-color
+```
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker image inspect op06d-lab-scanner:nmap-7.93-httpx-1.13.1-nuclei-3.11.1-templates-10.5.1 --format '{{.Id}}'
 ```
 
 PowerShell 7 or bash / zsh:
@@ -503,8 +511,10 @@ The hash and file count are those of the pinned v10.5.1 set and are the same
 on every run; a different value means the template set on disk is not the
 one validated.
 
-Save to `lab/captures/versions.txt`. Confirm: nmap 7.93, nuclei v3.11.1, templates
-v10.5.1. Fill these into `lab/PLANTED_VULNS.md` section 5. (`nuclei -version` may
+Save to `lab/captures/versions.txt`. Confirm: nmap 7.93, httpx v1.13.1, with a banner line that is exactly
+`projectdiscovery.io` and the line `[INF] Current Version: v1.13.1` (not the Python
+library's `httpx` command),
+nuclei v3.11.1, templates v10.5.1. Fill these into `lab/PLANTED_VULNS.md` section 5. (`nuclei -version` may
 print to stderr and may mention an update check: note anything it says about
 networking.)
 
@@ -523,10 +533,10 @@ repo-relative default in `pyproject.toml`. The image's packages come from
 `uv.lock` (`docker/requirements*.txt`); if it fails on versions, regenerate those
 files with the commands in their headers and rebuild.
 
-## Step 7. Flag-name verification (nmap and nuclei wrappers)
+## Step 7. Flag-name verification (nmap, httpx and nuclei wrappers)
 
-This step checks that nmap and nuclei recognise every option OP-06D passes to
-them.
+This step checks that nmap, httpx and nuclei recognise every option OP-06D
+passes to them.
 
 The wrappers pass these flags. The authoritative test is that the **real tool
 accepts them and does what they mean**; Step 8 runs every one for real. This step
@@ -540,7 +550,9 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/wrapper_argv.py
 ```
 
-Expected: eight `nmap` lines and two `nuclei` lines. The `--host-timeout`
+Expected: eight `nmap` lines, two `httpx` lines and two `nuclei` lines. The
+first `httpx` line probes DVWA's port 80 with `-H "Host: dvwa.lab"` and
+`-sni dvwa.lab`; neither carries `-fr` or `-fhr` (redirects are not followed). The `--host-timeout`
 value differs per line: the wrapper sizes it from the port count and the rate
 (at 50 rps: `300s` for most profiles, `485s` for `aggressive`, `3488s` for
 `full`; see "Wrapper timeouts" in Step 12).
@@ -558,7 +570,8 @@ docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/flag
 **7c. Record, per flag:** accepted / rejected ("unrecognized option", "flag
 provided but not defined") / accepted but renamed or ignored. The flags most
 likely to change between versions are nuclei's `-disable-redirects`, `-no-interactsh`, `-interactsh-server`,
-`-exclude-tags`, `-disable-update-check`, `-bs`, `-config`, and nmap's
+`-exclude-tags`, `-disable-update-check`, `-bs`, `-config`, httpx's `-allow`,
+`-tls-grab`, `-td` and `-no-stdin`, and nmap's
 `--no-stylesheet` and `--host-timeout`. A flag that is "listed" but ignored is
 caught by the behavior tests in Step 11.
 
@@ -572,16 +585,16 @@ This goes through the **gate and the toolbox** (not the raw tools), so the gate,
 sanitizer and audit log are exercised as well. The scanner has no network beyond
 the lab, and the engagement scopes only the two targets.
 
-**Resolve-once DNS:** the two `nuclei` rows target hostnames
+**Resolve-once DNS:** the two `httpx` rows and the two `nuclei` rows target hostnames
 (`dvwa.lab`/`juice-shop.lab`), so this run also exercises resolve-once end
 to end. The gate resolves each hostname once, pins it (`Gate(..., audit_pin=
 log.record_dns_pin)` below records that as a `dns_pinned` audit entry), and
-the toolbox hands nuclei the pinned IP, never the hostname; nuclei gets
+the toolbox hands httpx and nuclei the pinned IP, never the hostname; each gets
 `-H "Host: <hostname>"` + `-sni <hostname>` so vhost routing still works.
 Expect: the findings to match the frozen baseline (same
 swagger-api/owasp-juice-shop-detect/fingerprinthub/tech-detect results - IP+Host
 substitution does not change what matches for a docker-DNS vhosted target);
-`nuclei_*.findings.json` to carry a `target_hostname` field; and a `dns_pinned`
+`httpx_*.findings.json` and `nuclei_*.findings.json` to carry a `target_hostname` field; and a `dns_pinned`
 entry per hostname in the audit log (two total: `dvwa.lab`, `juice-shop.lab`).
 The `nmap` rows already target literal IPs, so they are unaffected beyond
 `-n` always being in the argv.
@@ -600,12 +613,16 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/scan_driver.py /captures --engagement /captures/engagement.now.yaml
 ```
 
-**Takes a few minutes.** Before each of the seven rows the driver prints
-`starting row i/7: <name>`, then the row's result line when it completes; a
+**Takes a few minutes.** Before each of the nine rows the driver prints
+`starting row i/9: <name>`, then the row's result line when it completes; a
 row can sit for a minute or more with no further output (nuclei loading the
 template set, nmap `-sV`). That is normal, not a hang.
 
-Expected: every row `outcome=executed`. The Juice Shop nuclei row
+Expected: every row `outcome=executed`. The httpx rows run after the nmap rows
+and probe the open TCP ports those found on the same address: `httpx_juice-shop`
+port 3000 (HTTP 200, title `OWASP Juice Shop`), `httpx_dvwa` port 80 (HTTP 302
+to `login.php`, recorded and not followed). Their `action_executed` audit entries
+carry `open_tcp_ports=3000` and `open_tcp_ports=80`. The Juice Shop nuclei row
 (`nuclei_juice-shop_3000`) passes `{port: 3000, scheme: http}` explicitly,
 so nuclei is given `http://juice-shop.lab:3000` (the nuclei `port`/`scheme` parameters). Both halves
 matter: without the port, nuclei probes the default ports and Juice Shop only
@@ -627,9 +644,9 @@ audit log under `lab/captures/audit/`). These are the real fixtures.
 
 ## Step 9. Do the parsers handle real output unchanged?
 
-**Purpose.** This step proves that OP-06D reads the real output of nmap and
+**Purpose.** This step proves that OP-06D reads the real output of nmap, httpx and
 nuclei correctly, not just the hand-written examples its tests use. The parsers
-(`parse_nmap_xml`, `parse_nuclei_jsonl`) were written and unit-tested against *hand-written* example files — our best guess at what nmap and
+(`parse_nmap_xml`, `parse_nuclei_jsonl`, the httpx plugin's JSON-lines parser) were written and unit-tested against *hand-written* example files — our best guess at what nmap and
 nuclei produce. Step 8 just captured what the real tools *actually* produce. This
 step proves the parsers handle the real thing, not just our approximation of it.
 
@@ -647,7 +664,8 @@ docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/pars
 ```
 
 Also compare by eye the real files with `tests/fixtures/nmap_service_scan.xml`
-and `nuclei_findings.jsonl`: attribute names, `<hosthint>`, `<extraports>`, how
+and `nuclei_findings.jsonl`, and the real `httpx_*.jsonl` with
+`tests/fixtures/httpx_juice_shop.jsonl` and `httpx_dvwa.jsonl`: attribute names, `<hosthint>`, `<extraports>`, how
 `matched-at`/`host`/`ip` look for a host with a port, `info.tags` as a list or a
 string, any fields the parser drops that normalization needs.
 

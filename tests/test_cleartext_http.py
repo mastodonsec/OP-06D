@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The severity mapping's nmap rules: a web service served over HTTP without
-TLS is rated on its nmap port finding, from the whole run's nmap and nuclei
-results. Each row of the rule, the HTTPS sentence, raise-only, fail-closed
+TLS is rated on its nmap port finding, from the whole run's nmap, httpx and
+nuclei results. Each row of the rule, the HTTPS sentence, raise-only, fail-closed
 loading of a bad nmap rule, and the run and report end to end."""
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from op06d.evidence import EvidenceStore
 from op06d.normalize import (
     CLEARTEXT_HTTP_REMEDIATION,
     NUCLEI_IDENTIFIED,
+    identified_as_http,
     Category,
     Finding,
     Provenance,
@@ -27,6 +28,8 @@ from op06d.normalize import (
     normalize_nmap,
     normalize_nuclei,
 )
+from op06d.nmap_tool import NmapTool
+from op06d.plugins.httpx import HttpxTool, normalize_httpx
 from op06d.report import build_report, render_markdown
 from op06d.report_render import render_html
 from op06d.severity_mapping import (
@@ -35,7 +38,7 @@ from op06d.severity_mapping import (
     load_severity_mapping,
 )
 from op06d.toolchain import TOOLCHAIN_ENV
-from op06d.tools import Risk, ToolOutput
+from op06d.tools import ProcessResult, Risk, ToolOutput
 
 IP = "192.0.2.10"
 OTHER_IP = "198.51.100.20"
@@ -80,6 +83,15 @@ def _nuclei(matched_at: str, *, tags=("tech",), template_id="tech-detect", ip: s
            "description": "", "type": "http", "host": ip, "matched_at": matched_at, "ip": ip,
            "matcher_name": "", "extracted": [], "references": [], "cve": "", "cvss_score": None}
     found, _ = normalize_nuclei({"findings": [hit]}, provenance=PROV, severity_mapping=MAPPING)
+    return found[0]
+
+
+def _httpx(port: int, *, status=200, scheme="http", location=None, ip: str = IP) -> Finding:
+    result = {"answered": True, "port": port, "url": f"{scheme}://{ip}:{port}", "scheme": scheme,
+              "status_code": status, "title": "Page"}
+    if location:
+        result["location"] = location
+    found, _ = normalize_httpx({"target": ip, "results": [result]}, provenance=PROV)
     return found[0]
 
 
@@ -239,6 +251,49 @@ def test_a_port_nmap_misnamed_without_a_nuclei_http_result_is_not_flagged():
     assert _rated(port, _nuclei(f"http://{IP}/")) == port
 
 
+# --- identified and checked by httpx ------------------------------------------------------------
+
+def test_a_port_nmap_misnamed_counts_when_httpx_saw_http_there():
+    # Juice Shop on 3000: nmap's port-number guess is ppp; httpx got its page.
+    port = _nmap(_port(3000, name="ppp", method="table", conf=3))[0]
+    f = _rated(port, _httpx(3000))
+    assert f.severity is Severity.MEDIUM and f.evidence["severity_rule"]["id"] == "cleartext-http-content"
+    view = f.evidence["cleartext_http"]
+    assert (view["identified_by"], view["checked_by"], view["observed"]) == ("httpx", "httpx", "content")
+    assert f.description.startswith(f"http://{IP}:3000/ serves content over HTTP without TLS.")
+
+
+def test_httpx_checks_redirect_behaviour_when_nmap_has_no_http_title():
+    port = _nmap(_port(80))[0]  # named http, but no http-title result
+    assert _rated(port).severity is Severity.INFO  # not checked
+    f = _rated(port, _httpx(80, status=302, location="login.php"))
+    assert f.severity is Severity.LOW and f.evidence["cleartext_http"]["observed"] == "content"
+    assert f.evidence["cleartext_http"]["identified_by"] == "nmap"
+    assert f.evidence["cleartext_http"]["checked_by"] == "httpx"
+    assert "its base URL redirects to login.php, which is still served over HTTP" in f.description
+
+
+def test_an_httpx_redirect_to_https_is_not_a_cleartext_finding():
+    port = _nmap(_port(8080, name="http-proxy"))[0]
+    assert _rated(port, _httpx(8080, status=301, location="https://app.example/")) == port
+
+
+def test_nmaps_http_title_wins_over_httpx():
+    port = _nmap(_port(80, title="Welcome"))[0]
+    f = _rated(port, _httpx(80, status=301, location="https://app.example/"))
+    assert f.severity is Severity.LOW and "checked_by" not in f.evidence["cleartext_http"]
+
+
+def test_https_seen_by_httpx_on_another_port_is_named():
+    f = _rated(_nmap(_port(80, title="Welcome"))[0], _httpx(8443, scheme="https"))
+    assert f.description.endswith(HTTPS_OFFERED)
+
+
+def test_an_httpx_answer_on_another_host_does_not_count():
+    port = _nmap(_port(3000, name="ppp", method="table", conf=3))[0]
+    assert _rated(port, _httpx(3000, ip=OTHER_IP)) == port
+
+
 # --- raise-only, order, HTTPS sentence ----------------------------------------------------------
 
 @pytest.mark.parametrize("source", [Severity.HIGH, Severity.CRITICAL])
@@ -337,6 +392,7 @@ class FakeNmapTool:
     risk = Risk.ACTIVE_RECON
     destructive = False
     allowed_parameters = frozenset({"profile", "ports", "scripts"})
+    open_tcp_ports = staticmethod(NmapTool.open_tcp_ports)
 
     def __init__(self, *ports: dict):
         self.ports = list(ports)
@@ -432,3 +488,30 @@ def test_the_report_says_when_nuclei_identified_the_service(tmp_path):
     assert f"- **HTTP:** {NUCLEI_IDENTIFIED}" in md
     assert "- **Possible:** ppp (nmap port-number guess, confidence 3/10)" in md
     assert "nmap's http-title did not run because nmap did not identify the service as HTTP" in md
+
+
+JUICE = (Path(__file__).parent / "fixtures" / "httpx_juice_shop.jsonl").read_text(encoding="utf-8")
+PD_VERSION = (Path(__file__).parent / "fixtures" / "httpx_version_projectdiscovery.txt").read_text(encoding="utf-8")
+
+
+def _httpx_tool() -> HttpxTool:
+    """The real wrapper; its process answers with httpx's output captured on Juice Shop."""
+    def runner(argv, timeout, *, env=None):
+        if "-version" in argv:
+            return ProcessResult(0, b"", PD_VERSION.encode())
+        return ProcessResult(0, JUICE.replace("172.31.77.10", IP).encode(), b"")
+    return HttpxTool(20, httpx_path="httpx", runner=runner, which=lambda name: "/usr/local/bin/httpx")
+
+
+def test_a_run_rates_the_port_httpx_identified_and_the_report_says_so(tmp_path):
+    nmap = FakeNmapTool(_port(22, name="ssh"), _port(3000, name="ppp", method="table", conf=3))
+    summary = run_engagement(_engagement(tmp_path / "engagement.yaml"), tmp_path / "out",
+                             tools=[nmap, _httpx_tool()], resolver=lambda host: [IP],
+                             non_interactive=True, run_now=True)
+    assert summary.severity_counts == {"medium": 1, "info": 2}  # 3000 rated; ssh and httpx's own: info
+    run = _stored(summary)
+    port = next(f for f in run.findings if f.source_tool == "nmap" and f.port == 3000)
+    assert port.severity == "medium" and port.evidence["cleartext_http"]["identified_by"] == "httpx"
+    md = render_markdown(build_report(run))
+    assert f"- **HTTP:** {identified_as_http('httpx')}" in md
+    assert "#### HTTP 200 on 3000/tcp - OWASP Juice Shop" in md

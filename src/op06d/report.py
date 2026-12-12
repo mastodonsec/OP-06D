@@ -709,6 +709,20 @@ def _stored_issues(issues: list[IssueRow]) -> list[IssueView]:
     return out
 
 
+def _refusal_issues(run: ReconstructedRun) -> list[IssueView]:
+    """An action refused before it ran for a reason its tool's plugin lists
+    (``refusal_limitations``, such as no open ports to probe): what did not run
+    and why, as the refusal said it."""
+    registry = active_registry()
+    issues = []
+    for a in sorted(run.actions, key=_action_sort_key):
+        hit = None if a.executed else registry.refusal_limitation(a.tool, a.gate_reason or "")
+        if hit is not None:
+            kind, why = hit
+            issues.append(IssueView(kind=kind, detail=f"{a.tool} on {a.target} did not run: {why.rstrip('.')}."))
+    return issues
+
+
 def _skipped_vhost_issues(groups: list[AddressGroupView]) -> list[IssueView]:
     """For each PER_ENTRY plugin, a listed IP it did not scan (name_and_ip: once)."""
     issues = []
@@ -943,7 +957,7 @@ def build_report(run: ReconstructedRun) -> Report:
     )
 
     limitations = LimitationsSection(
-        issues=(unfinished_issues + _stored_issues(_limitation_rows(run))
+        issues=(unfinished_issues + _stored_issues(_limitation_rows(run)) + _refusal_issues(run)
                 + _skipped_vhost_issues(address_groups)),
     )
 

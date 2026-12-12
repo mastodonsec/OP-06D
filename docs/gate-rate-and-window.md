@@ -201,7 +201,7 @@ uv run --extra dev pytest tests/test_gate.py
 
 - **One action = one request.** The gate counts each approved action once. A
   tool such as nmap sends many packets per action, so tools must also be given
-  `max_rps` (the nmap and nuclei wrappers do). Otherwise the cap limits how often scans start, not
+  `max_rps` (the nmap, httpx and nuclei wrappers do). Otherwise the cap limits how often scans start, not
   packets per second. A `cost` parameter could be added if needed.
 - Gate state is in memory: restarting the process resets the rate history.
 - The hard stop at the deadline reaches tool processes started through the

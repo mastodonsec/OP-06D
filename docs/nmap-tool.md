@@ -29,7 +29,7 @@ risk/destructiveness, parameter validation hook, secret redaction, structured
 
 | Concern | Where |
 |---|---|
-| nuclei wrapper | [nuclei-tool.md](nuclei-tool.md) |
+| httpx and nuclei wrappers | [httpx-tool.md](httpx-tool.md), [nuclei-tool.md](nuclei-tool.md) |
 | Normalizing findings into the report schema | the normalizer, `op06d.normalize` |
 | Persisting raw output as evidence | the evidence store, `op06d.evidence` |
 | Real lab to validate against a live nmap | [lab/RUNBOOK.md](../lab/RUNBOOK.md) |
@@ -274,8 +274,12 @@ HTTP without TLS is rated on its open-port finding, from data the run already
 collected. The bundled severity mapping's nmap rules
 (`src/op06d/severity_mapping.json`, `source_tool: "nmap"`) do the rating.
 A port counts when nmap named the service `http*` (`http`, `http-proxy`,
-`http-alt` and the like), or when a nuclei result on the same host and port
-has scheme `http`. In both cases the port must not be TLS: a tunnel of `ssl`
+`http-alt` and the like), or when an httpx or nuclei result on the same host
+and port has scheme `http`. Each tool's plugin says what its results show of
+an HTTP response (`http_observation`, [plugin-boundary.md](plugin-boundary.md)).
+httpx probes every open TCP port nmap found, so a web service on a port nmap
+guesses as something else (Juice Shop on 3000, which nmap calls `ppp`) is
+identified and rated. In both cases the port must not be TLS: a tunnel of `ssl`
 or a service name starting with `https` is never rated.
 
 What the run saw on the port decides the severity:
@@ -284,8 +288,10 @@ What the run saw on the port decides the severity:
 |---|---|---|
 | `http-title` ran and the base URL redirected to an `https://` URL (same host or another) | not rated | not rated |
 | `http-title` ran and the base URL served content, or redirected to an `http://` or relative URL | Low | Medium |
+| `http-title` did not run, and httpx's answer on the port was a redirect to an `https://` URL | not rated | not rated |
+| `http-title` did not run, and httpx's answer on the port was content, or a redirect to an `http://` or relative URL | Low | Medium |
 | a nuclei result tagged `panel` on that host and port over `http` | Medium | Medium |
-| `http-title` did not run | Info | Medium |
+| neither `http-title` nor httpx saw the answer | Info | Medium |
 
 When more than one row applies, the highest severity wins. A rated finding
 keeps its `finding_id` and takes category `misconfiguration`. It keeps nmap's
@@ -300,20 +306,21 @@ with its Severity line (`nmap rated info; raised by OP-06D severity mapping:
 <reason>` when the severity went up). The description says what was seen,
 names any nuclei panel, and, on a port other than 80, asks you to confirm
 with the owner whether the service is in use. When `http-title` did not run,
-it says `Redirect behaviour not checked`; if only nuclei saw HTTP there, it
-adds that nmap's `http-title` did not run because nmap did not identify the
-service as HTTP. The detail lines add:
+it describes what httpx saw; with neither, it says `Redirect behaviour not
+checked`, and if only nuclei saw HTTP there, adds that nmap's `http-title` did
+not run because nmap did not identify the service as HTTP. The detail lines add:
 
-- `HTTP: identified as HTTP by nuclei; nmap's service guess differs`, when
-  only nuclei saw HTTP on the port (nmap's own guess stays on its `Possible:`
-  line);
+- `HTTP: identified as HTTP by httpx; nmap's service guess differs` (or
+  `by nuclei`), when only that tool saw HTTP on the port (nmap's own guess
+  stays on its `Possible:` line);
 - `HTTPS: Also served over HTTPS; HTTP should redirect to it.`, when another
-  port on the same host has tunnel `ssl` or an `https*` service name, or the
-  base URL redirected to `https://`; otherwise
+  port on the same host has tunnel `ssl` or an `https*` service name, httpx or
+  nuclei got an HTTPS answer on another port of the host, or the base URL
+  redirected to `https://`; otherwise
   `HTTPS: No HTTPS endpoint was found on this host.`;
 - `Remediation: Serve this service only over HTTPS, or redirect HTTP to HTTPS; if it is not needed, disable it.`
 
-The rules read nmap and nuclei results together, so the run applies them
+The rules read nmap, httpx and nuclei results together, so the run applies them
 once, after its last action and before it is closed (a stopped run too), and
 updates the stored port findings. The `done` lines of the activity stream
 come from each action's own results and show these ports as `info`; the run
