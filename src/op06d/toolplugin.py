@@ -83,9 +83,11 @@ class LongRunning:
     ``handle_factory(tool, request)`` builds the ``op06d.remote.RemoteHandle``
     for one action from the plugin's tool and the ``RemoteRequest`` (the
     pinned address, the parameters, the mapped limits, the deadline); it
-    makes no network call. ``min_run_seconds``: the least time a scan needs;
-    with less left it is refused as ``window_too_short``. ``stop_lead_seconds``:
-    how long before the deadline the toolbox asks the remote task to stop.
+    makes no network call. ``min_run_seconds``: the least time a scan needs.
+    ``stop_lead_seconds``: how long before the deadline the toolbox asks the
+    remote task to stop; at least ``op06d.remote.MIN_STOP_LEAD_S``. With less
+    than ``min_run_seconds + stop_lead_seconds`` left before the deadline the
+    action is refused as ``window_too_short``.
     ``rate_mapping(intensity)``: a pure function from the engagement's
     intensity to the tool's own limits (``{"max_hosts": 1, "max_checks": 4}``).
     ``rate_floor``: the lowest ``max_rps`` it runs at; below it the action is
@@ -93,8 +95,10 @@ class LongRunning:
     tool cannot be held to a packets-per-second rate; then every action asks
     for operator approval. ``credential_names``: the ``tool_credentials``
     names it accepts. ``recovery_stop(request)``: stops a remote task a
-    crashed run left behind (``op06d runs --close``) and says how it ended.
-    ``poll_interval_s``: seconds between status polls."""
+    run left behind (``op06d runs --close``) and says how it ended.
+    ``poll_interval_s``: seconds between status polls. ``max_result_rows`` and
+    ``max_result_bytes``: the results kept per action, at most (and by
+    default) ``op06d.remote.MAX_RESULT_ROWS`` and ``MAX_RESULT_BYTES``."""
 
     handle_factory: Callable[[Any, "RemoteRequest"], "RemoteHandle"]
     min_run_seconds: int
@@ -105,13 +109,26 @@ class LongRunning:
     has_packet_rate_cap: bool = False
     credential_names: tuple[str, ...] = ()
     poll_interval_s: float = 30.0
+    max_result_rows: int | None = None
+    max_result_bytes: int | None = None
 
     def __post_init__(self) -> None:
+        from op06d.remote import MAX_RESULT_BYTES, MAX_RESULT_ROWS, MIN_STOP_LEAD_S
+
         object.__setattr__(self, "credential_names", tuple(self.credential_names))
+        for key, cap in (("max_result_rows", MAX_RESULT_ROWS), ("max_result_bytes", MAX_RESULT_BYTES)):
+            value = getattr(self, key)
+            if value is None:
+                object.__setattr__(self, key, cap)
+            elif isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= cap:
+                raise ValueError(f"long-running {key} must be an integer from 1 to {cap}, got {value!r}")
         for key in ("min_run_seconds", "stop_lead_seconds", "rate_floor"):
             value = getattr(self, key)
-            if isinstance(value, bool) or not isinstance(value, int) or value < (1 if key != "stop_lead_seconds" else 0):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"long-running {key} must be a positive integer, got {value!r}")
+        if self.stop_lead_seconds < MIN_STOP_LEAD_S:
+            raise ValueError(f"long-running stop_lead_seconds must be at least {MIN_STOP_LEAD_S} (the deadline "
+                             f"stop lead plus the terminate grace), got {self.stop_lead_seconds}")
         if isinstance(self.poll_interval_s, bool) or not self.poll_interval_s > 0:
             raise ValueError(f"long-running poll_interval_s must be positive, got {self.poll_interval_s!r}")
         for name in self.credential_names:

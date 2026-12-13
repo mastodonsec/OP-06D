@@ -67,7 +67,7 @@ def with_fake(monkeypatch):
     return registry
 
 
-def _fast(monkeypatch, *, poll: float = 0.01, stop_lead: int = 2) -> None:
+def _fast(monkeypatch, *, poll: float = 0.01, stop_lead: int = remote.MIN_STOP_LEAD_S) -> None:
     """The fake plugin with a short real-time poll, for whole runs on the real clock."""
     plugin = dataclasses.replace(
         fake.PLUGIN, long_running=dataclasses.replace(fake.LONG_RUNNING, poll_interval_s=poll,
@@ -161,10 +161,29 @@ def test_a_long_running_plugin_lists_its_rate_floor_refusal_under_a_limitation()
 @pytest.mark.parametrize("field, value", [
     ("min_run_seconds", 0), ("stop_lead_seconds", -1), ("rate_floor", 0), ("poll_interval_s", 0),
     ("credential_names", ("not a name",)), ("recovery_stop", None), ("min_run_seconds", True),
+    ("max_result_rows", 0), ("max_result_rows", remote.MAX_RESULT_ROWS + 1), ("max_result_rows", True),
+    ("max_result_bytes", 0), ("max_result_bytes", remote.MAX_RESULT_BYTES + 1),
 ])
 def test_long_running_values_are_checked(field, value):
     with pytest.raises(ValueError):
         dataclasses.replace(fake.LONG_RUNNING, **{field: value})
+
+
+def test_the_stop_lead_has_a_floor_so_stop_and_kill_come_before_the_deadline_guard():
+    floor = remote.MIN_STOP_LEAD_S
+    assert floor == 6 and floor >= interrupt.DEADLINE_STOP_LEAD_S + interrupt.TERMINATE_GRACE_S
+    with pytest.raises(ValueError, match="stop_lead_seconds must be a positive integer, got 0"):
+        dataclasses.replace(fake.LONG_RUNNING, stop_lead_seconds=0)
+    for lead in (1, floor - 1):
+        with pytest.raises(ValueError, match=f"stop_lead_seconds must be at least {floor}"):
+            dataclasses.replace(fake.LONG_RUNNING, stop_lead_seconds=lead)
+    assert dataclasses.replace(fake.LONG_RUNNING, stop_lead_seconds=floor).stop_lead_seconds == floor
+
+
+def test_the_result_caps_default_to_remote_py_and_may_only_go_lower():
+    assert (fake.LONG_RUNNING.max_result_rows, fake.LONG_RUNNING.max_result_bytes) == (1_000, 5_000_000)
+    lower = dataclasses.replace(fake.LONG_RUNNING, max_result_rows=2, max_result_bytes=4096)
+    assert (lower.max_result_rows, lower.max_result_bytes) == (2, 4096)
 
 
 def test_the_remote_handle_owns_poll_terminate_and_kill():
@@ -286,10 +305,23 @@ def test_a_window_shorter_than_the_minimum_run_is_refused_before_the_gate(with_f
     b = _box(tmp_path, seconds_left=200)
     result = b.run()
     assert result.outcome is Outcome.DENIED and not result.executed
-    assert result.decision.reason.startswith("deny: window_too_short: fakescan needs at least 300s")
+    assert result.decision.reason.startswith(
+        "deny: window_too_short: fakescan needs 300s to run plus its 10s stop lead (310s) and 200s are left")
     assert b.service.calls == [] and b.approver.requests == []
     preview = b.box.preview(ToolAction(fake.NAME, IP, {}))
     assert preview.decision == PREVIEW_REFUSED and "window_too_short" in preview.reason
+
+
+@pytest.mark.parametrize("seconds_left, refused", [(309, True), (310, False)])
+def test_the_window_check_includes_the_stop_lead(with_fake, tmp_path, seconds_left, refused):
+    # min_run_seconds 300 + stop_lead_seconds 10: the watchdog stops the scan at the deadline less 10 s
+    b = _box(tmp_path, seconds_left=seconds_left)
+    preview = b.box.preview(ToolAction(fake.NAME, IP, {}))
+    if refused:
+        assert preview.decision == PREVIEW_REFUSED
+        assert "needs 300s to run plus its 10s stop lead (310s) and 309s are left" in preview.reason
+    else:
+        assert preview.decision == PREVIEW_APPROVAL  # not refused: it goes on to its approval
 
 
 # --- rate ---------------------------------------------------------------------------------------
@@ -511,6 +543,7 @@ def test_a_whole_run_reports_the_scan_and_verifies(monkeypatch, tmp_path):
     assert any("remote task task-0001 started (config fake-full; limits max_checks=10,max_hosts=1)" in line
                for line in lines), lines
     assert any("remote task task-0001 finished; 3 result(s)" in line for line in lines), lines
+    assert _remote_rows(tmp_path) == []  # finished: the record is cleared
     for leak in (summary.audit_log_path.read_bytes(), (tmp_path / "out" / "evidence.db").read_bytes(),
                  text.encode(), "\n".join(lines).encode()):
         assert fake.SECRET.encode() not in leak
@@ -634,6 +667,7 @@ def test_runs_close_says_plainly_when_the_remote_task_cannot_be_reached(monkeypa
     assert "closed: run" in out and "is crashed" in out
     text = _report(tmp_path)
     assert "could not stop it" in text and "Stop it on the service itself" in text
+    assert [task for _, task in _remote_rows(tmp_path)] == ["task-0001"]  # kept: runs --close can ask again
 
 
 def test_runs_close_without_the_plugin_says_so(monkeypatch, tmp_path, capsys):
@@ -652,6 +686,206 @@ def test_audit_verifies_after_a_full_a_stopped_and_a_recovered_run(monkeypatch, 
     fake.SERVICES[fake.ENDPOINT] = service
     assert _close(tmp_path / "rec", run_id) == 0
     assert read_log(next((tmp_path / "rec" / "out" / "audit").glob("*.jsonl")))[-1].event == "run_recovered"
+
+
+# --- a stop the service does not confirm ----------------------------------------------------------
+
+def _remote_rows(tmp_path) -> list[tuple[str, str]]:
+    with closing(sqlite3.connect(tmp_path / "out" / "evidence.db")) as conn:
+        return conn.execute("SELECT plugin, task_id FROM run_remote_tasks ORDER BY remote_pk").fetchall()
+
+
+def _outage_from(service, n_from: int):
+    def outage(n):
+        if n >= n_from:
+            service.reachable = False
+    return outage
+
+
+def test_an_unconfirmed_stop_says_the_scan_may_still_be_running(with_fake, tmp_path):
+    service = fake.FakeService()
+    service.on_status = _outage_from(service, 3)  # the service goes away: polls, stop and kill all fail
+    b = _box(tmp_path, service=service)
+    result = b.run()
+    assert result.status == "remote_error" and result.findings["partial"] is True
+    [note] = result.findings["limitations"]
+    assert note["kind"] == "fakescan_stop_not_confirmed"
+    assert note["detail"].startswith(f"fakescan asked remote task task-0001 at {fake.ENDPOINT} to stop after the "
+                                     "service failed and the service did not confirm it (not confirmed: "
+                                     "ConnectionError: cannot reach")
+    assert "The remote scan may still be running; stop it on the service." in note["detail"]
+    assert [c for c, _ in service.calls if c in ("stop", "kill")] == ["stop", "kill"]
+    stopped = next(e for e in b.events() if e.event == "scan_stopped")
+    assert stopped.parameters["remote_stop"].startswith("not confirmed")
+    assert stopped.parameters["endpoint"] == fake.ENDPOINT
+    assert stopped.reason.endswith("the remote scan may still be running; stop it on the service")
+
+
+def test_a_confirmed_stop_has_no_such_note(with_fake, tmp_path):
+    result = _box(tmp_path, seconds_left=400, duration_s=600).run()
+    assert result.status == "deadline_reached" and "limitations" not in result.findings
+
+
+def _unconfirmed_run(monkeypatch, tmp_path, lines: list[str]):
+    _fast(monkeypatch)
+    service = fake.FakeService(duration_s=100)
+    service.on_status = _outage_from(service, 3)
+    summary = _whole_run(tmp_path, service, activity=ActivityStream(_Lines(lines), heartbeat_s=3600))
+    return summary, service
+
+
+def test_an_unconfirmed_stop_keeps_the_record_warns_and_lists_a_limitation(monkeypatch, tmp_path):
+    lines: list[str] = []
+    summary, _ = _unconfirmed_run(monkeypatch, tmp_path, lines)
+    assert summary.status == "completed" and summary.tool_errors == 1
+    assert _remote_rows(tmp_path) == [(fake.NAME, "task-0001")]  # kept for op06d runs --close
+    [warning] = [line for line in lines if "warning" in line]
+    assert (f"remote task task-0001 at {fake.ENDPOINT}: the remote scan may still be running; stop it on the "
+            "service") in warning
+    text = _report(tmp_path)
+    assert "fakescan_stop_not_confirmed" in text
+    assert f"fakescan asked remote task task-0001 at {fake.ENDPOINT} to stop" in text
+    assert "op06d runs --close with this run&#x27;s id asks it to stop again" in text
+    for leak in ("\n".join(lines), text):
+        assert fake.SECRET not in leak
+
+
+def test_a_scan_that_never_started_clears_its_record(monkeypatch, tmp_path):
+    _fast(monkeypatch)
+    service = fake.FakeService(duration_s=100)
+
+    def refuse(task_id):
+        service.calls.append(("start", threading.current_thread().name))
+        raise RuntimeError("the scanner refused the task")
+
+    service.start = refuse
+    summary = _whole_run(tmp_path, service)
+    assert summary.tool_errors == 1
+    assert _remote_rows(tmp_path) == []
+
+
+def test_runs_close_on_a_closed_run_asks_its_leftover_remote_tasks_to_stop_again(monkeypatch, tmp_path, capsys):
+    summary, service = _unconfirmed_run(monkeypatch, tmp_path, [])
+    service.reachable = True
+    fake.SERVICES[fake.ENDPOINT] = service
+    capsys.readouterr()
+    assert _close(tmp_path, summary.run_id) == 0
+    out = capsys.readouterr().out
+    assert "status:     completed" in out
+    assert "remote tasks still recorded (their stop was not confirmed): 1" in out
+    assert f"remote task {fake.NAME} task-0001: stopped" in out
+    assert "The run stays completed." in out and "remote tasks stopped: 1; still recorded: 0" in out
+    assert service.tasks["task-0001"].state == "Stopped"
+    events = read_log(summary.audit_log_path)  # the chain still verifies
+    last = events[-1]
+    assert last.event == "remote_tasks_recovered"
+    assert last.parameters["run_status"] == "completed" and last.parameters["source"] == "--yes"
+    assert last.parameters["remote_tasks"][0]["stopped"] == "stopped"
+    assert "run_recovered" not in [e.event for e in events]
+    with closing(sqlite3.connect(tmp_path / "out" / "evidence.db")) as conn:
+        assert conn.execute("SELECT status FROM runs").fetchone()[0] == "completed"
+    assert _remote_rows(tmp_path) == []
+    assert fake.SECRET not in out
+    # nothing is left: a second --close is refused as before
+    assert _close(tmp_path, summary.run_id) == 2
+    assert f"error: run {summary.run_id} is completed, not running" in capsys.readouterr().err
+
+
+def test_runs_close_on_a_closed_run_keeps_a_task_it_still_cannot_stop(monkeypatch, tmp_path, capsys):
+    summary, _ = _unconfirmed_run(monkeypatch, tmp_path, [])
+    capsys.readouterr()  # no service at the endpoint any more
+    assert _close(tmp_path, summary.run_id) == 1
+    out = capsys.readouterr().out
+    assert "not stopped: the remote task could not be reached" in out
+    assert "remote tasks stopped: 0; still recorded: 1; stop those on the service itself" in out
+    assert read_log(summary.audit_log_path)[-1].parameters["remote_tasks"][0]["stopped"] == "no"
+    assert _remote_rows(tmp_path) == [(fake.NAME, "task-0001")]
+
+
+def test_runs_close_on_a_closed_run_asks_for_the_typed_confirmation(monkeypatch, tmp_path, capsys):
+    summary, service = _unconfirmed_run(monkeypatch, tmp_path, [])
+    service.reachable = True
+    fake.SERVICES[fake.ENDPOINT] = service
+    entries = len(read_log(summary.audit_log_path))
+    args = argparse.Namespace(db=str(tmp_path / "out" / "evidence.db"), close=summary.run_id, yes=False, out=None)
+    capsys.readouterr()
+    assert cli._cmd_close(args, input_fn=lambda *a: "no", stdin_isatty=True, stdout_isatty=True) == 3
+    assert "decision: not closed; nothing was changed" in capsys.readouterr().out
+    assert len(read_log(summary.audit_log_path)) == entries and _remote_rows(tmp_path)
+    assert cli._cmd_close(args, stdin_isatty=False, stdout_isatty=False) == 2
+    assert cli._cmd_close(args, input_fn=lambda *a: "close", stdin_isatty=True, stdout_isatty=True) == 0
+    last = read_log(summary.audit_log_path)[-1]
+    assert last.event == "remote_tasks_recovered" and last.parameters["source"] == "prompt"
+    assert service.tasks["task-0001"].state == "Stopped" and _remote_rows(tmp_path) == []
+
+
+# --- result caps ------------------------------------------------------------------------------------
+
+def _capped(monkeypatch, **caps):
+    plugin = dataclasses.replace(fake.PLUGIN, long_running=dataclasses.replace(fake.LONG_RUNNING, **caps))
+    monkeypatch.setattr(op06d.registry, "REGISTRY", Registry((*SHIPPED_PLUGINS, plugin)))
+
+
+def test_results_past_the_row_cap_are_not_kept(monkeypatch, tmp_path):
+    _capped(monkeypatch, max_result_rows=2)
+    b = _box(tmp_path)
+    result = b.run()
+    assert result.status == "results_truncated" and result.findings["partial"] is True
+    assert [r["port"] for r in result.findings["results"]] == [22, 80]
+    assert [r["port"] for r in result.raw_output["results"]] == [22, 80]
+    assert result.raw_output["results_read"] == 3
+    assert result.findings["coverage"]["truncated"] == {"read": 3, "kept": 2, "cap": "rows", "max_rows": 2,
+                                                        "max_bytes": remote.MAX_RESULT_BYTES}
+    [note] = result.findings["limitations"]
+    assert note == {"kind": "fakescan_results_truncated", "detail": (
+        f"fakescan read 3 result(s) for {IP} from remote task task-0001 and kept the first 2 (at most 2 results "
+        f"and {remote.MAX_RESULT_BYTES} bytes of them per action); the rest are not in this report.")}
+    finished = next(e for e in b.events() if e.event == "scan_finished")
+    assert finished.parameters["results_read"] == 3 and "2 result(s) kept of 3 read" in finished.reason
+
+
+def test_results_past_the_byte_cap_are_not_kept(monkeypatch, tmp_path):
+    _capped(monkeypatch)
+    one = remote._size({"host": IP, "port": 22, "name": "SSH server allows weak MAC algorithms",  # noqa: SLF001
+                        "severity": "low"})
+    _capped(monkeypatch, max_result_bytes=one + 10)
+    result = _box(tmp_path).run()
+    assert result.status == "output_too_large" and result.findings["partial"] is True
+    assert [r["port"] for r in result.findings["results"]] == [22]
+    assert [r["port"] for r in result.raw_output["results"]] == [22] and result.raw_output["results_read"] == 3
+    assert result.findings["coverage"]["truncated"]["cap"] == "bytes"
+    assert "kept the first 1 (at most 1000 results and" in result.findings["limitations"][0]["detail"]
+
+
+def test_the_default_row_cap_is_1000(with_fake, tmp_path):
+    service = fake.FakeService()
+    service.planned = [(10, None, 1000 + i, f"finding {i}", "info") for i in range(1005)]
+    result = _box(tmp_path, service=service).run()
+    assert result.status == "results_truncated"
+    assert len(result.findings["results"]) == 1000 and len(result.raw_output["results"]) == 1000
+
+
+def test_a_stop_status_wins_over_truncation_and_both_are_said(monkeypatch, tmp_path):
+    _capped(monkeypatch, max_result_rows=1)
+    result = _box(tmp_path, seconds_left=400, duration_s=600).run()
+    assert result.status == "deadline_reached"
+    assert [n["kind"] for n in result.findings["limitations"]] == ["fakescan_results_truncated"]
+    assert len(result.findings["results"]) == 1
+
+
+def test_a_whole_run_reports_the_truncation(monkeypatch, tmp_path):
+    plugin = dataclasses.replace(fake.PLUGIN, long_running=dataclasses.replace(
+        fake.LONG_RUNNING, poll_interval_s=0.01, stop_lead_seconds=remote.MIN_STOP_LEAD_S, max_result_rows=2))
+    monkeypatch.setattr(op06d.registry, "REGISTRY", Registry((*SHIPPED_PLUGINS, plugin)))
+    summary = _whole_run(tmp_path, fake.FakeService(duration_s=0.2))
+    assert summary.tool_errors == 1
+    text = _report(tmp_path)
+    assert "fakescan_results_truncated" in text and "kept the first 2" in text
+    assert "Partial: The scan finished, but it had more results than OP-06D keeps." in text
+    assert "Only the first 2 of the 3 results it read are kept" in text
+    with closing(sqlite3.connect(tmp_path / "out" / "evidence.db")) as conn:
+        tags = [json.loads(t) for (t,) in conn.execute("SELECT tags_json FROM findings")]
+    assert len(tags) == 2 and all("partial" in t for t in tags)
 
 
 # --- credentials ------------------------------------------------------------------------------------

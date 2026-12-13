@@ -22,22 +22,32 @@ run on those threads, never in the signal handler. ``poll()`` reads only
 local state.
 
 Watchdog. The scan is stopped once the deadline less the plugin's
-``stop_lead_seconds`` is reached; the deadline guard stays the backstop. A
-remote tool keeps the partial results it can read when it is stopped (at the
-deadline, by the operator or after an error): they are stored, labelled
-partial in the findings and in the coverage text. Results for any address
-other than the pinned one are dropped and the status is
-``off_target_activity``.
+``stop_lead_seconds`` is reached; the deadline guard stays the backstop. The
+stop lead is at least ``MIN_STOP_LEAD_S``, so the stop and its kill
+escalation are asked for before the deadline guard fires. A remote tool keeps
+the partial results it can read when it is stopped (at the deadline, by the
+operator or after an error): they are stored, labelled partial in the
+findings and in the coverage text. Results for any address other than the
+pinned one are dropped and the status is ``off_target_activity``. At most
+``MAX_RESULT_ROWS`` results and ``MAX_RESULT_BYTES`` of them are kept per
+action (a plugin may set lower caps); past a cap the rest are not kept and
+the status is ``results_truncated`` (``output_too_large`` for the byte cap).
 
 Recovery. While its scan runs, a remote task is recorded in the evidence
-store (``recording``, set up by ``op06d run``); ``op06d runs --close`` asks
-the plugin's ``recovery_stop`` to stop every task a crashed run left
-(``recover``). docs/long-running-tools.md describes it for tool authors.
+store (``recording``, set up by ``op06d run``). The record is cleared when
+the scan finished, when its stop was confirmed or when it never started; a
+stop the service did not confirm keeps it, says so on the console and in the
+report's Limitations. ``op06d runs --close`` asks the plugin's
+``recovery_stop`` to stop every task still recorded (``recover``), for a
+crashed run and for a closed one. docs/long-running-tools.md describes it for
+tool authors.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import json
+import math
 import queue
 import threading
 import time
@@ -65,6 +75,11 @@ PROGRESS_EVERY_S = 60.0  # a scan_progress entry at least this often, and on eve
 STATUS_ERRORS_TO_STOP = 3  # consecutive failed status polls before the scan is stopped as an error
 RECOVERY_TIMEOUT_S = 60.0  # how long op06d runs --close waits for one recovery stop
 MAX_LIMITS = 16
+MAX_RESULT_ROWS = 1_000  # results kept per action; a plugin may set a lower cap (LongRunning)
+MAX_RESULT_BYTES = 5_000_000  # bytes of results kept per action (as JSON); a plugin may set a lower cap
+# The least stop lead: the toolbox's deadline lead plus the terminate grace, so the
+# stop and its kill escalation are both asked for before the deadline guard fires.
+MIN_STOP_LEAD_S = math.ceil(interrupt.DEADLINE_STOP_LEAD_S + interrupt.TERMINATE_GRACE_S)
 
 BY_OPERATOR = "operator"
 BY_DEADLINE = "deadline"
@@ -74,6 +89,8 @@ STATUS_INTERRUPTED = "interrupted"  # stopped by the operator; partial results k
 STATUS_DEADLINE = "deadline_reached"  # stopped at its deadline; partial results kept
 STATUS_REMOTE_ERROR = "remote_error"  # the service failed; partial results kept
 STATUS_OFF_TARGET = "off_target_activity"  # results for other addresses were dropped
+STATUS_RESULTS_TRUNCATED = "results_truncated"  # more results than MAX_RESULT_ROWS; the first ones kept
+STATUS_OUTPUT_TOO_LARGE = "output_too_large"  # more than MAX_RESULT_BYTES of results; the first ones kept
 REMOTE_TARGETS_MISMATCH = "remote_targets_mismatch"  # refusal: the list is not the pinned address
 REMOTE_HANDLE_FAILED = "remote_handle_failed"  # refusal: the handle or its target list failed
 
@@ -127,6 +144,7 @@ class _StopState:
         self.stop_error: str | None = None
         self.stop_thread: str | None = None  # the worker's thread name, for the record
         self.confirmed = threading.Event()  # set by a worker; waited on by the driver, never in a handler
+        self.settled = threading.Event()  # confirmed, or the kill escalation failed too: nothing left to wait for
         self._queues = {"stop": queue.SimpleQueue(), "kill": queue.SimpleQueue()}
         for kind in self._queues:
             threading.Thread(target=self._work, args=(handle, kind), name=f"op06d-remote-{kind}",
@@ -157,12 +175,15 @@ class _StopState:
                 (handle.stop_remote if kind == "stop" else handle.kill_remote)()
             except Exception as exc:
                 self.stop_error = error_text(exc)
+                if kind == "kill":
+                    self.settled.set()
                 continue
             if kind == "stop":
                 self.stop_confirmed = True
             else:
                 self.kill_confirmed = True
             self.confirmed.set()
+            self.settled.set()
 
     def poll(self) -> int | None:
         if self.finished:
@@ -356,18 +377,23 @@ class RemoteRun:
     sleep: Callable[[float], None] = time.sleep
     record: Callable[[str, dict[str, Any], str], None] = lambda event, parameters, reason: None
     grace: float = interrupt.TERMINATE_GRACE_S
+    max_result_rows: int = MAX_RESULT_ROWS
+    max_result_bytes: int = MAX_RESULT_BYTES
 
 
 @dataclass(frozen=True)
 class RemoteOutcome:
     """How the scan ended: the findings (with ``results``, ``partial`` and
-    ``coverage``), the raw evidence and the action's status."""
+    ``coverage``), the raw evidence and the action's status.
+    ``stop_unconfirmed``: the scan was stopped and the service did not confirm
+    it, so the remote task may still be running."""
 
     findings: dict[str, Any]
     raw: dict[str, Any]
     status: str
     task_id: str | None
     partial: bool
+    stop_unconfirmed: bool = False
 
 
 def _in_pinned(host: object, pinned: tuple[str, ...]) -> str | None:
@@ -396,6 +422,7 @@ def drive(run: RemoteRun, guard: interrupt.DeadlineGuard) -> RemoteOutcome:
     last: RemoteStatus | None = None
     states: list[dict[str, Any]] = []
     started = announced = False
+    keep_record = True  # cleared only once the scan finished, its stop was confirmed or it never started
 
     def record(event: str, parameters: dict[str, Any], reason: str) -> None:
         try:
@@ -459,21 +486,24 @@ def drive(run: RemoteRun, guard: interrupt.DeadlineGuard) -> RemoteOutcome:
                 stopped_by = stopped_by or (BY_ERROR if started else None)
 
             if stopped_by is not None and started:
-                # Wait for the stop worker to confirm, at most the plugin's stop lead (real time).
-                state.confirmed.wait(max(run.stop_lead_seconds, run.grace))
+                # Wait for a worker to confirm the stop, at most the plugin's stop lead (real
+                # time), and no longer once the kill escalation has failed as well.
+                state.settled.wait(max(run.stop_lead_seconds, run.grace))
                 try:
                     last = _clean_status(handle.status())
                 except Exception:
                     pass
         # The results are read while the connection is still open; the record is cleared after.
-        return _outcome(run, handle, state, task_id, started, announced, stopped_by, error, last, states, record)
+        ended = _outcome(run, handle, state, task_id, started, announced, stopped_by, error, last, states, record)
+        keep_record = ended.stop_unconfirmed
+        return ended
     finally:
         state.close()
         try:
             handle.close()
         except Exception:
             pass
-        if token is not None and _recorder is not None:
+        if token is not None and _recorder is not None and not keep_record:
             try:
                 _recorder[1](token)
             except Exception:
@@ -538,6 +568,25 @@ def _poll(run: RemoteRun, handle: RemoteHandle, guard: interrupt.DeadlineGuard, 
             run.sleep(max(0.0, min(run.poll_interval_s, left)))
 
 
+def _size(row: object) -> int:
+    return len(json.dumps(row, default=str, sort_keys=True).encode("utf-8"))
+
+
+def _cap(rows: Sequence[Any], max_rows: int, max_bytes: int) -> tuple[list[Any], str | None]:
+    """The first rows within both caps, and which cap stopped it (``rows``,
+    ``bytes``) or None. Past a cap nothing more is kept."""
+    kept: list[Any] = []
+    size = 0
+    for row in rows:
+        if len(kept) >= max_rows:
+            return kept, "rows"
+        size += _size(row)
+        if size > max_bytes:
+            return kept, "bytes"
+        kept.append(row)
+    return kept, None
+
+
 def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: str | None, started: bool,
              announced: bool, stopped_by: str | None, error: str | None, last: RemoteStatus | None,
              states: list[dict[str, Any]], record: Callable[[str, dict[str, Any], str], None]) -> RemoteOutcome:
@@ -548,7 +597,7 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
             rows = list(handle.results())
         except Exception as exc:
             read_error = error_text(exc)
-    kept: list[dict[str, Any]] = []
+    on_target: list[dict[str, Any]] = []
     dropped: set[str] = set()
     for row in rows:
         host = row.get("host") if isinstance(row, Mapping) else None
@@ -556,13 +605,18 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
         if address is None:
             dropped.add(_text(host, 60) or "<no host>")
             continue
-        kept.append(scrub({**dict(row), "host": address}))
-    partial = stopped_by is not None
+        on_target.append(scrub({**dict(row), "host": address}))
+    kept, cap = _cap(on_target, run.max_result_rows, run.max_result_bytes)
+    endpoint = _text(handle.endpoint_ref)
+    stopped = stopped_by is not None
+    partial = stopped or cap is not None
     percent = last.percent if last is not None else None
     remote_stop = None
-    if partial and started:
-        remote_stop = ("confirmed" if state.poll() is not None
-                       else f"not confirmed: {state.stop_error}" if state.stop_error else "not confirmed")
+    unconfirmed = False
+    if stopped and started:
+        unconfirmed = state.poll() is None
+        remote_stop = ("not confirmed: " + state.stop_error if unconfirmed and state.stop_error
+                       else "not confirmed" if unconfirmed else "confirmed")
 
     if not started:
         status = STATUS_INTERRUPTED if stopped_by == BY_OPERATOR else STATUS_REMOTE_ERROR
@@ -572,6 +626,10 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
         status = STATUS_INTERRUPTED
     elif stopped_by == BY_ERROR:
         status = STATUS_REMOTE_ERROR
+    elif cap == "bytes":
+        status = STATUS_OUTPUT_TOO_LARGE
+    elif cap == "rows":
+        status = STATUS_RESULTS_TRUNCATED
     else:
         status = "ok"
     if dropped:
@@ -581,50 +639,75 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
         "hosts": list(run.pinned), "config": _text(handle.config_name), "limits": dict(run.limits),
         "percent": percent, "results": len(kept), "partial": partial,
     }
-    if partial:
+    if stopped:
         coverage["stopped_by"] = stopped_by
         if stopped_by == BY_DEADLINE:
             coverage["deadline_of"] = run.deadline_of
+    limits_note = f"at most {run.max_result_rows} results and {run.max_result_bytes} bytes of them per action"
+    if cap is not None:
+        coverage["truncated"] = {"read": len(on_target), "kept": len(kept), "cap": cap,
+                                 "max_rows": run.max_result_rows, "max_bytes": run.max_result_bytes}
     findings: dict[str, Any] = {
-        "remote_task": {"task_id": task_id, "endpoint": _text(handle.endpoint_ref),
-                        "config": _text(handle.config_name)},
+        "remote_task": {"task_id": task_id, "endpoint": endpoint, "config": _text(handle.config_name)},
         "limits": dict(run.limits), "results": kept, "partial": partial, "coverage": coverage,
     }
     if dropped:
-        findings["off_target_results"] = len(rows) - len(kept)
+        findings["off_target_results"] = len(rows) - len(on_target)
+    limitations: list[dict[str, str]] = []
+    if cap is not None:
+        limitations.append({"kind": f"{run.plugin}_results_truncated", "detail": (
+            f"{run.plugin} read {len(on_target)} result(s) for {', '.join(run.pinned)} from remote task "
+            f"{task_id} and kept the first {len(kept)} ({limits_note}); the rest are not in this report.")})
+    if unconfirmed:
+        why = {BY_DEADLINE: f"before the {run.deadline_of}", BY_OPERATOR: "for the operator's stop",
+               BY_ERROR: "after the service failed"}.get(str(stopped_by), "")
+        limitations.append({"kind": f"{run.plugin}_stop_not_confirmed", "detail": (
+            f"{run.plugin} asked remote task {task_id} at {endpoint} to stop {why} and the service did not "
+            f"confirm it ({remote_stop}). The remote scan may still be running; stop it on the service. "
+            "op06d runs --close with this run's id asks it to stop again.")})
+    if limitations:
+        findings["limitations"] = limitations
     message = error or read_error
     if status != "ok":
         findings["error"] = {"code": status, "message": message or {
             STATUS_DEADLINE: f"stopped before the {run.deadline_of} ({run.deadline.isoformat()}); partial results kept",
             STATUS_INTERRUPTED: "stopped by the operator; partial results kept",
             STATUS_OFF_TARGET: f"results for {len(dropped)} address(es) other than the target were dropped",
+            STATUS_RESULTS_TRUNCATED: f"{len(on_target)} results read, the first {len(kept)} kept ({limits_note})",
+            STATUS_OUTPUT_TOO_LARGE: f"{len(on_target)} results read, the first {len(kept)} kept ({limits_note})",
         }.get(status, "the remote scan failed")}
-    raw = scrub({"task_id": task_id, "states": states, "results": rows if all(isinstance(r, Mapping) for r in rows)
-                 else [repr(r) for r in rows], **({"error": message} if message else {})})
+    raw_rows, raw_cap = _cap([scrub(r) if isinstance(r, Mapping) else repr(r) for r in rows],
+                             run.max_result_rows, run.max_result_bytes)
+    raw = scrub({"task_id": task_id, "states": states, "results": raw_rows,
+                 **({"results_read": len(rows)} if raw_cap else {}),
+                 **({"error": message} if message else {})})
 
     if task_id is not None and started:
-        if partial:
+        if stopped:
             record(EVENT_SCAN_STOPPED, {
                 "by": stopped_by, "percent": percent, "results": len(kept), "partial": True,
-                "remote_stop": remote_stop, "deadline": run.deadline.isoformat(),
+                "remote_stop": remote_stop, "endpoint": endpoint, "deadline": run.deadline.isoformat(),
                 "deadline_of": run.deadline_of, **({"error": message} if message else {}),
             }, f"stopped by {stopped_by}" + (f" at {percent}%" if percent is not None else "")
-               + f"; remote stop {remote_stop}; {len(kept)} partial result(s) kept")
+               + f"; remote stop {remote_stop}; {len(kept)} partial result(s) kept"
+               + ("; the remote scan may still be running; stop it on the service" if unconfirmed else ""))
         else:
-            record(EVENT_SCAN_FINISHED, {"percent": percent, "results": len(kept)},
-                   f"finished; {len(kept)} result(s)")
+            record(EVENT_SCAN_FINISHED, {"percent": percent, "results": len(kept),
+                                         **({"results_read": len(on_target)} if cap else {})},
+                   f"finished; {len(kept)} result(s)"
+                   + (f" kept of {len(on_target)} read ({limits_note})" if cap else ""))
     elif announced:
         record(EVENT_SCAN_STOPPED, {"by": stopped_by or BY_ERROR, "percent": None, "results": 0, "partial": False,
                                     "remote_stop": "not started", **({"error": message} if message else {})},
                f"not started: {message or 'stopped before it started'}")
-    return RemoteOutcome(findings, raw, status, task_id, partial)
+    return RemoteOutcome(findings, raw, status, task_id, partial, unconfirmed)
 
 
 # -- recovery: op06d runs --close ------------------------------------------------------
 
 def recover(rows: Sequence[Any], *, read_credential: Callable[[str, str, str], Any],
             timeout: float = RECOVERY_TIMEOUT_S) -> list[dict[str, Any]]:
-    """Ask each remote task a crashed run left to stop, through its plugin's
+    """Ask each remote task still recorded for a run to stop, through its plugin's
     ``recovery_stop``. One entry per task: plugin, task id, endpoint, start
     time and ``stopped`` (the hook's answer, or ``no`` with ``why``). A task
     that cannot be reached is said so plainly; nothing here raises."""

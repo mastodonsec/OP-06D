@@ -76,6 +76,9 @@ EVENT_RUN_FAILED = "run_failed"
 # ``op06d runs --close``: a run whose process died without closing it is closed
 # as crashed, after the tool processes and remote tasks it left behind were stopped.
 EVENT_RUN_RECOVERED = "run_recovered"
+# ``op06d runs --close`` on a closed run: the remote tasks it still has recorded (a stop
+# the service did not confirm) were asked to stop again; the run's status is unchanged.
+EVENT_REMOTE_TASKS_RECOVERED = "remote_tasks_recovered"
 # A long-running remote tool's scan (op06d.remote), all before its action_executed:
 # the remote task was created and is being started (task id, scan configuration,
 # the limits the engagement's rate maps to, the deadline);

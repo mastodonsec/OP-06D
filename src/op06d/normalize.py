@@ -1094,6 +1094,14 @@ def normalize_execution_result(
                                  "evidence": {**f.evidence, "partial": True}})
             for f in normalized.findings]})
     plugin = active_registry().get(tool)
+    notes = findings_dict.get("limitations") if findings_dict is not None else None
+    if plugin is not None and plugin.long_running is not None and isinstance(notes, list):
+        # What op06d.remote itself records about the scan (results past the caps, a stop
+        # the service did not confirm), as Limitations entries next to the normalizer's.
+        normalized = normalized.model_copy(update={"issues": [*normalized.issues, *(
+            tool_issue(n["kind"], n["detail"], {"task_id": (findings_dict.get("remote_task") or {}).get("task_id")})
+            for n in notes if isinstance(n, dict) and isinstance(n.get("kind"), str)
+            and isinstance(n.get("detail"), str))]})
     kind = plugin.stderr_issue_kind if plugin is not None else None
     stderr = raw_output.get("stderr") if kind and isinstance(raw_output, dict) else None
     if isinstance(stderr, str):

@@ -501,6 +501,11 @@ class ActivityStream:
             self._audit(e, "stop" if p.get("by") != "deadline" else "deadline",
                         f"{label} {tool} {target}: remote task {clean(p.get('task_id'), 64)} {reason}",
                         outcome="scan_stopped", colour="red", stopped_by=p.get("by"), **common)
+            if str(p.get("remote_stop") or "").startswith("not confirmed"):
+                self._audit(e, "warning", f"{label} {tool} {target}: remote task {clean(p.get('task_id'), 64)} at "
+                            f"{clean(p.get('endpoint'), 120) or 'its service'}: the remote scan may still be "
+                            "running; stop it on the service", outcome="stop_not_confirmed", colour="red",
+                            task_id=p.get("task_id"), endpoint=p.get("endpoint"), **common)
         elif ev == "scan_finished":
             self._audit(e, "scan", f"{label} {tool} {target}: remote task {clean(p.get('task_id'), 64)} {reason}",
                         outcome="scan_finished", **common)

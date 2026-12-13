@@ -137,7 +137,7 @@ runs. No tool sends traffic at or after `end`.
 - **Long-running remote tools.** A remote tool stops its own remote task once
   the deadline less its stop lead is reached, with the deadline guard as the
   backstop; it is refused as `window_too_short` with less than its minimum run
-  time left, and it keeps the partial results it read, labelled partial. See
+  time plus its stop lead left, and it keeps the partial results it read, labelled partial. See
   [long-running-tools.md](long-running-tools.md).
 - **Audit.** Every executed action's `action_executed` detail carries
   `deadline=<time> seconds_left=<n>`.

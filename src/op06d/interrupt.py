@@ -48,13 +48,16 @@ from typing import Any, Callable, ContextManager, Iterator, Protocol
 from op06d.activity import format_line, paint, use_colour
 
 __all__ = [
-    "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
+    "DEADLINE_STOP_LEAD_S", "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
     "active", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "terminate_then_kill",
     "tracking",
 ]
 
 EXIT_CODES = {signal.SIGINT: 130, signal.SIGTERM: 143}
 TERMINATE_GRACE_S = 3.0
+# A tool's time budget ends this long before its deadline, so the
+# terminate-then-kill stop finishes by it (op06d.tools).
+DEADLINE_STOP_LEAD_S = TERMINATE_GRACE_S
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 

@@ -88,7 +88,7 @@ Long-running remote tools
 A plugin with a ``LongRunning`` declaration (``op06d.remote``) runs through
 the same ``execute``. Before the gate it is refused as ``rate_below_floor``
 when ``max_rps`` is under its floor, and as ``window_too_short`` with less
-than its ``min_run_seconds`` left; without a packets-per-second cap it always
+than its ``min_run_seconds`` plus its ``stop_lead_seconds`` left; without a packets-per-second cap it always
 asks for operator approval, showing the limits the rate maps to. At the run
 step the toolbox builds its remote handle, refuses the action unless the
 handle's target list is exactly the pinned address, and ``op06d.remote.drive``
@@ -97,7 +97,8 @@ runs the scan: it is recorded for recovery, audited (``scan_started``,
 watchdog before the deadline (the deadline guard stays the backstop) or by
 the operator, and keeps the partial results it can read when stopped
 (statuses ``deadline_reached``, ``interrupted``, ``remote_error``), labelled
-partial. An operator stop returns the result; the run loop's next check stops
+partial, as are results kept up to its caps (``results_truncated``,
+``output_too_large``). An operator stop returns the result; the run loop's next check stops
 the run.
 
 Tool wrappers must: use argv, never a shell; declare only ``allowed_parameters``
@@ -152,7 +153,7 @@ STAGE_APPROVAL = "approval"
 
 # Deadlines. A tool's time budget ends this long before the deadline, so the
 # terminate-then-kill stop (op06d.interrupt.TERMINATE_GRACE_S) finishes by it.
-DEADLINE_STOP_LEAD_S = interrupt.TERMINATE_GRACE_S
+DEADLINE_STOP_LEAD_S = interrupt.DEADLINE_STOP_LEAD_S
 # The least time any action needs: nmap's smallest estimate (its fixed slack).
 # The LLM planner proposes no action with less left.
 MIN_ACTION_SECONDS = 60
@@ -858,9 +859,16 @@ class GatedToolbox:
                 return None  # the gate denies it: outside the authorized window
             return f"{DEADLINE_PASSED}: the {which} ({deadline.isoformat()}) has passed"
         long_running = self.__remote.get(tool.name)
-        if long_running is not None and left < long_running.min_run_seconds:
-            return clip(f"{WINDOW_TOO_SHORT}: {tool.name} needs at least {long_running.min_run_seconds}s and "
-                        f"{max(0, int(left))}s are left (deadline: the {which}, {deadline.isoformat()})", 500)
+        if long_running is not None:
+            # The watchdog stops the scan at the deadline less the stop lead: the scan
+            # needs its minimum run time before that.
+            needed = long_running.min_run_seconds + long_running.stop_lead_seconds
+            to_deadline = left + DEADLINE_STOP_LEAD_S
+            if to_deadline < needed:
+                return clip(f"{WINDOW_TOO_SHORT}: {tool.name} needs {long_running.min_run_seconds}s to run plus "
+                            f"its {long_running.stop_lead_seconds}s stop lead ({needed}s) and "
+                            f"{max(0, int(to_deadline))}s are left (deadline: the {which}, "
+                            f"{deadline.isoformat()})", 500)
         hook = getattr(tool, "window_refusal", None)
         if hook is None:
             return None
@@ -1075,6 +1083,8 @@ class GatedToolbox:
                                   "source": self.__credential_refs[n][1]}
                                  for n in long_running.credential_names if n in self.__credential_refs],
                     clock=self.__gate.now, sleep=self.__sleep,
+                    max_result_rows=long_running.max_result_rows,
+                    max_result_bytes=long_running.max_result_bytes,
                     record=lambda event, parameters, reason: self.__log.record(
                         event, target=action.target, tool=action.tool,
                         parameters={"iteration": iteration, "params": self.redact(action), **parameters},

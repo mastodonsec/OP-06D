@@ -257,7 +257,7 @@ def build(context) -> FakeRemoteTool:
 LONG_RUNNING = LongRunning(
     handle_factory=FakeHandle,
     min_run_seconds=300,
-    stop_lead_seconds=2,
+    stop_lead_seconds=10,
     rate_mapping=rate_mapping,
     rate_floor=5,
     recovery_stop=recovery_stop,

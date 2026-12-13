@@ -402,6 +402,7 @@ _STATUS_CAUSES = {
     "deadline_reached": "stopped at the authorization window end",
     "interrupted": "stopped by the operator",  # a long-running remote tool; its partial results are kept
     "remote_error": "the remote scanning service failed",
+    "results_truncated": "more results than OP-06D keeps for one action; the first ones are kept",
 }
 _WALL_CLOCK_CAUSE = "stopped at the run's wall-clock limit"
 _PROFILE_TOO_SLOW = "deny: profile_too_slow:"
@@ -626,8 +627,15 @@ def _partial_text(run: ReconstructedRun, a: ActionRow) -> str:
         assessed = NOT_RECORDED
     percent = coverage.get("percent")
     done = f" at {percent}%" if isinstance(percent, int) and not isinstance(percent, bool) else ""
+    cut = coverage.get("truncated") if isinstance(coverage.get("truncated"), dict) else None
+    kept = (f" Only the first {cut.get('kept')} of the {cut.get('read')} results it read are kept (at most "
+            f"{cut.get('max_rows')} results and {cut.get('max_bytes')} bytes of them per action)."
+            if cut is not None else "")
+    if by is None and cut is not None:
+        return (f"Partial: The scan finished, but it had more results than OP-06D keeps.{kept} They are marked "
+                f"partial; the rest are not in this report. {assessed}")
     return (f"Partial: {why.capitalize()}{done} before it finished. The results it had read are kept and "
-            f"marked partial; what it had not reached was not covered. {assessed}")
+            f"marked partial; what it had not reached was not covered.{kept} {assessed}")
 
 
 def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> CoverageSection:
@@ -821,7 +829,7 @@ def _remote_recovery(recovered: dict) -> list[IssueView]:
         if task.get("stopped") == "no":
             issues.append(IssueView(kind="remote_task_not_stopped", detail=(
                 f"{what}. op06d runs --close could not stop it: {task.get('why')}. Stop it on the service "
-                "itself.")))
+                "itself; op06d runs --close with this run's id asks it to stop again.")))
         else:
             issues.append(IssueView(kind="remote_task_stopped", detail=(
                 f"{what}; op06d runs --close asked it to stop: {task.get('stopped')}.")))

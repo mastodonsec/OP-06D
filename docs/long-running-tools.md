@@ -30,14 +30,16 @@ A remote tool's `ToolPlugin` sets `long_running` to a `LongRunning`:
 | Field | Meaning |
 |---|---|
 | `handle_factory(tool, request)` | builds the plugin's `RemoteHandle` (below) for one action, from the plugin's tool object and a `RemoteRequest`: `target` (the address the gate pinned), `hostname` (the original hostname, for display or SNI only), `parameters`, `limits` (the rate mapping's result) and `deadline`. It makes no network call. |
-| `min_run_seconds` | the least time a scan needs. With less left before the deadline, the action is refused as `window_too_short`. |
-| `stop_lead_seconds` | how long before the deadline the toolbox asks the remote task to stop, and how long it then waits for the stop to be confirmed. |
+| `min_run_seconds` | the least time a scan needs before its watchdog stops it. With less than `min_run_seconds + stop_lead_seconds` left before the deadline, the action is refused as `window_too_short`. |
+| `stop_lead_seconds` | how long before the deadline the toolbox asks the remote task to stop, and how long it then waits for the stop to be confirmed. At least `op06d.remote.MIN_STOP_LEAD_S` (6 seconds: the toolbox's deadline lead `DEADLINE_STOP_LEAD_S` plus the terminate grace `TERMINATE_GRACE_S`), so the stop and its kill escalation are both asked for before the deadline guard fires. `LongRunning` refuses a lower value, 0 included. |
 | `rate_mapping(intensity)` | a pure function from the engagement's `intensity` to the tool's own limits, for example `{"max_hosts": 1, "max_checks": 4}`: identifier keys, integer, string or boolean values. |
 | `rate_floor` | the lowest `max_rps` the tool runs at. |
 | `has_packet_rate_cap` | False (the default) when the tool cannot be held to a packets-per-second rate. |
 | `credential_names` | the `tool_credentials` names the plugin accepts (below). |
-| `recovery_stop(request)` | stops a remote task a crashed run left behind and returns a short answer such as `stopped` or `already done` (below). |
+| `recovery_stop(request)` | stops a remote task a run left behind and returns a short answer such as `stopped` or `already done` (below). |
 | `poll_interval_s` | seconds between status polls (default 30). |
+| `max_result_rows` | the most results kept per action. Default and maximum: `op06d.remote.MAX_RESULT_ROWS` (1,000); a plugin may set it lower, never higher. |
+| `max_result_bytes` | the most bytes of results kept per action, measured as JSON. Default and maximum: `op06d.remote.MAX_RESULT_BYTES` (5,000,000); a plugin may set it lower, never higher. |
 
 A long-running plugin must set `fixed_plan_only`, so it runs only from its
 fixed-plan steps and is never offered to the LLM planner; `ToolPlugin` refuses
@@ -75,8 +77,11 @@ A remote tool's action goes through `GatedToolbox.execute` like every other:
 1. Validation, the destructive check and the tool's own refusal hooks.
 2. `max_rps` below `rate_floor`: refused as `deny: rate_below_floor: ...`
    before the gate, with no rate slot and no approval prompt.
-3. Less than `min_run_seconds` before the deadline: refused as
-   `deny: window_too_short: ...`.
+3. Less than `min_run_seconds + stop_lead_seconds` before the deadline:
+   refused as `deny: window_too_short: <tool> needs <min_run>s to run plus
+   its <lead>s stop lead (<sum>s) and <n>s are left (deadline: ...)`. The
+   watchdog stops the scan at the deadline less the stop lead, so the scan
+   gets its minimum run time only with both left.
 4. The gate: scope, window, rate cap and the resolve-once DNS pin.
 5. Approval. A tool with no packets-per-second cap always asks the operator,
    whatever its risk; the prompt and the `approval` audit entry say
@@ -91,8 +96,9 @@ A remote tool's action goes through `GatedToolbox.execute` like every other:
 8. Status polls every `poll_interval_s`. Each wait is interruptible, so an
    operator stop ends it at once.
 9. The scan finishes, or is stopped (below). The toolbox reads the results,
-   keeps those for the pinned address, clears the recovery record and writes
-   `scan_finished` or `scan_stopped`, then `action_executed`.
+   keeps those for the pinned address up to the result caps, writes
+   `scan_finished` or `scan_stopped`, then `action_executed`, and clears the
+   recovery record unless a stop was not confirmed (below).
 
 `op06d plan` and the run brief show the same refusals and approval reasons as
 the run, from the same checks.
@@ -117,8 +123,24 @@ for a tool process.
 | OP-06D | three status polls in a row fail, or `start` fails | `remote_error` |
 
 After asking for a stop, the toolbox waits up to `stop_lead_seconds` for the
-stop to be confirmed, then reads the results. `scan_stopped` records whether
-the remote stop was confirmed.
+stop to be confirmed (less when the kill escalation has already failed), then
+reads the results. `scan_stopped` records whether the remote stop was
+confirmed.
+
+### A stop the service does not confirm
+
+When neither `stop_remote` nor `kill_remote` succeeds in that time, the remote
+scan may still be running after the deadline. Then:
+
+* the recovery record is kept, so `op06d runs --close` can ask the task to
+  stop again (below);
+* `scan_stopped` gives `remote_stop` as `not confirmed` with the error, and its
+  reason ends with `the remote scan may still be running; stop it on the
+  service`;
+* the activity stream prints a `warning` line with the task id, the endpoint
+  and `the remote scan may still be running; stop it on the service`;
+* the report's Limitations has a `<tool>_stop_not_confirmed` entry with the
+  same facts.
 
 On an operator stop the action is recorded with its partial results and the
 run then stops as it does for any tool: the run is closed as `interrupted`,
@@ -137,29 +159,59 @@ the operator has its partial output discarded, because a cut-off process's
 output may be malformed. A remote service reports each result as a complete
 record, so what it found before the stop is kept.
 
+### Result caps
+
+Per action, at most `max_result_rows` results and `max_result_bytes` of them
+are kept, in both the findings and the raw evidence. The first results within
+both caps are kept and the rest are not. The kept results are marked partial
+as above, and:
+
+| Cap reached | Action status |
+|---|---|
+| `max_result_rows` | `results_truncated` |
+| `max_result_bytes` | `output_too_large` |
+
+A scan that was also stopped keeps its stop status (`deadline_reached`,
+`interrupted` or `remote_error`). Either way the report's Limitations has a
+`<tool>_results_truncated` entry saying how many results were read and how
+many were kept, and `scan_finished` gives `results_read`.
+
 ### Results for other addresses
 
 Results whose `host` is not the pinned address are dropped, and the action's
-status is `off_target_activity`, as for any tool.
+status is `off_target_activity`, as for any tool. This status wins over every
+other.
 
-## Recovery after a crash
+## Recovery
 
 While its scan runs, a remote task is recorded in the evidence store's
 `run_remote_tasks` table: run id, plugin, `endpoint_ref`, remote task id, the
 credentials it uses (name, reference and source, never a value) and the start
-time. The record is written before the task starts and cleared when the scan
-ends. If the record cannot be written, the scan does not start.
+time. The record is written before the task starts. It is cleared when the
+scan finished, when its stop was confirmed, or when the task never started;
+a stop the service did not confirm keeps it. If the record cannot be written,
+the scan does not start.
 
-When OP-06D's process dies, the record stays. `op06d runs --close <run_id>`
-lists every remote task left, and after the typed `close` (or `--yes`) calls
-the plugin's `recovery_stop` for each with a `RecoveryRequest`: the task id,
-the `endpoint_ref` and the plugin's credentials, read again from their
-sources. Each outcome goes into the `run_recovered` audit entry
-(`remote_tasks`) and the report's Limitations for the crashed run. When the
-task cannot be reached (no answer within 60 seconds, an error, a credential
-that cannot be read, or a plugin not in this build), the close says so, names
-the endpoint, tells the operator to stop the task on the service, and still
-closes the run.
+`op06d runs --close <run_id>` lists every remote task still recorded, and
+after the typed `close` (or `--yes`) calls the plugin's `recovery_stop` for
+each with a `RecoveryRequest`: the task id, the `endpoint_ref` and the
+plugin's credentials, read again from their sources. When the task cannot be
+reached (no answer within 60 seconds, an error, a credential that cannot be
+read, or a plugin not in this build), it says so, names the endpoint and tells
+the operator to stop the task on the service. The record of a task that
+stopped is cleared; the record of one that did not stays, so a later
+`op06d runs --close` asks again.
+
+* A crashed run (still recorded as `running`, its process gone): the remote
+  tasks are asked to stop as part of closing it as `crashed`. Each outcome
+  goes into the `run_recovered` audit entry (`remote_tasks`) and the report's
+  Limitations.
+* A closed run that still has remote tasks recorded (a stop the service did
+  not confirm): only those tasks are asked to stop. The run keeps its status
+  and its report. The outcome goes into a `remote_tasks_recovered` audit
+  entry (`run_id`, `source`, `answer_read`, `run_status`, `remote_tasks`).
+  The command exits 0 when every task stopped and 1 when one is still
+  recorded.
 
 ## Audit events
 
@@ -170,14 +222,14 @@ chain as every other entry:
 |---|---|
 | `scan_started` | `task_id`, `config`, `endpoint`, `limits` (the rate mapping's result), `deadline`, `deadline_of`, `credentials` (references only) |
 | `scan_progress` | `task_id`, `state`, `percent` (null when the service gives none); written at the first poll, on every change of state or percent, and at least every 60 seconds |
-| `scan_stopped` | `task_id`, `by` (`operator`, `deadline` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `deadline`, `deadline_of` |
-| `scan_finished` | `task_id`, `percent`, `results` |
+| `scan_stopped` | `task_id`, `by` (`operator`, `deadline` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `endpoint`, `deadline`, `deadline_of` |
+| `scan_finished` | `task_id`, `percent`, `results` kept, and `results_read` when a result cap was reached |
 
 `action_executed` adds `limits=<mapped limits>`, `remote_task=<id>` and, for a
-stopped scan, `partial`.
+stopped scan or one past a result cap, `partial`.
 
 The activity stream shows `scan_started`, `scan_stopped` and `scan_finished`
-as lines, and its `still running` heartbeat carries the last state and
+as lines, a `warning` line for a stop that was not confirmed, and its `still running` heartbeat carries the last state and
 percent, for example `[2/4] vulnscan still running (42m; 37% Running)`.
 
 ## Credentials
