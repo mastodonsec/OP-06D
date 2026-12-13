@@ -20,7 +20,7 @@ scope and rate into one decision with one audit entry, tests.
 | Concern | Where |
 |---|---|
 | Making every tool call go through `Gate.check` (no bypass) | `GatedToolbox`, [orchestrator.md](orchestrator.md) |
-| Passing `max_rps` to the tools themselves (e.g. nmap `--max-rate`) | the tool wrappers, [nmap-tool.md](nmap-tool.md), [nuclei-tool.md](nuclei-tool.md) |
+| Passing `max_rps` to the tools themselves (e.g. nmap `--max-rate`) | the tool wrappers, [nmap-tool.md](nmap-tool.md), [httpx-tool.md](httpx-tool.md), [ffuf-tool.md](ffuf-tool.md), [nuclei-tool.md](nuclei-tool.md) |
 | Output sanitization | [output-sanitization.md](output-sanitization.md) |
 
 ## Architecture
@@ -116,14 +116,17 @@ runs. No tool sends traffic at or after `end`.
   stopping a tool (terminate, then kill after 3 s) is over by the deadline.
 - **Refused if it would not fit.** Before the gate, a tool may refuse an
   action that would not finish in that budget: `window_too_short`. nmap
-  refuses when its estimate is longer than the budget; nuclei refuses with
-  less than 90 s left. Like `profile_too_slow`, the refusal is audited as a
+  refuses when its estimate is longer than the budget; httpx and ffuf refuse
+  when their estimate for the ports or web services this run found is longer;
+  nuclei refuses with less than 90 s left. Like `profile_too_slow`, the refusal is audited as a
   denied `gate_decision`, takes no rate slot, asks for no approval, and is
   shown by `op06d plan` and the run brief. An action that waited for operator
   approval is checked again before it runs. Once the window has closed, the
   gate's own window denial applies (`outside authorized window`).
 - **Timeouts capped.** The wrappers cap their timeouts at the budget (see
-  [nmap-tool.md](nmap-tool.md#host-timeouts-and-timeout-sizing) and
+  [nmap-tool.md](nmap-tool.md#host-timeouts-and-timeout-sizing),
+  [httpx-tool.md](httpx-tool.md#the-window-bounds-every-call),
+  [ffuf-tool.md](ffuf-tool.md#the-window-bounds-every-call) and
   [nuclei-tool.md](nuclei-tool.md#the-window-bounds-every-call)).
 - **Stopped at the deadline.** If a tool is still running when the budget runs
   out, its processes are terminated at once, through the same path an operator
@@ -201,7 +204,7 @@ uv run --extra dev pytest tests/test_gate.py
 
 - **One action = one request.** The gate counts each approved action once. A
   tool such as nmap sends many packets per action, so tools must also be given
-  `max_rps` (the nmap, httpx and nuclei wrappers do). Otherwise the cap limits how often scans start, not
+  `max_rps` (the nmap, httpx, ffuf and nuclei wrappers do). Otherwise the cap limits how often scans start, not
   packets per second. A `cost` parameter could be added if needed.
 - Gate state is in memory: restarting the process resets the rate history.
 - The hard stop at the deadline reaches tool processes started through the

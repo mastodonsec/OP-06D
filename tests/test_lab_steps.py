@@ -82,12 +82,14 @@ def _built_argvs():
     which = lambda name: f"/usr/bin/{name}"  # noqa: E731
     return wrapper_argv.build_argvs({"which": which, "privilege": lambda: (None, None)},
                                     {"which": which, "isdir": lambda path: True},
-                                    {"which": which, "httpx_path": "httpx"})
+                                    {"which": which, "httpx_path": "httpx"},
+                                    {"which": which, "ffuf_path": "ffuf"})
 
 
 def test_wrapper_argv_builds_what_the_harness_expects():
     argvs = _built_argvs()
-    assert len(argvs) == vh.EXPECTED_NMAP_ARGVS + vh.EXPECTED_HTTPX_ARGVS + vh.EXPECTED_NUCLEI_ARGVS
+    assert len(argvs) == (vh.EXPECTED_NMAP_ARGVS + vh.EXPECTED_HTTPX_ARGVS + vh.EXPECTED_FFUF_ARGVS
+                          + vh.EXPECTED_NUCLEI_ARGVS)
     assert vh.classify_flags(json.loads(json.dumps(argvs))).status == vh.PASS
 
 
@@ -101,6 +103,10 @@ def test_wrapper_argv_text_is_one_line_per_argv():
     assert len(httpx) == 2 and "-version" not in " ".join(httpx)
     assert " -u 172.31.77.11 -p 80 -allow 172.31.77.11 " in httpx[0] and "-H Host: dvwa.lab -sni dvwa.lab" in httpx[0]
     assert " -p 80,443,3000 " in httpx[1] and " -H " not in httpx[1]
+    ffuf = [line for line in lines if line.startswith("/usr/bin/ffuf ")]
+    assert len(ffuf) == 3 and " -V" not in " ".join(ffuf)
+    assert " -u http://172.31.77.11:80/FUZZ " in ffuf[0] and " -X GET " in ffuf[0] and "-H Host: dvwa.lab" in ffuf[0]
+    assert " -u https://172.31.77.11:443/FUZZ " in ffuf[2] and ffuf[2].endswith("-H Host: dvwa.lab -sni dvwa.lab")
 
 
 def test_the_harness_fails_an_httpx_argv_that_follows_redirects():
@@ -110,6 +116,26 @@ def test_the_harness_fails_an_httpx_argv_that_follows_redirects():
             argv.append("-fr")
     r = vh.classify_flags(argvs)
     assert r.status == vh.FAIL and "follows redirects: ['-fr']" in r.detail
+
+
+def test_the_harness_fails_an_ffuf_argv_that_widens_the_search():
+    for extra, expected in ((["-r"], "carries ['-r']"), (["-recursion"], "carries ['-recursion']"),
+                            (["-e", ".php"], "carries ['-e']")):
+        argvs = _built_argvs()
+        for argv in argvs:
+            if argv[0].endswith("/ffuf"):
+                argv.extend(extra)
+        r = vh.classify_flags(argvs)
+        assert r.status == vh.FAIL and expected in r.detail, extra
+
+
+def test_the_harness_fails_an_ffuf_argv_that_is_not_get_only_or_fuzzes_outside_the_path():
+    argvs = _built_argvs()
+    first = next(a for a in argvs if a[0].endswith("/ffuf"))
+    first[first.index("-X") + 1] = "POST"
+    first[first.index("-u") + 1] = "http://FUZZ:80/FUZZ"
+    r = vh.classify_flags(argvs)
+    assert r.status == vh.FAIL and "not GET only" in r.detail and "does not fuzz only the URL path" in r.detail
 
 
 # -- flag_help ----------------------------------------------------------------
@@ -140,6 +166,7 @@ def test_flag_help_checks_every_flag():
     result = flag_help.check("", "", "")
     assert set(result["nmap"]) == set(flag_help.NMAP_FLAGS)
     assert set(result["httpx"]) == set(flag_help.HTTPX_FLAGS)
+    assert set(result["ffuf"]) == set(flag_help.FFUF_FLAGS)
     assert set(result["nuclei"]) == set(flag_help.NUCLEI_FLAGS)
     assert not any(v for tool in result.values() for v in tool.values())
 
@@ -166,6 +193,20 @@ def test_parser_check_reads_real_httpx_output(tmp_path):
     [row] = parser_check.check_dir(tmp_path)
     assert row == {"file": "httpx_juice-shop.jsonl", "ok": True, "unparsed": 0, "results": 2, "http_ports": [3000]}
     assert parser_check.format_row(row) == "OK   httpx_juice-shop.jsonl results: 2 HTTP(S) ports: [3000] unparsed lines: 0"
+
+
+def test_parser_check_reads_real_ffuf_output_and_skips_the_findings_file(tmp_path):
+    output = (FIXTURES / "ffuf_juice_shop.json").read_text(encoding="utf-8")
+    url = "http://172.31.77.10:3000/"
+    (tmp_path / "ffuf_juice-shop.json").write_text(json.dumps({url: {"output": output, "stderr": ""}}),
+                                                   encoding="utf-8")
+    (tmp_path / "ffuf_juice-shop.findings.json").write_text("{}", encoding="utf-8")
+    [row] = parser_check.check_dir(tmp_path)
+    assert row == {"file": "ffuf_juice-shop.json", "ok": True, "unparsed": 0, "paths": {url: 17}}
+    assert parser_check.format_row(row) == f"OK   ffuf_juice-shop.json paths per service: {url} 17"
+    (tmp_path / "ffuf_bad.json").write_text(json.dumps({url: {"output": "not json"}}), encoding="utf-8")
+    bad = next(r for r in parser_check.check_dir(tmp_path) if r["file"] == "ffuf_bad.json")
+    assert not bad["ok"] and "not ffuf JSON" in bad["error"]
 
 
 def test_parser_check_warns_on_unparsed_nuclei_lines():

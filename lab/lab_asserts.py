@@ -71,6 +71,11 @@ def web_ports(httpx_findings: dict) -> dict:
     return {str(r["port"]): r for r in httpx_findings["results"] if r.get("answered")}
 
 
+def web_paths(ffuf_findings: dict) -> dict:
+    """What ffuf found per service: {service url: {path: status}}."""
+    return {s["url"]: {r["path"]: r["status"] for r in s["results"]} for s in ffuf_findings["services"]}
+
+
 def assert_runs_against_baseline(summary: dict, baseline: dict) -> None:
     runs_by_name = {row["name"]: row for row in summary["runs"]}
     for name, expected in baseline["runs"].items():
@@ -95,6 +100,21 @@ def assert_runs_against_baseline(summary: dict, baseline: dict) -> None:
                 _check(got == fields, f"{name}: port {port_str} {got} != {fields}")
             _check(findings["summary"]["off_target"] == 0, f"{name}: off_target must be 0")
             _check(findings["coverage"]["follows_redirects"] is False, f"{name}: redirects must not be followed")
+            _check(findings.get("target_hostname") == expected["hostname_target"],
+                   f"{name}: target_hostname missing/wrong for a hostname target")
+        elif expected["tool"] == "ffuf":
+            found = web_paths(findings)
+            _check(found == expected["paths"], f"{name}: paths per service {found} != {expected['paths']}")
+            wordlist = findings["coverage"]["wordlist"]
+            _check(wordlist["entries"] == expected["wordlist_entries"],
+                   f"{name}: wordlist entries {wordlist['entries']} != {expected['wordlist_entries']}")
+            for s in findings["services"]:
+                _check(s["requests"] == wordlist["entries"],
+                       f"{name}: {s['url']} sent {s['requests']} of the wordlist's {wordlist['entries']} requests")
+                _check(not s["stopped_at_maxtime"], f"{name}: {s['url']} stopped at -maxtime")
+            _check(findings["summary"]["off_target"] == 0, f"{name}: off_target must be 0")
+            _check(findings["coverage"]["follows_redirects"] is False, f"{name}: redirects must not be followed")
+            _check(findings["coverage"]["method"] == "GET", f"{name}: method must be GET")
             _check(findings.get("target_hostname") == expected["hostname_target"],
                    f"{name}: target_hostname missing/wrong for a hostname target")
         else:
@@ -143,7 +163,8 @@ def assert_scan_summary(summary: dict, baseline: dict) -> None:
 
 def fingerprint(summary: dict) -> dict:
     """The repeatability fingerprint: open ports per nmap row, scheme and
-    status per HTTP(S) port per httpx row, matched template ids per nuclei row."""
+    status per HTTP(S) port per httpx row, paths and statuses per service per
+    ffuf row, matched template ids per nuclei row."""
     out = {}
     for row in summary["runs"]:
         findings = row["findings"]
@@ -152,6 +173,8 @@ def fingerprint(summary: dict) -> dict:
         elif row["tool"] == "httpx":
             out[row["name"]] = {"web": {p: [r.get("scheme"), r.get("status_code")]
                                         for p, r in sorted(web_ports(findings).items())}}
+        elif row["tool"] == "ffuf":
+            out[row["name"]] = {"paths": {u: dict(sorted(p.items())) for u, p in sorted(web_paths(findings).items())}}
         else:
             out[row["name"]] = {"template_ids": sorted(template_ids(findings))}
     return out

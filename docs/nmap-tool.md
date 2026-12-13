@@ -29,7 +29,7 @@ risk/destructiveness, parameter validation hook, secret redaction, structured
 
 | Concern | Where |
 |---|---|
-| httpx and nuclei wrappers | [httpx-tool.md](httpx-tool.md), [nuclei-tool.md](nuclei-tool.md) |
+| httpx, ffuf and nuclei wrappers | [httpx-tool.md](httpx-tool.md), [ffuf-tool.md](ffuf-tool.md), [nuclei-tool.md](nuclei-tool.md) |
 | Normalizing findings into the report schema | the normalizer, `op06d.normalize` |
 | Persisting raw output as evidence | the evidence store, `op06d.evidence` |
 | Real lab to validate against a live nmap | [lab/RUNBOOK.md](../lab/RUNBOOK.md) |

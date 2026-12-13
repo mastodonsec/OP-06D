@@ -282,6 +282,21 @@ class HttpxTool:
     def concurrency(self) -> int:
         return max(1, min(self.max_rps, 10))
 
+    @staticmethod
+    def http_services(findings: object) -> dict[str, list[tuple[str, int]]] | None:
+        """The HTTP(S) services an ok probe confirmed on its pinned address, as
+        ``(scheme, port)``: each port that answered HTTPS or HTTP, with the
+        scheme it answered. The toolbox keeps them for tools that work on
+        them (``http_services_from_run``)."""
+        if not isinstance(findings, dict) or findings.get("status") == "error":
+            return None
+        target, results = findings.get("target"), findings.get("results")
+        if not isinstance(target, str) or not isinstance(results, list):
+            return None
+        return {target: [(r["scheme"], r["port"]) for r in results
+                         if isinstance(r, dict) and r.get("answered") is True
+                         and r.get("scheme") in ("http", "https") and isinstance(r.get("port"), int)]}
+
     def estimate_seconds(self, ports: int) -> int:
         """Worst case for ``ports`` ports: each answers neither scheme, so HTTPS
         then HTTP each time out ``RETRIES + 1`` times, ``concurrency`` ports at

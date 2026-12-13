@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Mapping
 
-from op06d.plugins import httpx, nmap, nuclei
+from op06d.plugins import ffuf, httpx, nmap, nuclei
 from op06d.toolplugin import BuildContext, Registry, ToolPlugin
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 SHIPPED_PLUGINS: tuple[ToolPlugin, ...] = (
     nmap.PLUGIN,
     httpx.PLUGIN,
+    ffuf.PLUGIN,
     nuclei.PLUGIN,
 )
 
@@ -37,15 +38,23 @@ def build_tools(
     template_dir: str | None = None,
     templates_pin: str = "",
     options: Mapping[str, Mapping[str, Any]] | None = None,
+    planner: str = "fixed",
 ) -> list["Tool"]:
     """The tools for one run, in plugin order, configured from the engagement.
     A plugin whose ``build`` returns None is left out (nuclei without a pinned
-    template directory). ``options``: keyword overrides per plugin name."""
+    template directory). ``options``: keyword overrides per plugin name.
+    ``planner`` is the run's planner, "fixed" or "llm"; for "llm" a plugin
+    marked ``fixed_plan_only`` is left out, so its tool is not in the
+    toolbox the model's actions go to and is never offered to the model."""
     from op06d.toolplugin import active_registry
 
+    if planner not in ("fixed", "llm"):
+        raise ValueError(f"planner must be 'fixed' or 'llm', got {planner!r}")
     context = BuildContext(engagement, template_dir, templates_pin, dict(options or {}))
     tools: list[Tool] = []
     for plugin in active_registry().plugins:
+        if planner == "llm" and plugin.fixed_plan_only:
+            continue
         tool = plugin.build(context)
         if tool is not None:
             tools.append(tool)

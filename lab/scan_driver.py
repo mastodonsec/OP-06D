@@ -26,10 +26,12 @@ import pathlib
 import sys
 
 # RUNS: (capture name, tool, target, parameters, raw-output file extension).
-# httpx and nuclei targets are hostnames (dvwa.lab / juice-shop.lab) on purpose -
-# that is what exercises the resolve-once DNS pin end to end; nmap targets are
-# the literal IPs, as the gate always hands it. httpx takes no parameters: it
-# probes the open TCP ports the nmap rows above found on the pinned address.
+# httpx, ffuf and nuclei targets are hostnames (dvwa.lab / juice-shop.lab) on
+# purpose - that is what exercises the resolve-once DNS pin end to end; nmap
+# targets are the literal IPs, as the gate always hands it. httpx takes no
+# parameters: it probes the open TCP ports the nmap rows above found on the
+# pinned address. ffuf takes none either: it requests its bundled wordlist on the
+# HTTP(S) services the httpx rows confirmed there.
 RUNS: list[tuple[str, str, str, dict, str]] = [
     ("nmap_juice-shop_service", "nmap", "172.31.77.10", {"profile": "service", "ports": "3000"}, "xml"),
     ("nmap_dvwa_service", "nmap", "172.31.77.11", {"profile": "service", "ports": "80"}, "xml"),
@@ -38,6 +40,8 @@ RUNS: list[tuple[str, str, str, dict, str]] = [
      {"profile": "service", "ports": "80", "scripts": ["safe", "default", "discovery", "version"]}, "xml"),
     ("httpx_juice-shop", "httpx", "juice-shop.lab", {}, "jsonl"),
     ("httpx_dvwa", "httpx", "dvwa.lab", {}, "jsonl"),
+    ("ffuf_juice-shop", "ffuf", "juice-shop.lab", {}, "json"),
+    ("ffuf_dvwa", "ffuf", "dvwa.lab", {}, "json"),
     ("nuclei_dvwa_default", "nuclei", "dvwa.lab", {}, "jsonl"),
     ("nuclei_dvwa_exposure", "nuclei", "dvwa.lab",
      {"tags": ["exposure", "misconfig", "config", "panel", "tech"]}, "jsonl"),

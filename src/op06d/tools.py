@@ -141,6 +141,7 @@ WINDOW_TOO_SHORT = "window_too_short"  # refused: the action would not finish in
 DEADLINE_PASSED = "deadline_passed"  # refused: the wall-clock end has passed
 DEADLINE_REACHED = "deadline_reached"  # status: stopped at its deadline
 NO_OPEN_PORTS = "no_open_ports"  # refused: no open TCP ports from this run for the target's address
+NO_HTTP_SERVICES = "no_http_services"  # refused: no HTTP(S) service confirmed in this run on the target's address
 WINDOW_END = "authorization window end"
 WALL_CLOCK_END = "run wall-clock end"
 
@@ -196,6 +197,23 @@ class Tool(Protocol):
     ``open_ports=``, and passes them to ``run`` as ``open_ports`` (a sorted
     tuple of ints). They are never a parameter, so the planner cannot choose
     them.
+    ``http_services(findings) -> Mapping[str, Sequence[tuple[str, int]]] | None``:
+    the HTTP(S) services an executed action with status ok confirmed, by
+    address, as ``(scheme, port)`` pairs (``scheme`` "http" or "https"; an
+    address it probed and found none on maps to an empty list). The toolbox
+    keeps them for the run, for tools that work on them (below).
+    ``http_services_from_run: str``: set on a tool that works only on the
+    HTTP(S) services earlier actions of this run confirmed on its target's
+    address; the text says which ones, and the plan shows it. The toolbox
+    looks them up for the address the gate pins, keeps only those on a port
+    this run's port scans found open there, refuses the action before the
+    gate when none are left (``no_http_services: ...``), asks
+    ``window_refusal`` again with ``http_services=``, and passes them to
+    ``run`` as ``http_services`` (a sorted tuple of ``(scheme, port)``). They
+    are never a parameter, so the planner cannot choose them.
+    ``audit_facts: str``: fixed facts about what the tool runs with (such as
+    a bundled wordlist's source and sha256), appended to every
+    ``action_executed`` audit entry of the tool.
     """
 
     name: str
@@ -316,7 +334,7 @@ class ActionPreview:
     approval_reasons: tuple[str, ...] = ()
     scan_addresses: tuple[str, ...] = ()  # the pinned addresses for a hostname; () otherwise
     stage: str = ""  # STAGE_TOOL for a refusal, the gate stage for a gate decision
-    inputs: str = ""  # what the tool takes from the run itself (open_ports_from_run), or ""
+    inputs: str = ""  # what the tool takes from the run itself (open_ports_from_run, http_services_from_run), or ""
 
 
 def redact_parameters(
@@ -498,6 +516,52 @@ def _ports_from_run(tool: object) -> str:
     return " ".join(text.split()) if isinstance(text, str) else ""
 
 
+def _services_from_run(tool: object) -> str:
+    """The tool's ``http_services_from_run`` text, or "" for a tool that does
+    not take HTTP(S) services from the run."""
+    text = getattr(tool, "http_services_from_run", "")
+    return " ".join(text.split()) if isinstance(text, str) else ""
+
+
+def _inputs_from_run(tool: object) -> str:
+    """What the tool takes from the run itself, as the plan shows it, or ""."""
+    return _ports_from_run(tool) or _services_from_run(tool)
+
+
+def _audit_facts(tool: object) -> str:
+    """The tool's ``audit_facts`` for its ``action_executed`` entries, or ""."""
+    text = getattr(tool, "audit_facts", "")
+    text = " ".join(text.split()) if isinstance(text, str) else ""
+    return clip(text, 2_000) if text.isprintable() else ""
+
+
+def _services_text(services: tuple[tuple[str, int], ...], address: str) -> str:
+    host = f"[{address}]" if ":" in address else address
+    return ",".join(f"{scheme}://{host}:{port}" for scheme, port in services)
+
+
+def _http_services_found(tool: Tool, findings: object) -> dict[str, frozenset[tuple[str, int]]]:
+    """The tool's ``http_services`` for an ok result, checked: address keys,
+    scheme http or https, port numbers 1-65535. Anything malformed records
+    nothing."""
+    hook = getattr(tool, "http_services", None)
+    if hook is None:
+        return {}
+    try:
+        found = hook(findings)
+        out: dict[str, frozenset[tuple[str, int]]] = {}
+        for address, services in (found or {}).items():
+            key = str(ipaddress.ip_address(address))
+            values = [tuple(s) for s in services]
+            if not all(len(s) == 2 and s[0] in ("http", "https") and isinstance(s[1], int)
+                       and not isinstance(s[1], bool) and 1 <= s[1] <= 65535 for s in values):
+                return {}
+            out[key] = frozenset((str(s[0]), int(s[1])) for s in values)
+        return out
+    except Exception:
+        return {}
+
+
 def _open_ports_found(tool: Tool, findings: object) -> dict[str, frozenset[int]]:
     """The tool's ``open_tcp_ports`` for an ok result, checked: address keys,
     port numbers 1-65535. Anything malformed records nothing."""
@@ -574,6 +638,9 @@ class GatedToolbox:
         # address -> (tools that reported it, its open TCP ports), from this run's
         # executed actions (open_tcp_ports); read by tools with open_ports_from_run.
         self.__open_ports: dict[str, tuple[tuple[str, ...], frozenset[int]]] = {}
+        # address -> (tools that reported it, its (scheme, port) HTTP(S) services), from
+        # this run's executed actions (http_services); read by tools with http_services_from_run.
+        self.__http_services: dict[str, tuple[tuple[str, ...], frozenset[tuple[str, int]]]] = {}
 
     # -- read-only description for the system prompt (no callables) ----------
     def describe(self) -> list[dict[str, Any]]:
@@ -633,9 +700,9 @@ class GatedToolbox:
         target = action.target if isinstance(action, ToolAction) and isinstance(action.target, str) else ""
         params = self.redact(action) if isinstance(action, ToolAction) else {}
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
-        # A tool that probes this run's open ports: the plan says which, since the
-        # ports themselves are known only when it runs.
-        inputs = _ports_from_run(tool)
+        # A tool that works on what this run found (open ports, HTTP(S) services): the
+        # plan says which, since they are known only when it runs.
+        inputs = _inputs_from_run(tool)
         if refusal:
             return ActionPreview(tool_name, target, params, PREVIEW_REFUSED, refusal, risk, stage=STAGE_TOOL,
                                  inputs=inputs)
@@ -721,8 +788,9 @@ class GatedToolbox:
         now = self.__gate.now()
         return deadline, which, seconds_left(deadline, max(now, start))
 
-    def __window_refusal(self, tool: Tool, params: dict[str, Any],
-                         not_after: datetime | None, open_ports: tuple[int, ...] | None = None) -> str | None:
+    def __window_refusal(self, tool: Tool, params: dict[str, Any], not_after: datetime | None,
+                         open_ports: tuple[int, ...] | None = None,
+                         http_services: tuple[tuple[str, int], ...] | None = None) -> str | None:
         """Why the action does not fit before its deadline, or None. Once the
         window has closed the gate's window denial decides, so this says
         nothing then; once the wall-clock end has passed it refuses."""
@@ -735,10 +803,12 @@ class GatedToolbox:
         if hook is None:
             return None
         try:
-            if open_ports is None:
-                why = hook(dict(params), max(0.0, left))
-            else:
+            if open_ports is not None:
                 why = hook(dict(params), max(0.0, left), open_ports=open_ports)
+            elif http_services is not None:
+                why = hook(dict(params), max(0.0, left), http_services=http_services)
+            else:
+                why = hook(dict(params), max(0.0, left))
         except Exception:
             return f"{WINDOW_TOO_SHORT}: deadline check failed"
         if why is None:
@@ -787,33 +857,69 @@ class GatedToolbox:
                           f"this run, so {tool.name} had nothing to probe there")
         return tuple(sorted(ports)), ""
 
-    def __ports_refusal(self, action: ToolAction, tool: Tool, not_after: datetime | None) -> str | None:
-        """Before the gate, for a tool with ``open_ports_from_run``: why it is
-        refused (no open ports for the address the gate pins, or not enough
-        time to probe them), or None. Uses the gate's resolve-once pin without
-        a rate token or an audit entry; a target the gate would deny is left to
-        the gate."""
+    def __http_services_at(self, tool: Tool, target: str,
+                           address: str) -> tuple[tuple[tuple[str, int], ...] | None, str]:
+        """The HTTP(S) services this run confirmed on ``address`` for a tool
+        that works on them, kept only on a port this run's port scans found
+        open there, or ``(None, refusal)`` when there are none."""
+        if "/" in address:
+            return None, (f"{NO_HTTP_SERVICES}: {tool.name} works on the HTTP(S) services of one "
+                          f"address, and {target} is a range")
+        found = self.__http_services.get(address)
+        if found is None:
+            return None, (f"{NO_HTTP_SERVICES}: no HTTP(S) probe of {address} completed in this run, so "
+                          f"{tool.name} had no HTTP(S) service to work on there")
+        by, services = found
+        _, open_ports = self.__open_ports.get(address, ((), frozenset()))
+        kept = tuple(sorted(s for s in services if s[1] in open_ports))
+        if not kept:
+            return None, (f"{NO_HTTP_SERVICES}: {' and '.join(by)} confirmed no HTTP(S) service on "
+                          f"{address} in this run, so {tool.name} had nothing to work on there")
+        return kept, ""
+
+    def __run_inputs_at(self, tool: Tool, target: str, address: str) -> tuple[dict[str, Any] | None, str]:
+        """The ``run`` keywords a tool that works on this run's results gets for
+        ``address`` (``open_ports`` or ``http_services``), ``{}`` for any other
+        tool, or ``(None, refusal)`` when there is nothing to work on."""
+        if _ports_from_run(tool):
+            ports, why = self.__open_ports_at(tool, target, address)
+            return ({"open_ports": ports}, "") if ports is not None else (None, why)
+        if _services_from_run(tool):
+            services, why = self.__http_services_at(tool, target, address)
+            return ({"http_services": services}, "") if services is not None else (None, why)
+        return {}, ""
+
+    def __run_inputs_refusal(self, action: ToolAction, tool: Tool, not_after: datetime | None) -> str | None:
+        """Before the gate, for a tool that works on this run's results: why it
+        is refused (nothing recorded for the address the gate pins, or not
+        enough time to work on it), or None. Uses the gate's resolve-once pin
+        without a rate token or an audit entry; a target the gate would deny is
+        left to the gate."""
         decision = self.__gate.preview_decision(action.target)
         if not decision.allowed:
             return None
         address = decision.resolved_ips[0] if decision.resolved_ips else action.target
-        ports, why = self.__open_ports_at(tool, action.target, address)
-        if ports is None:
+        inputs, why = self.__run_inputs_at(tool, action.target, address)
+        if inputs is None:
             return f"deny: {why}"
-        late = self.__window_refusal(tool, action.parameters, not_after, ports)
+        late = self.__window_refusal(tool, action.parameters, not_after, inputs.get("open_ports"),
+                                     inputs.get("http_services"))
         return f"deny: {late}" if late else None
 
     def __note_open_ports(self, tool: Tool, findings: object) -> None:
         for address, ports in _open_ports_found(tool, findings).items():
             by, known = self.__open_ports.get(address, ((), frozenset()))
             self.__open_ports[address] = (by if tool.name in by else (*by, tool.name), known | ports)
+        for address, services in _http_services_found(tool, findings).items():
+            by, seen = self.__http_services.get(address, ((), frozenset()))
+            self.__http_services[address] = (by if tool.name in by else (*by, tool.name), seen | services)
 
     def __execute(self, action: ToolAction, iteration: int, not_after: datetime | None) -> ExecutionResult:
         sink = self.__sink(action, iteration)
 
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
-        if not refusal and tool is not None and _ports_from_run(tool):
-            refusal = self.__ports_refusal(action, tool, not_after)
+        if not refusal and tool is not None and _inputs_from_run(tool):
+            refusal = self.__run_inputs_refusal(action, tool, not_after)
         if refusal:
             return self.__refuse(action, sink, refusal)
         assert tool is not None and risk is not None
@@ -860,23 +966,24 @@ class GatedToolbox:
             # this also leaves IP/CIDR actions byte-for-byte unchanged.
             scan_target = decision.resolved_ips[0] if decision.resolved_ips else action.target
             hostname = action.target if decision.resolved_ips else None
-            run_kwargs: dict[str, Any] = {}
-            open_ports: tuple[int, ...] | None = None
-            if _ports_from_run(tool):
-                # The same pin as the check before the gate, so the same ports.
-                open_ports, why = self.__open_ports_at(tool, action.target, scan_target)
-                if open_ports is None:
-                    reason = f"deny: {why}"
-                    try:
-                        sink(decision.target, False, reason)
-                    except Exception:
-                        reason = "deny: audit logging failed"
-                    return ExecutionResult(
-                        action, Outcome.DENIED,
-                        GateDecision(decision.target, False, reason, STAGE_TOOL, decision.resolved_ips),
-                        executed=False, risk=risk,
-                    )
-                run_kwargs["open_ports"] = open_ports
+            # The same pin as the check before the gate, so the same ports or services.
+            run_kwargs, why = self.__run_inputs_at(tool, action.target, scan_target)
+            if run_kwargs is None:
+                reason = f"deny: {why}"
+                try:
+                    sink(decision.target, False, reason)
+                except Exception:
+                    reason = "deny: audit logging failed"
+                return ExecutionResult(
+                    action, Outcome.DENIED,
+                    GateDecision(decision.target, False, reason, STAGE_TOOL, decision.resolved_ips),
+                    executed=False, risk=risk,
+                )
+            open_ports = run_kwargs.get("open_ports")
+            http_services = run_kwargs.get("http_services")
+            inputs = (f"open_tcp_ports={','.join(map(str, open_ports))}" if open_ports
+                      else f"http_services={_services_text(http_services, scan_target)}" if http_services
+                      else "")
 
             phase = "tool"
             if self.__activity is not None:
@@ -885,7 +992,7 @@ class GatedToolbox:
                         iteration=iteration, tool=action.tool, target=action.target,
                         parameters=self.redact(action), scan_ip=scan_target if hostname else None,
                         risk=risk.name,
-                        inputs=f"open_tcp_ports={','.join(map(str, open_ports))}" if open_ports else "",
+                        inputs=inputs,
                     )
                 except Exception:
                     pass  # the console never stops an action
@@ -932,7 +1039,8 @@ class GatedToolbox:
                 detail=f"risk={risk.name} output={sanitized.original_length} chars "
                        f"sha256={sanitized.sha256} raw_sha256={sha256_of(raw)}"
                        + (f" scanned_ip={scan_target}" if hostname else "")
-                       + (f" open_tcp_ports={','.join(map(str, open_ports))}" if open_ports else "")
+                       + (f" {inputs}" if inputs else "")
+                       + (f" {_audit_facts(tool)}" if _audit_facts(tool) else "")
                        + f" deadline={deadline.isoformat()} seconds_left={max(0, int(budget))}"
                        + _coverage_detail(findings)
                        + (" flagged" if sanitized.flagged else ""),
@@ -1081,13 +1189,15 @@ def default_tools(
     nuclei_template_dir: str | None = None,
     nuclei_templates_pin: str = "",
     nuclei_curated_ids: Mapping[str, Risk] | None = None,
+    planner: str = "fixed",
 ) -> list[Tool]:
     """The tools of the registered plugins, configured from the engagement.
     Only delegates to ``op06d.registry.build_tools``, which constructs them;
     the keyword names are those of the run's template-directory options.
-    nuclei is left out without a pinned template directory."""
+    nuclei is left out without a pinned template directory; with
+    ``planner="llm"``, so is every fixed-plan-only tool."""
     from op06d.registry import build_tools
 
     options = {"nuclei": {"curated_ids": nuclei_curated_ids}} if nuclei_curated_ids is not None else None
     return build_tools(engagement, template_dir=nuclei_template_dir,
-                       templates_pin=nuclei_templates_pin, options=options)
+                       templates_pin=nuclei_templates_pin, options=options, planner=planner)

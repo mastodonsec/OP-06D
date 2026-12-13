@@ -3,7 +3,7 @@
 A release is a git tag `v<version>` on `main`. The tag starts
 `.github/workflows/release.yml`, which builds `linux/amd64` and `linux/arm64`,
 pushes `ghcr.io/mastodonsec/op06d:<version>` and
-`ghcr.io/mastodonsec/op06d:<version>-nmap7.93-httpx1.13.1-nuclei3.11.1-tpl10.5.1`, attaches
+`ghcr.io/mastodonsec/op06d:<version>-nmap7.93-httpx1.13.1-ffuf2.3.0-nuclei3.11.1-tpl10.5.1`, attaches
 an SBOM and build provenance, and signs the image keyless with cosign.
 
 Every pull request and push to `main` already runs `.github/workflows/ci.yml`:
@@ -18,6 +18,8 @@ All pins are in the repository `Dockerfile`:
 |---|---|
 | `BASE_IMAGE` digest | `docker buildx imagetools inspect debian:bookworm-slim` |
 | `NMAP_PACKAGE`, `NMAP_VERSION` | the Debian bookworm package version |
+| `HTTPX_VERSION`, `HTTPX_ZIP_SHA256_AMD64`, `HTTPX_ZIP_SHA256_ARM64` | the release's `httpx_<version>_checksums.txt` |
+| `FFUF_VERSION`, `FFUF_TGZ_SHA256_AMD64`, `FFUF_TGZ_SHA256_ARM64` | the release's `ffuf_<version>_checksums.txt` |
 | `NUCLEI_VERSION`, `NUCLEI_ZIP_SHA256_AMD64`, `NUCLEI_ZIP_SHA256_ARM64` | the release's `nuclei_<version>_checksums.txt` |
 | `TEMPLATES_VERSION`, `TEMPLATES_TARBALL_SHA256` | `sha256sum` of the nuclei-templates tag tarball |
 

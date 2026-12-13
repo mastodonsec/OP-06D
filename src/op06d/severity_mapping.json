@@ -1,5 +1,5 @@
 {
-  "description": "Severity mapping for common hardening findings. A nuclei rule names template ids and a condition on the result's extracted values; when it matches, the finding's severity is raised to the rule's severity (never lowered) and, if the rule names one, its category is set. Each nuclei rule raises at most one finding per host:port in an action. An nmap rule rates the nmap port finding of a web service served over HTTP without TLS, from what the whole run saw of it (nmap's service and http-title result, nuclei's http results); of the nmap rules that match a port, the highest severity applies, never lowering the finding's. The report shows the tool's own rating and the rule's reason next to the raised severity. tag_categories maps further nuclei tags to a category before 'other'.",
+  "description": "Severity mapping for common hardening findings. A nuclei rule names template ids and a condition on the result's extracted values; when it matches, the finding's severity is raised to the rule's severity (never lowered) and, if the rule names one, its category is set. Each nuclei rule raises at most one finding per host:port in an action. An nmap rule rates the nmap port finding of a web service served over HTTP without TLS, from what the whole run saw of it (nmap's service and http-title result, nuclei's http results); of the nmap rules that match a port, the highest severity applies, never lowering the finding's. The report shows the tool's own rating and the rule's reason next to the raised severity. A path rule (source_tool ffuf) raises a discovered path's finding when the path matches one of its path_patterns (lower-case globs on the URL path, a trailing '/' ignored) and its status is one of its statuses; it reads only what ffuf recorded and sends no request. Of the path rules that match, the highest severity applies, never lowering the finding's. tag_categories maps further nuclei tags to a category before 'other'.",
   "rules": [
     {
       "id": "version-disclosing-banner",
@@ -80,6 +80,56 @@
       "severity": "medium",
       "category": "misconfiguration",
       "reason": "A web service on a port other than 80 answers over HTTP without TLS and its redirect behaviour was not checked; confirm with the owner whether the service is in use."
+    },
+    {
+      "id": "exposed-vcs-or-env-file",
+      "source_tool": "ffuf",
+      "condition": "path_matches",
+      "path_patterns": ["/.git", "/.git/*", "/.env", "/.env.*"],
+      "statuses": [200],
+      "severity": "high",
+      "category": "exposure",
+      "reason": "A version-control directory or an environment file is served to anyone: these commonly hold source code, credentials and keys. Remove it from the web root or deny access to it."
+    },
+    {
+      "id": "exposed-metrics-endpoint",
+      "source_tool": "ffuf",
+      "condition": "path_matches",
+      "path_patterns": ["/metrics", "/actuator/prometheus"],
+      "statuses": [200],
+      "severity": "medium",
+      "category": "exposure",
+      "reason": "An application metrics endpoint is served without authentication; it discloses internal details such as versions, routes and resource use. Restrict it to the monitoring system."
+    },
+    {
+      "id": "exposed-backup-file",
+      "source_tool": "ffuf",
+      "condition": "path_matches",
+      "path_patterns": ["*.bak", "*.old", "*.orig", "*~"],
+      "statuses": [200],
+      "severity": "medium",
+      "category": "exposure",
+      "reason": "A backup or old copy of a file is served to anyone; it can disclose source code or configuration that the live file does not. Remove it from the web root."
+    },
+    {
+      "id": "exposed-api-docs",
+      "source_tool": "ffuf",
+      "condition": "path_matches",
+      "path_patterns": ["*/api-docs", "*/api-docs/*", "*/swagger*", "*/openapi*"],
+      "statuses": [200, 301, 302, 307, 308],
+      "severity": "low",
+      "category": "exposure",
+      "reason": "API documentation is served without authentication; it maps every endpoint for an attacker. Confirm with the owner that it is meant to be public."
+    },
+    {
+      "id": "exposed-file-share-directory",
+      "source_tool": "ffuf",
+      "condition": "path_matches",
+      "path_patterns": ["/ftp", "/backup", "/uploads"],
+      "statuses": [200, 301, 302, 307, 308],
+      "severity": "low",
+      "category": "exposure",
+      "reason": "A file-share style directory is reachable without authentication; it may list or serve files not meant to be public. Confirm what it holds and restrict it."
     }
   ],
   "tag_categories": {

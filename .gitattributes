@@ -6,3 +6,6 @@ lab/docker-compose.yml text eol=lf
 lab/relay/** text eol=lf
 lab/model-relay.*.yml text eol=lf
 lab/redirect/** text eol=lf
+# The bundled ffuf wordlists are byte-for-byte SecLists files whose sha256 is
+# pinned in the ffuf plugin: no line-ending conversion on any checkout.
+src/op06d/plugins/ffuf_wordlists/* -text

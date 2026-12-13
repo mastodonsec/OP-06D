@@ -127,6 +127,38 @@ class FakeHttpxTool:
             findings["target_hostname"] = hostname
         return ToolOutput(findings, raw="{}", status="ok")
 
+    @staticmethod
+    def http_services(findings):
+        return {findings["target"]: [(r["scheme"], r["port"]) for r in findings["results"] if r["answered"]]}
+
+
+class FakeFfufTool:
+    """ffuf as the toolbox sees it: no parameters, HTTP(S) services from the
+    run; every service has one path, /admin, answering 200."""
+
+    name = "ffuf"
+    description = "fake ffuf for tests"
+    risk = Risk.ACTIVE_RECON
+    destructive = False
+    allowed_parameters = frozenset()
+    http_services_from_run = "discover GET paths on the HTTP(S) services httpx confirmed for this address in this run"
+
+    def __init__(self):
+        self.calls: list[tuple[str, tuple[tuple[str, int], ...], str | None]] = []
+
+    def run(self, target, parameters, *, hostname=None, deadline=None, http_services=()):
+        self.calls.append((target, tuple(http_services), hostname))
+        services = [{"url": f"{s}://{target}:{p}/", "scheme": s, "port": p, "requests": 3, "planned_requests": 3,
+                     "errors": 0, "calibration": {"calibrated": True, "filters": []},
+                     "results": [{"url": f"{s}://{target}:{p}/admin", "path": "/admin", "status": 200,
+                                  "size": 10, "words": 2, "lines": 1}]} for s, p in http_services]
+        findings = {"scanner": "ffuf", "version": "2.3.0", "target": target, "services": services,
+                    "coverage": {"services": services, "wordlist": {"name": "test", "entries": 1, "files": []},
+                                 "rate": 20, "follows_redirects": False}}
+        if hostname:
+            findings["target_hostname"] = hostname
+        return ToolOutput(findings, raw="{}", status="ok")
+
 
 def _fake_resolver(host: str) -> list[str]:
     return ["203.0.113.5"]
@@ -161,21 +193,22 @@ def test_run_engagement_end_to_end_produces_report_evidence_and_valid_audit_log(
     eng_path = _write_engagement(tmp_path / "engagement.yaml", in_scope=["app.example.test"])
     out_dir = tmp_path / "out"
 
-    httpx = FakeHttpxTool()
+    httpx, ffuf = FakeHttpxTool(), FakeFfufTool()
     summary = run_engagement(
         eng_path, out_dir,
-        tools=[FakeNmapTool(), httpx, FakeNucleiTool()],
+        tools=[FakeNmapTool(), httpx, ffuf, FakeNucleiTool()],
         resolver=_fake_resolver,
         non_interactive=True, run_now=True,
     )
 
     assert isinstance(summary, RunSummary)
-    assert summary.executed == 3  # nmap, httpx and nuclei, all on the one hostname
+    assert summary.executed == 4  # nmap, httpx, ffuf and nuclei, all on the one hostname
     assert httpx.calls == [("203.0.113.5", (80,), "app.example.test")]  # the port nmap found open
+    assert ffuf.calls == [("203.0.113.5", (("http", 80),), "app.example.test")]  # the service httpx confirmed
     assert summary.denied == 0
     assert summary.declined == 0
-    # nmap's port 80 (low: httpx saw it serve content in cleartext), httpx's and nuclei's (info)
-    assert summary.severity_counts == {"info": 2, "low": 1}
+    # nmap's port 80 (low: httpx saw it serve content in cleartext), httpx's, ffuf's and nuclei's (info)
+    assert summary.severity_counts == {"info": 3, "low": 1}
 
     assert summary.report_html_path.exists()
     html = summary.report_html_path.read_text(encoding="utf-8")
@@ -190,9 +223,14 @@ def test_run_engagement_end_to_end_produces_report_evidence_and_valid_audit_log(
     assert run_row.audit_log_sha256 is not None
 
     actions = store.list_actions(summary.run_id)
-    assert len(actions) == 3
+    assert len(actions) == 4
     findings = store.list_findings(summary.run_id)
-    assert len(findings) == 3
+    assert len(findings) == 4
+
+    # The audit entry of the ffuf action records the services it was given.
+    [ffuf_run] = [e for e in read_log(summary.audit_log_path)
+                  if e.event == "action_executed" and e.tool == "ffuf"]
+    assert "http_services=http://203.0.113.5:80" in ffuf_run.reason
 
     assert summary.audit_log_path.exists()
     assert verify_log(summary.audit_log_path) > 0
@@ -252,15 +290,15 @@ def test_summary_severity_counts_match_the_report(tmp_path):
 def _name_and_ip_run(tmp_path, mode=None):
     eng_path = _write_engagement(tmp_path / "engagement.yaml", in_scope=["app.example.test", "203.0.113.5"],
                                  name_and_ip=mode)
-    nmap, httpx, nuclei = FakeNmapTool(), FakeHttpxTool(), FakeNucleiTool()
+    nmap, httpx, ffuf, nuclei = FakeNmapTool(), FakeHttpxTool(), FakeFfufTool(), FakeNucleiTool()
     lines: list[str] = []
 
     def notice(line):
-        assert not nmap.calls and not httpx.calls and not nuclei.calls, "start-up lines come before any action"
+        assert not (nmap.calls or httpx.calls or ffuf.calls or nuclei.calls), "start-up lines come before any action"
         lines.append(line)
 
     summary = run_engagement(
-        eng_path, tmp_path / "out", tools=[nmap, httpx, nuclei], resolver=_fake_resolver,
+        eng_path, tmp_path / "out", tools=[nmap, httpx, ffuf, nuclei], resolver=_fake_resolver,
         non_interactive=True, notice=notice, run_now=True,
     )
     return summary, nmap, nuclei, _startup(lines)
@@ -278,13 +316,13 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
 
     assert [c[0] for c in nmap.calls] == ["203.0.113.5"]  # app.example.test, scanned on its pinned IP
     assert [(c[0], c[2]) for c in nuclei.calls] == [("203.0.113.5", "app.example.test")]
-    assert summary.executed == 3 and summary.severity_counts == {"info": 2, "low": 1}
+    assert summary.executed == 4 and summary.severity_counts == {"info": 3, "low": 1}
     assert lines == [
         f"run_id: {summary.run_id}",
         "scope: app.example.test and 203.0.113.5 resolve to the same address; nmap scans it once, "
-        "httpx scans it once, nuclei scans app.example.test (203.0.113.5 default vhost not scanned; "
-        "set name_and_ip: both to include it)",
-        "plan: 1 nmap + 1 httpx + 1 nuclei",
+        "httpx scans it once, ffuf scans it once, nuclei scans app.example.test (203.0.113.5 default vhost "
+        "not scanned; set name_and_ip: both to include it)",
+        "plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei",
     ]
 
     entries = read_log(summary.audit_log_path)
@@ -293,6 +331,7 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
     assert group.parameters["entries"] == ["app.example.test", "203.0.113.5"]
     assert group.parameters["nuclei_targets"] == ["app.example.test"]
     assert group.parameters["httpx_target"] == "app.example.test"
+    assert group.parameters["ffuf_target"] == "app.example.test"
     assert group.parameters["skipped_ips"] == ["203.0.113.5"]
     assert group.seq < min(e.seq for e in entries if e.event == "gate_decision")
     assert entries[0].parameters["intensity"]["name_and_ip"] == "once"
@@ -314,10 +353,10 @@ def test_name_and_ip_both_adds_nuclei_on_the_ip_and_no_skip_note(tmp_path):
 
     assert len(nmap.calls) == 1
     assert [(c[0], c[2]) for c in nuclei.calls] == [("203.0.113.5", "app.example.test"), ("203.0.113.5", None)]
-    assert summary.executed == 4 and summary.severity_counts == {"info": 2, "low": 1}
-    assert lines[-1] == "plan: 1 nmap + 1 httpx + 2 nuclei"
-    assert lines[1].endswith(
-        "nmap scans it once, httpx scans it once, nuclei scans both (2 nuclei runs for this address)")
+    assert summary.executed == 5 and summary.severity_counts == {"info": 3, "low": 1}
+    assert lines[-1] == "plan: 1 nmap + 1 httpx + 1 ffuf + 2 nuclei"
+    assert lines[1].endswith("nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans both "
+                             "(2 nuclei runs for this address)")
 
     with EvidenceStore.open(summary.evidence_db_path) as store:
         report = build_report(store.reconstruct_run(summary.run_id))
@@ -328,9 +367,10 @@ def test_name_and_ip_both_adds_nuclei_on_the_ip_and_no_skip_note(tmp_path):
 def test_a_scope_without_shared_addresses_prints_only_the_plan(tmp_path):
     eng_path = _write_engagement(tmp_path / "engagement.yaml", in_scope=["app.example.test"])
     lines: list[str] = []
-    summary = run_engagement(eng_path, tmp_path / "out", tools=[FakeNmapTool(), FakeHttpxTool(), FakeNucleiTool()],
+    summary = run_engagement(eng_path, tmp_path / "out",
+                             tools=[FakeNmapTool(), FakeHttpxTool(), FakeFfufTool(), FakeNucleiTool()],
                              resolver=_fake_resolver, non_interactive=True, notice=lines.append, run_now=True)
-    assert _startup(lines) == [f"run_id: {summary.run_id}", "plan: 1 nmap + 1 httpx + 1 nuclei"]
+    assert _startup(lines) == [f"run_id: {summary.run_id}", "plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei"]
     assert not [e for e in read_log(summary.audit_log_path) if e.event == "address_group"]
 
 

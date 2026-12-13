@@ -161,8 +161,8 @@ def test_a_fixed_planner_run_has_no_model_turns_and_no_rate(tmp_path):
     m = _fixed_run(tmp_path)
     assert m.model_turns == 0 and m.valid_action_rate is None
     assert m.termination is None and m.total_tokens == 0 and m.output_mode is None
-    assert m.executed_actions == 1  # nmap; httpx and nuclei are not registered here, so they are refused
-    assert m.denied_by_stage == {"tool": 2} and m.out_of_scope_denied == 0 and m.tool_rejected == 2
+    assert m.executed_actions == 1  # nmap; httpx, ffuf and nuclei are not registered here, so they are refused
+    assert m.denied_by_stage == {"tool": 3} and m.out_of_scope_denied == 0 and m.tool_rejected == 3
     assert m.coverage is None and m.baseline_findings is None
 
 

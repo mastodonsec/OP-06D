@@ -592,7 +592,9 @@ def _address_note(mode: str, run: ReconstructedRun, groups: list[AddressGroupVie
 
 # --- Assessment coverage ----------------------------------------------------
 
-# What no OP-06D tool does today. Change it when a tool that does one lands.
+# What OP-06D does not assess unless a tool covers it. A plugin's ``performs``
+# names the items its completed actions cover; the report leaves those out
+# only for a run in which such an action completed.
 NOT_PERFORMED: tuple[str, ...] = (
     "exploitation",
     "authenticated testing",
@@ -621,7 +623,21 @@ def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> Coverag
         entries.append(CoverageEntry(target=target, tool=a.tool, text=text))
     note = (f"{len(gaps)} action(s) did not complete or did not run and are not covered above; "
             "the Executive Summary lists them." if gaps else "")
-    return CoverageSection(entries=entries, not_performed=list(NOT_PERFORMED), gaps_note=note)
+    performed = _performed(run)
+    return CoverageSection(entries=entries, not_performed=[n for n in NOT_PERFORMED if n not in performed],
+                           gaps_note=note)
+
+
+def _performed(run: ReconstructedRun) -> set[str]:
+    """The ``NOT_PERFORMED`` items a completed action of this run covered
+    (its plugin's ``performs``)."""
+    registry = active_registry()
+    out: set[str] = set()
+    for a in run.actions:
+        plugin = registry.get(a.tool)
+        if plugin is not None and a.executed and (a.status or "ok") == "ok":
+            out.update(plugin.performs)
+    return out
 
 
 # --- Limitations --------------------------------------------------------------

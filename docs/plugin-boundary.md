@@ -21,8 +21,9 @@ A tool has two parts:
   optional hooks the protocol lists. It can wrap a local binary (such as httpx
   or ffuf) or talk to a service over the network (such as a vulnerability
   manager over its management protocol). nmap's is `NmapTool` in
-  `nmap_tool.py`; nuclei's is `NucleiTool` in `nuclei_tool.py`; httpx's is
-  `HttpxTool` in its plugin module, `plugins/httpx.py`.
+  `nmap_tool.py`; nuclei's is `NucleiTool` in `nuclei_tool.py`; httpx's and
+  ffuf's are `HttpxTool` and `FfufTool` in their plugin modules,
+  `plugins/httpx.py` and `plugins/ffuf.py`.
 - **The plugin** is a `ToolPlugin` (in
   [`src/op06d/toolplugin.py`](../src/op06d/toolplugin.py)) declared as
   `PLUGIN` in a module in `src/op06d/plugins/`. It describes the tool to the
@@ -41,7 +42,7 @@ A tool has two parts:
 ## The registry
 
 [`src/op06d/registry.py`](../src/op06d/registry.py) holds the pinned tuple
-`SHIPPED_PLUGINS`, which is `nmap.PLUGIN`, `httpx.PLUGIN` and `nuclei.PLUGIN`, imported
+`SHIPPED_PLUGINS`, which is `nmap.PLUGIN`, `httpx.PLUGIN`, `ffuf.PLUGIN` and `nuclei.PLUGIN`, imported
 statically from `op06d.plugins`. `REGISTRY` is built from that tuple once, at
 import:
 
@@ -64,8 +65,11 @@ name. A test that needs another set of plugins replaces
 `registry.build_tools(engagement, ...)` is the only function that builds
 tools. It calls each plugin's `build` in plugin order and returns the tools,
 leaving out a plugin whose `build` returns None (nuclei without a pinned
-template directory). `tools.default_tools` only delegates to it. The tools go
-to `GatedToolbox` and live only there.
+template directory). Its `planner` argument is `"fixed"` (the default) or
+`"llm"`; for `"llm"` it also leaves out every plugin with `fixed_plan_only`
+set (below). `tools.default_tools` only delegates to it, and `op06d plan` and
+`op06d run` pass the run's planner. The tools go to `GatedToolbox` and live
+only there.
 
 ## What a plugin declares
 
@@ -74,19 +78,21 @@ A `ToolPlugin` carries everything the core needs to know about its tool:
 | Field | Used by |
 |---|---|
 | `name` | the action's `tool`, and the key every other lookup uses |
-| `plan_order` | the order of the plugins: their steps in the fixed plan, their tools in the toolbox, their lines in the report and the toolchain record (nmap 10, httpx 15, nuclei 20) |
+| `plan_order` | the order of the plugins: their steps in the fixed plan, their tools in the toolbox, their lines in the report and the toolchain record (nmap 10, httpx 15, ffuf 18, nuclei 20) |
 | `build` | `registry.build_tools`: constructs the tool class from a `BuildContext` (the engagement, the run's template directory and pin, and per-plugin keyword options) |
 | `normalize` | `normalize.normalize`: turns the tool's findings into stored findings and issues |
 | `label`, `coverage_text` | the report: what one action is called, and what one completed action assessed |
 | `plan_steps` | the fixed planner: each `PlanStep` runs once per resolved address (`PER_ADDRESS`, which scans a listed range when the step has a `range_reason`, and otherwise runs on each listed address, including one inside a listed range) or once per listed entry under `intensity.name_and_ip` (`PER_ENTRY`) |
 | `status_causes`, `once_per_run_issue_kinds`, `stderr_issue_kind`, `skipped_hosts`, `limitation_detail` | the report's Assessment Activity and Limitations & Notes |
-| `refusal_limitations` | a refusal code the tool gives before it runs (`deny: <code>: <text>`, such as httpx's `no_open_ports`) and the Limitations entry the report lists it under (`httpx_not_run`) |
+| `refusal_limitations` | a refusal code the tool gives before it runs (`deny: <code>: <text>`, such as httpx's `no_open_ports` or ffuf's `no_http_services`) and the Limitations entry the report lists it under (`httpx_not_run`, `ffuf_not_run`) |
 | `url_coverage`, `finding_view`, `references`, `references_label` | how the report shows the tool's coverage and findings |
 | `toolchain_keys`, `version_lines` | the image's toolchain file and `op06d --version` |
 | `version_keys`, `version_display` | the tool versions a run records and the report's Methodology line |
 | `severity_source`, `severity_rule_keys`, `severity_rule` | the severity mapping: a rule whose `source_tool` names the plugin, and the keys only its rules may use |
 | `http_observation` | the cleartext-HTTP rules: what one of the tool's findings shows of an HTTP response on its port (scheme, status, `Location`, login panel). nuclei and httpx declare it. |
 | `decline_examples` | the LLM planner's instruction after a declined action |
+| `fixed_plan_only` | the LLM planner: a plugin with it set runs only from its fixed-plan steps. `build_tools(planner="llm")` leaves its tool out, so the model's tool list, `describe()` and system prompt never name it, and an action the model makes up for it is refused as `deny: unknown tool`. A plugin with it set must declare `plan_steps`. ffuf sets it. |
+| `performs` | the report's "Not performed" list: an item named here is dropped from that list when an action of the tool completed ok in the run (ffuf: `web content and directory discovery`) |
 
 Correlations across tools stay in the core: the rating of an nmap port as
 HTTP without TLS (`apply_nmap_severity_rules`) reads every plugin's
@@ -95,8 +101,8 @@ service, and nuclei's login-panel matches, feed the same rule.
 
 ## Tool hooks that pass data between actions
 
-Two optional tool-class hooks let one tool's results set another's input
-without the planner choosing it:
+Optional tool-class hooks let one tool's results set another's input without
+the planner choosing it:
 
 - `open_tcp_ports(findings)` on a port scanner (nmap) returns the open TCP
   ports an ok result found, per scanned address. The toolbox keeps them for
@@ -109,8 +115,25 @@ without the planner choosing it:
   `deny: no_open_ports: ...`, with no rate slot and no approval. Otherwise the
   window check is sized for those ports, `run` receives them as `open_ports`,
   and the `action_executed` audit entry records `open_tcp_ports=...`.
+- `http_services(findings)` on an HTTP(S) prober (httpx) returns the
+  `(scheme, port)` services an ok result confirmed, per probed address. The
+  toolbox keeps them for the run.
+- `http_services_from_run` on a tool that works only on those services (ffuf)
+  is the text the plan, preview and brief show for its input ("discover GET
+  paths on the HTTP(S) services httpx confirmed for this address in this
+  run"). Before the gate, the toolbox looks up the services recorded for the
+  address the gate pins and keeps only those on a port this run's port scans
+  found open there. No probe of the address completed, or none are left: the
+  action is refused as `deny: no_http_services: ...`, with no rate slot and no
+  approval. Otherwise the window check is sized for those services, `run`
+  receives them as `http_services`, and the `action_executed` audit entry
+  records `http_services=http://<ip>:<port>,...`.
+- `audit_facts` on any tool is a fixed string the toolbox appends to the
+  tool's `action_executed` audit entry (ffuf: its wordlist files, commits,
+  SHA-256s and entry counts).
 
-The plan text is fixed, so `plan_sha256` does not depend on what nmap finds.
+The plan text is fixed, so `plan_sha256` does not depend on what nmap or httpx
+find.
 
 ## Adding a tool
 
@@ -242,7 +265,7 @@ comment on why each entry is there; a stale entry fails too.
 | `check_registry_binding` | `REGISTRY` bound anywhere but once at `registry.py`'s module level, `active_registry` anywhere but once at `toolplugin.py`'s, or either rebound on another object (`op06d.registry.REGISTRY = ...`, `setattr`, `vars()[...]`) |
 | `check_tools_module`, `check_toolbox_use`, `check_raw_tool_use` | a tool invoked from anywhere but `GatedToolbox.execute`, or the toolbox used beyond its public surface |
 | `test_chokepoint_boundary.py` | a tool module imported by anything but its plugin module, or a plugin module imported by anything but `registry.py` (and other plugin modules) |
-| `test_registry.py` | a shipped plugin list other than nmap, httpx and nuclei, a registry that can be changed after it is built, or a core module that must change for a new plugin (a test-only plugin must reach the toolbox, the plan, normalization, the report and the toolchain record) |
+| `test_registry.py` | a shipped plugin list other than nmap, httpx, ffuf and nuclei, a registry that can be changed after it is built, or a core module that must change for a new plugin (a test-only plugin must reach the toolbox, the plan, normalization, the report and the toolchain record) |
 | `test_container_image.py` | lab/ reachable from the image build |
 
 Each rule has a negative fixture in `tests/fixtures/chokepoint/` that breaks

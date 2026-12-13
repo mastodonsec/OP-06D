@@ -107,7 +107,13 @@ class ToolPlugin:
     (its rules in the severity mapping); ``http_observation`` (what one of its
     findings shows of an HTTP response, for the run-level cleartext-HTTP
     rules); ``decline_examples`` (louder variants the LLM planner is told not
-    to propose after a decline)."""
+    to propose after a decline); ``fixed_plan_only`` (the tool runs only as a
+    step of the fixed plan: a run with the LLM planner leaves it out of its
+    toolbox, so the model is never offered it and an action that names it is
+    refused as an unknown tool); ``performs`` (items of the report's
+    not-performed list, ``op06d.report.NOT_PERFORMED``, that a completed
+    action of the tool covers: the report leaves them out of a run in which
+    one completed)."""
 
     name: str
     plan_order: int
@@ -135,17 +141,21 @@ class ToolPlugin:
     severity_rule: Callable[[dict, str, dict], Any] | None = None
     http_observation: Callable[[Any], "HttpObservation | None"] | None = None
     decline_examples: str | None = None
+    fixed_plan_only: bool = False
+    performs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.isidentifier():
             raise ValueError(f"plugin name {self.name!r} must be a non-empty identifier")
         object.__setattr__(self, "status_causes", MappingProxyType(dict(self.status_causes)))
         object.__setattr__(self, "refusal_limitations", MappingProxyType(dict(self.refusal_limitations)))
-        for key in ("plan_steps", "toolchain_keys", "version_keys", "severity_rule_keys"):
+        for key in ("plan_steps", "toolchain_keys", "version_keys", "severity_rule_keys", "performs"):
             object.__setattr__(self, key, tuple(getattr(self, key)))
         for step in self.plan_steps:
             if step.per not in (PER_ADDRESS, PER_ENTRY):
                 raise ValueError(f"plugin {self.name}: plan step per={step.per!r}")
+        if self.fixed_plan_only and not self.plan_steps:
+            raise ValueError(f"plugin {self.name}: fixed_plan_only needs a fixed-plan step")
 
 
 class Registry:

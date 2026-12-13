@@ -385,7 +385,7 @@ def preflight_engagement(
         except LLMConfigError as exc:
             raise PlannerPolicyError(scrub_text(str(exc))) from None
     toolset = list(tools) if tools is not None else default_tools(
-        eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin,
+        eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin, planner=planner_mode,
     )
     run_limits = None
     if settings is not None:
@@ -500,7 +500,7 @@ def run_engagement(
     settings = _planner_settings(eng, planner_mode, llm_settings)
 
     toolset = list(tools) if tools is not None else default_tools(
-        eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin,
+        eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin, planner=planner_mode,
     )
     if settings is not None and llm is None:
         try:

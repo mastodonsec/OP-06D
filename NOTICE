@@ -34,8 +34,19 @@ Third-party components
 OP-06D invokes, but does not include or link, external tools that are licensed
 separately by their respective authors, including:
   - nmap            (https://nmap.org/)
+  - httpx           (https://github.com/projectdiscovery/httpx)
+  - ffuf            (https://github.com/ffuf/ffuf)
   - nuclei          (https://github.com/projectdiscovery/nuclei)
   - nuclei-templates
 Python dependencies (pydantic, PyYAML, and others) are distributed under their
 own licenses. These components are used as separate programs or libraries under
 their own terms; their licenses are not altered by OP-06D's license.
+
+OP-06D includes, unmodified, three wordlist files from SecLists
+(https://github.com/danielmiessler/SecLists), in
+src/op06d/plugins/ffuf_wordlists/: Discovery/Web-Content/common.txt,
+Discovery/Web-Content/quickhits.txt and
+Discovery/Web-Content/api/api-endpoints.txt.
+SecLists is Copyright (c) 2018 Daniel Miessler and is distributed under the MIT
+License; the full license text is in
+src/op06d/plugins/ffuf_wordlists/SecLists-LICENSE.
