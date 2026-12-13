@@ -765,6 +765,7 @@ src/op06d/
   plugins/ffuf.py        the ffuf plugin and wrapper (GET path discovery on the HTTP(S) services httpx confirmed; fixed plan only)
   plugins/ffuf_wordlists/  ffuf's bundled wordlist: three unedited SecLists files, pinned by commit and sha256
   redaction.py           secret scrubbing for the audit log, evidence store and CLI errors
+  remote.py              long-running remote tools: the remote handle, its stop workers, the scan driver and crash recovery
   registry.py            the pinned tuple of shipped tool plugins (frozen) and build_tools, which builds every tool
   report.py              client report model and Markdown rendering
   report_render.py       self-contained HTML report, optional PDF

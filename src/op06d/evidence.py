@@ -164,6 +164,22 @@ CREATE TABLE IF NOT EXISTS run_children (
     proc_starttime  INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_run_children_run ON run_children(run_id);
+
+-- The remote tasks of long-running tools (op06d.remote) a run started and that
+-- have not ended yet (one row per task, removed when its scan ends).
+-- ``op06d runs --close`` asks each one left to stop. endpoint_ref says where the
+-- service is and credentials_json which credentials reach it (name, reference
+-- and source, never a value).
+CREATE TABLE IF NOT EXISTS run_remote_tasks (
+    remote_pk         INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id            TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    plugin            TEXT NOT NULL,
+    endpoint_ref      TEXT NOT NULL,
+    task_id           TEXT NOT NULL,
+    credentials_json  TEXT NOT NULL,
+    started_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_remote_tasks_run ON run_remote_tasks(run_id);
 """
 
 # runs.status values written by op06d run (and op06d runs --close).
@@ -299,6 +315,16 @@ class ChildRow(_Frozen):
     pgid: int | None = None
     started_at: str
     proc_starttime: int | None = None
+
+
+class RemoteTaskRow(_Frozen):
+    remote_pk: int
+    run_id: str
+    plugin: str
+    endpoint_ref: str
+    task_id: str
+    credentials: list[dict[str, str]]  # [{"name", "ref", "source"}]
+    started_at: str
 
 
 class RunCounts(_Frozen):
@@ -658,6 +684,43 @@ class EvidenceStore:
             rows = conn.execute("SELECT * FROM run_children WHERE run_id=? ORDER BY child_pk",
                                 (run_id,)).fetchall()
         return [ChildRow(**{k: r[k] for k in r.keys()}) for r in rows]
+
+    def record_remote_task(self, run_id: str, *, plugin: str, endpoint_ref: str, task_id: str,
+                           credentials: list[dict[str, str]]) -> int:
+        """Record a remote task the run created, before it starts; returns the
+        row's key for ``clear_remote_task``. ``credentials`` hold names,
+        references and sources only."""
+        safe = [{k: str(c.get(k, "")) for k in ("name", "ref", "source")} for c in credentials]
+        with self._write() as conn:
+            cur = conn.execute(
+                "INSERT INTO run_remote_tasks (run_id, plugin, endpoint_ref, task_id, credentials_json, "
+                "started_at) VALUES (?,?,?,?,?,?)",
+                (run_id, str(plugin), scrub(str(endpoint_ref)), scrub(str(task_id)),
+                 json.dumps(scrub(safe), sort_keys=True), _iso(_utcnow())),
+            )
+            return int(cur.lastrowid)
+
+    def clear_remote_task(self, remote_pk: int) -> None:
+        """The remote task's scan ended: forget it."""
+        with self._write() as conn:
+            conn.execute("DELETE FROM run_remote_tasks WHERE remote_pk=?", (remote_pk,))
+
+    def clear_remote_tasks(self, run_id: str) -> None:
+        with self._write() as conn:
+            conn.execute("DELETE FROM run_remote_tasks WHERE run_id=?", (run_id,))
+
+    def list_remote_tasks(self, run_id: str) -> list[RemoteTaskRow]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM run_remote_tasks WHERE run_id=? ORDER BY remote_pk",
+                                (run_id,)).fetchall()
+        out = []
+        for r in rows:
+            creds = _loads(r["credentials_json"], [])
+            out.append(RemoteTaskRow(
+                remote_pk=r["remote_pk"], run_id=r["run_id"], plugin=r["plugin"], endpoint_ref=r["endpoint_ref"],
+                task_id=r["task_id"], started_at=r["started_at"],
+                credentials=[c for c in creds if isinstance(c, dict)] if isinstance(creds, list) else []))
+        return out
 
     def finish_run(self, run_id: str, *, status: str, audit_log_sha256: str | None = None) -> None:
         ended_at = _iso(_utcnow())

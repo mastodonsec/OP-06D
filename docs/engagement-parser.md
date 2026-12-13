@@ -19,7 +19,10 @@ run before any tool is invoked.
 **In scope**
 
 - Pydantic schema for the engagement file (authorization, scope, intensity,
-  objective, and the optional `interactsh_server` and `planner` fields).
+  objective, and the optional `interactsh_server`, `planner` and
+  `tool_credentials` fields).
+- Reading each tool credential from its source and registering it with the
+  secret redaction.
 - Loading YAML safely and validating it.
 - Normalizing scope entries (case, canonical IP/CIDR form) so later matching is
   unambiguous.
@@ -34,7 +37,8 @@ run before any tool is invoked.
 | Audit logging of the loaded engagement | the audit log, `op06d.audit` |
 | Using the engagement to drive the LLM loop | the orchestrator, [orchestrator.md](orchestrator.md) |
 
-The parser has no network access and does no I/O beyond reading the one file.
+The parser has no network access. Besides the one file, it reads only the
+sources `tool_credentials` names (an environment variable or a file).
 
 ## Architecture
 
@@ -55,7 +59,8 @@ Engagement  (frozen pydantic model)
   |- intensity: Intensity           max_rps, destructive, name_and_ip, approve_ports_over
   |- objective: str
   |- interactsh_server: str | None  optional self-hosted out-of-band server
-  `- planner: PlannerPolicy | None  optional; allowed_providers for the LLM planner
+  |- planner: PlannerPolicy | None  optional; allowed_providers for the LLM planner
+  `- tool_credentials: dict | None  optional; per plugin, a reference and a source (env:/file:)
 ```
 
 Design decisions:
@@ -142,6 +147,10 @@ objective: "External attack surface recon"
 interactsh_server: oast.lab.example-redteam.net   # self-hosted only; omit to keep out-of-band checks off
 planner:                                          # omit to allow only the local LLM provider
   allowed_providers: [local, anthropic]           # at least one of: local, anthropic
+tool_credentials:                                 # only for a long-running tool whose plugin accepts the name
+  vulnscan:                                       # the name the plugin declares
+    ref: gmp-scanner-01                           # an id the audit log and report may show
+    source: env:VULNSCAN_PASSWORD                 # or file:/run/secrets/vulnscan (mode 0600)
 ```
 
 - **`interactsh_server`**: the self-hosted interactsh server nuclei
@@ -153,7 +162,11 @@ planner:                                          # omit to allow only the local
   be listed explicitly. `--planner fixed` ignores the field. See
   [llm-planner.md](llm-planner.md#engagement-policy).
 
-Do not put secrets in this file. Use references (e.g. a vault path).
+- **`tool_credentials`**: the credentials of long-running remote tools,
+  by the name the plugin declares. See [Tool credentials](#tool-credentials).
+
+Do not put secrets in this file. Use references (e.g. a vault path), and for a
+tool credential, `tool_credentials` with an `env:` or `file:` source.
 
 ## Validation rules
 
@@ -174,6 +187,7 @@ Do not put secrets in this file. Use references (e.g. a vault path).
 | `approve_ports_over` | Integer, at least 1, defaults to `1000`. An nmap call that scans more ports per host than this (the profile's port count, or the ports its `ports` list expands to) asks for operator approval, whatever its risk: `full` (65,535 ports) and `ports: 1-65535` do with the default, `service` and `default` (1,000 ports) do not. A high value such as `65535` turns the rule off. See [nmap-tool.md](nmap-tool.md#approval-by-volume) |
 | `interactsh_server` | Optional. A plain hostname: public interactsh servers (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com` and their subdomains), IP addresses, wildcards, URLs and paths are rejected. Lowercased, trailing dot removed |
 | `planner.allowed_providers` | Optional block; if present, a non-empty list of `local` and/or `anthropic` (duplicates removed) |
+| `tool_credentials` | Optional. Each key must be a name a registered plugin declares in its `credential_names`; no plugin OP-06D ships declares one, so every entry is refused with `no plugin accepts a credential named '<name>'`. Each entry has exactly `ref` (1-64 chars of `[A-Za-z0-9._-]`, starting with a letter or digit) and `source` (`env:NAME` or `file:/absolute/path`); any other key or source, such as a literal value, is refused. The value is read at load: an unset variable, an unreadable file, a file with any group or other permission bits on POSIX (it must be 0600), a value shorter than 8 characters or one with a line break is refused. Error messages never contain the value |
 
 ## How the fixed planner uses `name_and_ip`
 
@@ -214,6 +228,28 @@ With `--quiet` the same two lines are printed without the time and kind, as
 Each group is also written to the audit log as an `address_group` entry
 (entries, address, nmap target, httpx target, ffuf target, nuclei targets, skipped IPs and the mode), and
 the report's Scope section lists the mode and every group.
+
+## Tool credentials
+
+A long-running remote tool ([long-running-tools.md](long-running-tools.md))
+may need a credential for its service. The engagement file names where to read
+it, never the value:
+
+```yaml
+tool_credentials:
+  vulnscan:
+    ref: gmp-scanner-01
+    source: file:/run/secrets/vulnscan
+```
+
+At load the value is read from the source (a trailing newline in a file is
+dropped) and registered with the secret redaction, so it is replaced by
+`[REDACTED]` wherever it would appear in the audit log, the evidence store, the
+report, the activity stream or an error. The plugin that declares the name gets
+it through its build context; no other plugin does, and it never reaches a tool
+process's environment. The `log_opened` audit entry records each credential's
+`ref`, and a remote task's recovery record keeps the name, `ref` and `source`
+so `op06d runs --close` can read it again.
 
 ## How the parser connects to the gate
 

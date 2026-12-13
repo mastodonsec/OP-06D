@@ -49,7 +49,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from op06d import children
+from op06d import children, remote
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
 from op06d.approval import ConsoleApprover, enable_line_editing, read_line
 from op06d.audit import (
@@ -64,7 +64,7 @@ from op06d.audit import (
     read_log,
 )
 from op06d.closing import ClosedRun, close_run
-from op06d.engagement import Engagement, EngagementError, load_engagement
+from op06d.engagement import Engagement, EngagementError, load_engagement, read_credential
 from op06d.evidence import (
     STATUS_COMPLETED,
     STATUS_CRASHED,
@@ -746,9 +746,12 @@ def run_engagement(
 
     # From here SIGINT and SIGTERM stop the run cleanly (op06d.interrupt); a second
     # one during the shutdown below exits at once. Every tool process started from
-    # here is recorded for the run until it exits (op06d.children).
+    # here is recorded for the run until it exits (op06d.children), and every
+    # remote task until its scan ends (op06d.remote).
     with stop.active(), children.recording(
         lambda **kw: store.record_child(run_id, **kw), store.clear_child,
+    ), remote.recording(
+        lambda **kw: store.record_remote_task(run_id, **kw), store.clear_remote_task,
     ):
         try:
             if settings is None:
@@ -1101,6 +1104,7 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
         return 2
     actions = store.list_actions(run_id)
     recorded = store.list_children(run_id)
+    remote_tasks = store.list_remote_tasks(run_id)
     print(f"run:        {run.run_id}")
     print(f"engagement: {run.engagement}")
     print(f"started:    {run.started_at}")
@@ -1108,8 +1112,13 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
     print(f"audit log:  {log_path}")
     print(f"actions stored: {len(actions)}")
     print(f"tool processes recorded as running: {len(recorded)}")
-    print(f"Closing it stops those tool processes that are still alive, closes the run as "
-          f"{STATUS_CRASHED} and writes its report. Check first that no op06d process "
+    if remote_tasks:
+        print(f"remote tasks recorded as running: {len(remote_tasks)}")
+        for task in remote_tasks:
+            print(f"  {task.plugin} task {task.task_id} at {task.endpoint_ref} (started {task.started_at})")
+    print(f"Closing it stops those tool processes that are still alive, "
+          + ("asks each remote task to stop, " if remote_tasks else "")
+          + f"closes the run as {STATUS_CRASHED} and writes its report. Check first that no op06d process "
           "(no op06d container: docker ps) is still using this evidence store.")
 
     if args.yes:
@@ -1148,6 +1157,11 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
         stopped.append(entry)
         print(f"tool process {child.tool} pid {child.pid}: "
               + (entry["stopped"] if same else f"not signalled ({why})"))
+    recovered = remote.recover(remote_tasks, read_credential=read_credential)
+    for entry in recovered:
+        print(f"remote task {entry['plugin']} {entry['task_id']}: "
+              + (entry["stopped"] if entry["stopped"] != "no" else f"not stopped: {entry['why']}"))
+    remote_record = {"remote_tasks": recovered} if recovered else {}
     at = datetime.now(timezone.utc).isoformat()
     try:
         # What the run recorded before its process died (a first stop, an internal
@@ -1159,16 +1173,17 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
             EVENT_RUN_RECOVERED, tool="operator",
             parameters={"run_id": run_id, "source": source,
                         "answer_read": clip_answer(read) if read is not None else None,
-                        "children": stopped, **earlier},
+                        "children": stopped, **remote_record, **earlier},
             reason=f"run {run_id} closed as {STATUS_CRASHED} by op06d runs --close: its process "
                    "stopped without closing it",
         )
         store.record_interruption(run_id, {"recovered": True, "at": at, "source": source,
-                                           "children": stopped, **earlier})
+                                           "children": stopped, **remote_record, **earlier})
         severity_mapping = load_severity_mapping(DEFAULT_SEVERITY_MAPPING_PATH)
         closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping, status=STATUS_CRASHED,
                            out_dir=Path(args.out) if args.out else db.parent)
         store.clear_children(run_id)
+        store.clear_remote_tasks(run_id)
     except (AuditError, EvidenceError, SeverityMappingError, sqlite3.Error, OSError) as exc:
         print(f"error: run {run_id} could not be closed: {_one_line(exc)}", file=sys.stderr)
         return 1

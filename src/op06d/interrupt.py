@@ -49,7 +49,8 @@ from op06d.activity import format_line, paint, use_colour
 
 __all__ = [
     "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
-    "active", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "tracking",
+    "active", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "terminate_then_kill",
+    "tracking",
 ]
 
 EXIT_CODES = {signal.SIGINT: 130, signal.SIGTERM: 143}
@@ -218,6 +219,12 @@ def _terminate(proc: Process, grace: float) -> None:
     timer = threading.Timer(grace, kill)
     timer.daemon = True
     timer.start()
+
+
+def terminate_then_kill(proc: Process, grace: float = TERMINATE_GRACE_S) -> None:
+    """The stop every stop path uses: terminate ``proc`` now, kill it if it is
+    still running after ``grace`` seconds (a long-running tool's watchdog)."""
+    _terminate(proc, grace)
 
 
 class DeadlineGuard:

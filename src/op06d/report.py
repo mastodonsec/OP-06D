@@ -400,6 +400,8 @@ _STATUS_CAUSES = {
     "output_too_large": "the tool's output was too large to keep",
     "malformed_output": "the tool's output could not be read",
     "deadline_reached": "stopped at the authorization window end",
+    "interrupted": "stopped by the operator",  # a long-running remote tool; its partial results are kept
+    "remote_error": "the remote scanning service failed",
 }
 _WALL_CLOCK_CAUSE = "stopped at the run's wall-clock limit"
 _PROFILE_TOO_SLOW = "deny: profile_too_slow:"
@@ -427,7 +429,7 @@ def _deadline_cause(a: ActionRow, issues: list[IssueRow]) -> str:
     """Which end stopped an action with status deadline_reached: its
     deadline_reached issue names it."""
     wall = any(i.kind == _DEADLINE_REACHED and i.action_id == a.action_id and "run wall-clock end" in i.detail
-               for i in issues)
+               for i in issues) or (a.coverage or {}).get("deadline_of") == "run wall-clock end"
     return _WALL_CLOCK_CAUSE if wall else _STATUS_CAUSES[_DEADLINE_REACHED]
 _SEE_LIMITATIONS = "see Limitations & Notes"
 
@@ -607,10 +609,34 @@ NOT_PERFORMED: tuple[str, ...] = (
 NOT_RECORDED = "what this action covered was not recorded."
 
 
+_STOPPED_BY = {"operator": "stopped by the operator", "error": "stopped after the remote service failed"}
+
+
+def _partial_text(run: ReconstructedRun, a: ActionRow) -> str:
+    """A long-running remote tool stopped before it finished: what it assessed,
+    marked partial, and why it stopped. Its results are kept, unlike a
+    subprocess tool's partial output."""
+    coverage = a.coverage or {}
+    by = coverage.get("stopped_by")
+    why = _deadline_cause(a, run.issues) if by == "deadline" else _STOPPED_BY.get(str(by), "stopped early")
+    plugin = active_registry().get(a.tool)
+    try:
+        assessed = plugin.coverage_text(coverage) if plugin is not None else NOT_RECORDED
+    except Exception:
+        assessed = NOT_RECORDED
+    percent = coverage.get("percent")
+    done = f" at {percent}%" if isinstance(percent, int) and not isinstance(percent, bool) else ""
+    return (f"Partial: {why.capitalize()}{done} before it finished. The results it had read are kept and "
+            f"marked partial; what it had not reached was not covered. {assessed}")
+
+
 def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> CoverageSection:
     entries: list[CoverageEntry] = []
     for a in sorted(run.actions, key=_action_sort_key):
         target = f"{a.target} ({a.scanned_ip})" if a.scanned_ip and a.scanned_ip != a.target else a.target
+        if a.executed and (a.coverage or {}).get("partial") is True:
+            entries.append(CoverageEntry(target=target, tool=a.tool, text=_partial_text(run, a)))
+            continue
         if a.executed and a.status == _DEADLINE_REACHED:
             entries.append(CoverageEntry(target=target, tool=a.tool, text=(
                 f"{_deadline_cause(a, run.issues).capitalize()} before it finished: what it would have assessed "
@@ -784,6 +810,24 @@ def _stop_issues(stop: dict) -> list[IssueView]:
     return issues
 
 
+def _remote_recovery(recovered: dict) -> list[IssueView]:
+    """What op06d runs --close did with each remote task the crashed run left."""
+    issues: list[IssueView] = []
+    for task in recovered.get("remote_tasks") or []:
+        if not isinstance(task, dict):
+            continue
+        what = (f"The remote task {task.get('task_id')} of {task.get('plugin')} at {task.get('endpoint')} "
+                f"(started {task.get('started_at')}) was still recorded as running")
+        if task.get("stopped") == "no":
+            issues.append(IssueView(kind="remote_task_not_stopped", detail=(
+                f"{what}. op06d runs --close could not stop it: {task.get('why')}. Stop it on the service "
+                "itself.")))
+        else:
+            issues.append(IssueView(kind="remote_task_stopped", detail=(
+                f"{what}; op06d runs --close asked it to stop: {task.get('stopped')}.")))
+    return issues
+
+
 def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
     """For a run that did not finish (interrupted, exited, failed, crashed,
     incomplete or still running): a sentence for the executive summary and the
@@ -848,7 +892,7 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
                   f"was stopped before it could finish). The run was closed afterwards at {at} with "
                   "op06d runs --close. Only the actions stored before the stop are included; an action "
                   "in progress at that time is not, and any actions planned after it did not run.")
-        return lead, [IssueView(kind="run_crashed", detail=detail)] + issues
+        return lead, [IssueView(kind="run_crashed", detail=detail)] + issues + _remote_recovery(recovered)
     if status == "incomplete":
         why = str((run.planner or {}).get("termination") or "an unrecorded reason")
         lead = (f"This run ended before its objective was met: the LLM planner stopped ({why}). The "

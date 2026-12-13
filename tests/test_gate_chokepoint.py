@@ -9,8 +9,10 @@ Static (AST) checks over every module in ``src/op06d/``, subpackages included:
    aliased imports, attribute access, dynamic imports and third-party
    process launchers are all detected;
 3. network use - only a tool's ``run`` (and private helpers reachable only
-   from it) and the allowlisted model and DNS functions may open a
+   from it), a long-running plugin's remote handle class and recovery-stop
+   function, and the allowlisted model and DNS functions may open a
    connection; the same alias and attribute detection as for processes;
+   nothing else in a tool module reaches the handle or the recovery stop;
 4. tool hooks - in a tool module the process runner and the network are
    touched only from ``run``; ``parameter_schema``, ``validate_parameters``,
    ``risk_for``, ``refusal_for``, ``describe`` and argv builders stay clean;
@@ -230,6 +232,14 @@ TOOL_HOOKS = frozenset({
 ARGV_BUILDER_WORD = "argv"
 TOOL_RUN = "run"
 PROCESS_RUNNER = "run_subprocess"
+# A long-running remote tool (op06d.remote): in a tool module, the methods of a
+# class derived from REMOTE_HANDLE_BASE, and the function a LONG_RUNNING_CALL
+# names as its RECOVERY_STOP keyword, may use the network as run does. They are
+# reached only from each other, from run scopes and from the LongRunning(...)
+# declaration itself.
+REMOTE_HANDLE_BASE = "RemoteHandle"
+LONG_RUNNING_CALL = "LongRunning"
+RECOVERY_STOP = "recovery_stop"
 
 LAYOUT = "layout"
 PROCESS = "process"
@@ -244,6 +254,7 @@ SURFACE = "toolbox-surface"
 TOOLBOX_USE = "toolbox-use"
 RAW_TOOL = "raw-tool-use"
 REGISTRY_BINDING = "registry-binding"
+REMOTE_REF = "remote-reference"
 
 @dataclass(frozen=True)
 class Violation:
@@ -538,11 +549,70 @@ def network_uses(tree: ast.Module) -> list[tuple[ast.AST, str, bool]]:
     return found
 
 
-def check_network(tree: ast.Module, filename: str) -> list[Violation]:
-    """Network use only in a tool's run scopes (tool modules) or where
-    NETWORK_USE_ALLOWLIST says."""
+def _long_running_calls(tree: ast.Module) -> list[ast.Call]:
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Call) and _call_name(n) == LONG_RUNNING_CALL]
+
+
+def remote_handle_classes(tree: ast.Module) -> set[str]:
+    """Top-level classes derived from ``RemoteHandle`` (by name or attribute)."""
+    return {
+        n.name for n in tree.body if isinstance(n, ast.ClassDef)
+        and any((isinstance(b, ast.Name) and b.id == REMOTE_HANDLE_BASE)
+                or (isinstance(b, ast.Attribute) and b.attr == REMOTE_HANDLE_BASE) for b in n.bases)
+    }
+
+
+def recovery_stop_functions(tree: ast.Module) -> set[str]:
+    """Top-level functions a ``LongRunning(...)`` call names as ``recovery_stop``."""
+    functions = {n.name for n in tree.body if isinstance(n, _FUNCS)}
+    return {
+        k.value.id for call in _long_running_calls(tree) for k in call.keywords
+        if k.arg == RECOVERY_STOP and isinstance(k.value, ast.Name) and k.value.id in functions
+    }
+
+
+def remote_scopes(tree: ast.Module) -> set[str]:
+    """Where a long-running plugin may use the network besides run: its remote
+    handle classes and its recovery-stop function."""
+    return remote_handle_classes(tree) | recovery_stop_functions(tree)
+
+
+def _in_long_running_call(node: ast.AST) -> bool:
+    cur = getattr(node, "_parent", None)
+    while cur is not None:
+        if isinstance(cur, ast.Call) and _call_name(cur) == LONG_RUNNING_CALL:
+            return True
+        cur = getattr(cur, "_parent", None)
+    return False
+
+
+def check_remote_references(tree: ast.Module, filename: str) -> list[Violation]:
+    """In a tool module, a remote handle class or recovery-stop function is
+    named only inside the remote scopes, the run scopes and the
+    ``LongRunning(...)`` declaration: a hook, a normalizer or any other code
+    that reached one would use the network outside them."""
+    if not is_tool_module(filename):
+        return []
+    names = remote_scopes(tree)
+    allowed = frozenset(names) | tool_run_scopes(tree)
     out: list[Violation] = []
-    run = tool_run_scopes(tree) if is_tool_module(filename) else frozenset()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Name) and _is_load(node) and node.id in names):
+            continue
+        scope = node._scope  # type: ignore[attr-defined]
+        if _within(scope, allowed) or _in_long_running_call(node):
+            continue
+        out.append(Violation(filename, _line(node), REMOTE_REF,
+                             f"{node.id} (remote handle or recovery stop) named in {_where(scope)}: only run, "
+                             "the remote handle, the recovery stop and the LongRunning declaration reach them"))
+    return out
+
+
+def check_network(tree: ast.Module, filename: str) -> list[Violation]:
+    """Network use only in a tool's run scopes and a long-running plugin's
+    remote scopes (tool modules) or where NETWORK_USE_ALLOWLIST says."""
+    out: list[Violation] = []
+    run = (tool_run_scopes(tree) | remote_scopes(tree)) if is_tool_module(filename) else frozenset()
     allowed = NETWORK_USE_ALLOWLIST.get(filename, {})
     for node, dotted, is_import in network_uses(tree):
         scope = node._scope  # type: ignore[attr-defined]
@@ -553,7 +623,8 @@ def check_network(tree: ast.Module, filename: str) -> list[Violation]:
             continue
         what = f"imports network module {dotted!r}" if is_import else f"network use {dotted}"
         if is_tool_module(filename):
-            why = "a tool uses the network only in run or a private helper reachable only from run"
+            why = ("a tool uses the network only in run or a private helper reachable only from run "
+                   "(a long-running tool also in its remote handle and recovery stop)")
         else:
             why = "only a tool's run and the allowlisted llm.py/resolve.py functions may use the network"
         out.append(Violation(filename, _line(node), NETWORK, f"{what} in {_where(scope)}: {why}"))
@@ -1182,6 +1253,11 @@ def test_process_allowlists_are_not_stale():
         assert imports, (filename, scope, module)
 
 
+def test_remote_handles_and_recovery_stops_are_reached_only_where_allowed():
+    found = [v for name, tree in src_modules().items() for v in check_remote_references(tree, name)]
+    assert not found, _report(found)
+
+
 def test_only_allowed_places_use_the_network():
     found = [v for name, tree in src_modules().items() for v in check_network(tree, name)]
     assert not found, _report(found)
@@ -1483,11 +1559,11 @@ def test_fixture_plugin_socket_outside_run_is_caught():
 def test_fixture_plugin_network_import_at_module_level_is_caught():
     tree = _fixture("plugin_network_import_at_module_level.py")
     details = _details(check_network(tree, _as_plugin("plugin_network_import_at_module_level.py")), NETWORK)
+    why = ("a tool uses the network only in run or a private helper reachable only from run (a long-running "
+           "tool also in its remote handle and recovery stop)")
     assert sorted(details) == sorted([
-        "imports network module 'requests' in <module>: a tool uses the network only in run or a "
-        "private helper reachable only from run",
-        "imports network module 'httpx.Client' in <module>: a tool uses the network only in run or a "
-        "private helper reachable only from run",
+        f"imports network module 'requests' in <module>: {why}",
+        f"imports network module 'httpx.Client' in <module>: {why}",
     ])
 
 
@@ -1661,6 +1737,8 @@ def test_positive_fixture_clean_plugin_passes_every_check():
 
 
 POSITIVE_FIXTURE = "plugin_clean.py"
+POSITIVE_REMOTE_FIXTURE = "plugin_remote_clean.py"
+POSITIVE_FIXTURES = frozenset({POSITIVE_FIXTURE, POSITIVE_REMOTE_FIXTURE})
 
 
 def _fixture_filename(name: str) -> str:
@@ -1671,13 +1749,14 @@ def _all_checks(tree: ast.Module, name: str) -> list[Violation]:
     found = check_process(tree, name) + check_wrapper_references(tree, name) + check_raw_tool_use(tree, name)
     found += check_network(tree, name) + check_tool_runner(tree, name)
     found += check_toolbox_use(tree, name)[0] + check_registry_binding(tree, name)
+    found += check_remote_references(tree, name)
     if any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "REGISTRY_LOADER_SLOT"
                                              for t in n.targets) for n in tree.body):
         found += check_registry_loader_slot(_literal(tree, "REGISTRY_LOADER_SLOT"), name)
     return found
 
 
-@pytest.mark.parametrize("path", sorted(p for p in FIXTURES.glob("*.py") if p.name != POSITIVE_FIXTURE),
+@pytest.mark.parametrize("path", sorted(p for p in FIXTURES.glob("*.py") if p.name not in POSITIVE_FIXTURES),
                          ids=lambda p: p.name)
 def test_every_fixture_fails_at_least_one_check(path):
     tree = parse(path)
@@ -1690,8 +1769,47 @@ def test_every_fixture_fails_at_least_one_check(path):
     assert found, name
 
 
+def test_positive_fixture_clean_remote_plugin_passes_every_check():
+    tree = _fixture(POSITIVE_REMOTE_FIXTURE)
+    filename = _as_plugin(POSITIVE_REMOTE_FIXTURE)
+    assert remote_scopes(tree) == {"GmpHandle", "stop_left_task"}
+    uses = {n._scope.split(".")[0] for n, _, _ in network_uses(tree)}  # type: ignore[attr-defined]
+    assert uses == {"GmpHandle", "stop_left_task"}  # it uses the network, from the handle and the stop
+    found = _all_checks(tree, filename)
+    assert not found, _report(found)
+
+
+def test_fixture_network_in_a_remote_plugins_normalizer_is_caught():
+    filename = _as_plugin("plugin_remote_network_in_normalizer.py")
+    tree = _fixture("plugin_remote_network_in_normalizer.py")
+    details = _details(check_network(tree, filename), NETWORK)
+    why = ("a tool uses the network only in run or a private helper reachable only from run (a long-running "
+           "tool also in its remote handle and recovery stop)")
+    assert sorted(details) == [f"imports network module 'socket' in normalize: {why}",
+                               f"network use socket.create_connection in normalize: {why}"], details
+
+
+def test_fixture_a_hook_reaching_the_remote_handle_is_caught():
+    filename = _as_plugin("plugin_remote_handle_from_hook.py")
+    tree = _fixture("plugin_remote_handle_from_hook.py")
+    assert not check_network(tree, filename)  # the network use itself is in the handle
+    details = _details(check_remote_references(tree, filename), REMOTE_REF)
+    assert sorted(details) == [
+        "GmpHandle (remote handle or recovery stop) named in hook GmpTool.refusal_for: only run, the remote "
+        "handle, the recovery stop and the LongRunning declaration reach them",
+        "stop_left_task (remote handle or recovery stop) named in hook GmpTool.check_available: only run, the "
+        "remote handle, the recovery stop and the LongRunning declaration reach them",
+    ], details
+
+
+def test_a_remote_handle_outside_a_tool_module_gets_no_exception():
+    tree = _fixture(POSITIVE_REMOTE_FIXTURE)
+    details = _details(check_network(tree, "report.py"), NETWORK)
+    assert details and all("only a tool's run" in d for d in details)
+
+
 def test_fixtures_exist():
-    assert len(list(FIXTURES.glob("*.py"))) >= 22
+    assert len(list(FIXTURES.glob("*.py"))) >= 25
     assert (FIXTURES / POSITIVE_FIXTURE).exists() and (FIXTURES / "layout_other_subpackage").is_dir()
 
 

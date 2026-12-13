@@ -15,7 +15,9 @@ event behind them are console-only and say so (``source: "console"`` in JSONL):
   in ``text`` mode its lines are printed as they are, without time or kind;
 * an approval request (before the prompt; the answer is the ``approval`` entry);
 * an action start (step label, tool, selection, target and pinned IP, risk);
-* a heartbeat every ``heartbeat_s`` while a tool process runs;
+* a heartbeat every ``heartbeat_s`` while a tool process runs (for a
+  long-running remote tool it carries the last ``scan_progress`` entry's
+  state and percent);
 * the finding counts on an action's end line (the line itself is the
   ``action_executed`` entry);
 * the report paths.
@@ -222,6 +224,7 @@ class ActivityStream:
         self._starts: dict[int, tuple[datetime, str, str]] = {}  # iteration -> (start, tool, label)
         self._executed: dict[int, AuditEntry] = {}
         self._beat_stop: threading.Event | None = None
+        self._progress = ""  # the running remote scan's last state and percent, for the heartbeat
         self.events: list[ActivityEvent] = []  # everything emitted, for tests
 
     # -- output -----------------------------------------------------------------------
@@ -360,18 +363,25 @@ class ActivityStream:
         stop = threading.Event()
         self._beat_stop = stop
 
+        self._progress = ""
+
         def beat() -> None:
             while not stop.wait(self.heartbeat_s):
                 with self._lock:
                     if self._paused or stop.is_set():
                         continue
-                now = self._clock()
-                self._emit(ActivityEvent(
-                    now, "running", f"{label} {tool} still running ({_duration((now - started).total_seconds())})",
-                    "console", outcome="running", colour="dim",
-                ))
+                self._emit(self.running_event(started, tool, label))
 
         threading.Thread(target=beat, name="op06d-heartbeat", daemon=True).start()
+
+    def running_event(self, started: datetime, tool: str, label: str) -> ActivityEvent:
+        """A heartbeat line: how long the tool has run, and a remote scan's last progress."""
+        now = self._clock()
+        progress = f"; {self._progress}" if self._progress else ""
+        return ActivityEvent(
+            now, "running", f"{label} {tool} still running ({_duration((now - started).total_seconds())}{progress})",
+            "console", outcome="running", colour="dim",
+        )
 
     def _stop_heartbeat(self) -> None:
         if self._beat_stop is not None:
@@ -478,6 +488,22 @@ class ActivityStream:
             self._stop_heartbeat()
             self._audit(e, "deadline", f"{label} {tool} {target}: {reason}", outcome="deadline_reached",
                         colour="red", deadline=p.get("deadline"), deadline_of=p.get("deadline_of"), **common)
+        elif ev == "scan_started":
+            limits = ",".join(f"{clean(k, 40)}={clean(v, 40)}" for k, v in sorted((p.get("limits") or {}).items()))
+            self._audit(e, "scan", f"{label} {tool} {target}: remote task {clean(p.get('task_id'), 64)} started "
+                        f"(config {clean(p.get('config'), 60) or 'default'}; limits {limits or 'none'})",
+                        outcome="scan_started", colour="yellow", task_id=p.get("task_id"), **common)
+        elif ev == "scan_progress":
+            percent = p.get("percent")
+            state = clean(p.get("state"), 40)
+            self._progress = f"{percent}% {state}" if isinstance(percent, int) else state
+        elif ev == "scan_stopped":
+            self._audit(e, "stop" if p.get("by") != "deadline" else "deadline",
+                        f"{label} {tool} {target}: remote task {clean(p.get('task_id'), 64)} {reason}",
+                        outcome="scan_stopped", colour="red", stopped_by=p.get("by"), **common)
+        elif ev == "scan_finished":
+            self._audit(e, "scan", f"{label} {tool} {target}: remote task {clean(p.get('task_id'), 64)} {reason}",
+                        outcome="scan_finished", **common)
         elif ev == "loop_terminated":
             stats = " ".join(f"{k}={p[k]}" for k in ("actions", "input_tokens", "output_tokens") if k in p)
             self._audit(e, "end", f"planner stopped: {reason} (iterations={it}{' ' + stats if stats else ''})",

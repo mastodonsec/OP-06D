@@ -1036,6 +1036,10 @@ def host_in_scope(scope: object) -> HostInScope:
     return check
 
 
+# The tag (and ``evidence["partial"]``) on every finding of a remote scan stopped before it finished.
+PARTIAL_TAG = "partial"
+
+
 def normalize_execution_result(
     result: object, *, engagement: str, severity_mapping: SeverityMapping | None,
     observed_at: str | None = None, scope: object | None = None,
@@ -1082,6 +1086,13 @@ def normalize_execution_result(
     normalized = normalize(tool, findings_dict if findings_dict is not None else {}, provenance=provenance,
                            in_scope=host_in_scope(scope) if scope is not None else None,
                            severity_mapping=severity_mapping)
+    if findings_dict is not None and findings_dict.get("partial") is True:
+        # A long-running remote tool stopped before it finished keeps what it had read
+        # (op06d.remote): every finding from it says so, whatever its normalizer wrote.
+        normalized = normalized.model_copy(update={"findings": [
+            f.model_copy(update={"tags": f.tags if PARTIAL_TAG in f.tags else [*f.tags, PARTIAL_TAG],
+                                 "evidence": {**f.evidence, "partial": True}})
+            for f in normalized.findings]})
     plugin = active_registry().get(tool)
     kind = plugin.stderr_issue_kind if plugin is not None else None
     stderr = raw_output.get("stderr") if kind and isinstance(raw_output, dict) else None
