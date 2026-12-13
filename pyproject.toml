@@ -41,6 +41,8 @@ where = ["src"]
 # (method_exclusions_unavailable / false_positive_list_unavailable) and
 # op06d run refuses to start (severity mapping).
 op06d = ["nuclei_write_method_exclusions.json", "nuclei_false_positives.json", "severity_mapping.json"]
+# The ffuf plugin's bundled wordlist (unedited SecLists files, sha256-pinned) and its licence.
+"op06d.plugins" = ["ffuf_wordlists/*.txt", "ffuf_wordlists/SecLists-LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

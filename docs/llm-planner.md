@@ -4,7 +4,7 @@
 
 | `--planner` | What decides the next action |
 |---|---|
-| `fixed` (default) | `plan_recon()`: an nmap service scan once per in-scope address or range, and a nuclei default-tag scan per host by `intensity.name_and_ip` ([engagement-parser.md](engagement-parser.md#how-the-fixed-planner-uses-name_and_ip)) |
+| `fixed` (default) | `plan_recon()`: an nmap service scan once per in-scope address or range, an httpx probe of the open ports it found and an ffuf path discovery on the HTTP(S) services httpx confirmed, once per in-scope address, and a nuclei default-tag scan per host by `intensity.name_and_ip` ([engagement-parser.md](engagement-parser.md#how-the-fixed-planner-uses-name_and_ip)) |
 | `llm` | the `Orchestrator` loop ([orchestrator.md](orchestrator.md)), driven by a model through an adapter in `op06d.llm` |
 
 Both planners use the same `GatedToolbox`, audit log, evidence store and report.
@@ -15,6 +15,11 @@ The model proposes one action at a time, and every proposal goes through
 `GatedToolbox.execute()` (validate, destructive check, the tool's own refusal,
 `Gate.check`, operator approval, run, sanitize, record). The model has no other way to reach a tool. Nothing it emits
 can widen scope, extend the window, raise the rate or skip approval.
+
+ffuf runs only in the fixed plan. Its plugin sets `fixed_plan_only`, so the LLM
+planner's toolbox is built without it: the model is not offered ffuf, its
+system prompt does not name it, and an ffuf action it proposes anyway is refused
+as `deny: unknown tool` ([plugin-boundary.md](plugin-boundary.md#what-a-plugin-declares)).
 
 To preview an LLM run, give `op06d plan` the same planner options as `run`. It
 checks them as `run` does, but builds no model adapter, calls no model and needs no
@@ -29,7 +34,7 @@ intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint http://127.0.0.1:11434), context 8192 tokens
 limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
 scope: in scope juice-shop.lab, dvwa.lab, 172.31.77.10, 172.31.77.11; out of scope 172.31.77.20
-tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
+tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); httpx (risk ACTIVE_RECON; parameters: none); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
 dns: not resolved: the model chooses its targets at run time
 actions: chosen by the model at run time; each goes through the same checks (refusal, gate, approval) when it is proposed
 ```
@@ -50,7 +55,7 @@ intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint http://127.0.0.1:11434), context 8192 tokens
 limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
 scope: in scope juice-shop.lab, dvwa.lab, 172.31.77.10, 172.31.77.11; out of scope 172.31.77.20
-tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
+tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); httpx (risk ACTIVE_RECON; parameters: none); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
 dns: not resolved: the model chooses its targets at run time
 actions: chosen by the model at run time; each goes through the same checks (refusal, gate, approval) when it is proposed
 nothing was run: EXIT / RUN NOW needs a terminal on stdin and stdout; add --run-now to run unattended
@@ -298,7 +303,7 @@ audit log, no evidence.
 
 ### Where op06d actually runs
 
-- **Operator host (product deployment):** op06d, nmap, httpx and nuclei run together
+- **Operator host (product deployment):** op06d, nmap, httpx, ffuf and nuclei run together
   in the container image on the operator's host (or, from a source checkout,
   directly on it). The modes behave as described above; from the image, the
   local endpoint must be reachable from the container (see

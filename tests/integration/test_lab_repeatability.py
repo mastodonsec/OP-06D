@@ -135,7 +135,7 @@ def _run_scan_set(name: str) -> dict:
     out_dir = _fresh_capture_dir(name)
     summary_path = f"{out_dir}/summary.json"
     r = _exec("python3", "/lab/scan_driver.py", out_dir, "--json", summary_path,
-              "--engagement", ENGAGEMENT, timeout=300)
+              "--engagement", ENGAGEMENT, timeout=900)
     assert r.returncode == 0, f"scan_driver.py failed:\n{r.stdout}\n{r.stderr}"
     read = _exec("cat", summary_path, timeout=30)
     assert read.returncode == 0, f"could not read scan summary: {read.stderr}"
@@ -153,15 +153,22 @@ def test_scan_set_is_repeatable(lab_stack):
     assert lab_asserts.fingerprint(first) == lab_asserts.fingerprint(second)
 
 
-def test_cleartext_http_severities_match_the_baseline(lab_stack):
+def test_rule_severities_match_the_baseline(lab_stack):
     """Each lab web port's severity under the bundled nmap rules, from one nmap,
-    one httpx and one nuclei run of the scan set normalized together."""
+    one httpx and one nuclei run of the scan set normalized together; and each
+    ffuf path the bundled path rules raise, with its severity and rule."""
     from op06d.normalize import (Provenance, apply_nmap_severity_rules, normalize, normalize_nmap,
                                  normalize_nuclei)
     from op06d.severity_mapping import load_severity_mapping
 
     mapping = load_severity_mapping()
-    runs = {row["name"]: row["findings"] for row in _run_scan_set("cleartext")["runs"]}
+    runs = {row["name"]: row["findings"] for row in _run_scan_set("rules")["runs"]}
+    for name, expected in BASELINE["ffuf_rules"].items():
+        found = normalize("ffuf", runs[name], provenance=Provenance(engagement="lab", scanner="ffuf"),
+                          severity_mapping=mapping).findings
+        raised = {f.evidence["path"]: [f.severity.value, f.evidence["severity_rule"]["id"]]
+                  for f in found if f.severity.value != "info"}
+        assert raised == expected, name
     for expected in BASELINE["cleartext_http"]:
         nmap, _ = normalize_nmap(runs[expected["nmap_run"]], provenance=Provenance(engagement="lab", scanner="nmap"))
         httpx = normalize("httpx", runs[expected["httpx_run"]],

@@ -24,14 +24,18 @@ through `GatedToolbox.execute`
 ## Where it sits in the plan
 
 The fixed plan runs httpx once per in-scope address, after nmap and before
-nuclei:
+ffuf and nuclei:
 
 ```
-plan: 2 nmap + 2 httpx + 2 nuclei
-[1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/6] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
+[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
 ```
+
+The HTTP(S) services httpx confirms are what ffuf works on
+([ffuf-tool.md](ffuf-tool.md)), through the plugin's `http_services` hook.
 
 A host listed by name and by IP gets one httpx action, like nmap. An address
 inside a listed range still gets its own httpx action, on the open ports the
@@ -211,7 +215,7 @@ other than 80) and DVWA 80 Low (`cleartext-http-content-port-80`).
 ```python
 from op06d.tools import GatedToolbox, default_tools
 
-tools = default_tools(eng)        # nmap and httpx; nuclei with a template directory
+tools = default_tools(eng)        # nmap, httpx and ffuf; nuclei with a template directory
 toolbox = GatedToolbox(eng, gate, log, tools)
 ```
 

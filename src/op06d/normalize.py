@@ -179,6 +179,10 @@ class SeverityRule(_Frozen):
     # nmap rules only: the rule applies on these ports, or on every port but these.
     ports: tuple[int, ...] = ()
     excluded_ports: tuple[int, ...] = ()
+    # Path rules only (a discovered URL path): glob patterns on the path and
+    # the response statuses the rule applies to.
+    path_patterns: tuple[str, ...] = ()
+    statuses: tuple[int, ...] = ()
     severity: Severity
     category: Category | None = None
     reason: str

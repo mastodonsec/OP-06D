@@ -4,7 +4,7 @@ The ordered procedure for running an OP-06D engagement against a live, authorize
 target, from the paperwork to the record you keep. It is written for the operator the
 README's [Prerequisites](../README.md#prerequisites) describe: someone who already
 scopes engagements, works to rules of engagement, holds written authorization and
-reads nmap, httpx and nuclei output. It does not teach penetration testing.
+reads nmap, httpx, ffuf and nuclei output. It does not teach penetration testing.
 
 Each step repeats only what you need at that point and links to the component docs
 for the detail. This operator runbook is separate from the lab runbook,
@@ -172,6 +172,7 @@ docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d484
 op06d 0.0.7
 nmap 7.93
 httpx 1.13.1 (ProjectDiscovery)
+ffuf 2.3.0
 nuclei 3.11.1
 nuclei-templates v10.5.1 (/opt/nuclei-templates, read-only)
 base_image debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
@@ -258,13 +259,15 @@ end. An action that would not finish in the time left is refused when its turn c
 ([gate-rate-and-window.md](gate-rate-and-window.md#the-window-bounds-every-action)).
 Plan the window with margin: at `max_rps` 50 an nmap `service` scan needs about 260 s
 per host, `quick` about 65 s, httpx needs 55 s for up to 10 open ports and 40 s more per
-further 10, and nuclei is not started with less than 90 s left. The
+further 10, ffuf needs 15 s plus about 160 s per web service httpx confirmed (its
+7,417 requests per service at 50 per second, plus 10 s), and nuclei is not started with
+less than 90 s left. The
 last minutes of a window run only short actions, or none.
 
 **`intensity.max_rps`** (1 to 10000) is one budget for the whole engagement. The gate
 admits at most that many actions per second, nmap runs with `--max-rate <max_rps>`
 (packets per second, shared by the hosts of a range scanned in parallel), httpx with
-`-rl <max_rps>` and nuclei with `-rate-limit <max_rps>`. Size it for the link and for what the client's systems
+`-rl <max_rps>`, ffuf with `-rate <max_rps>` and nuclei with `-rate-limit <max_rps>`. Size it for the link and for what the client's systems
 and monitoring can take. A lower rate makes each scan slower: nmap's host timeout is
 sized from the port count and `max_rps`, and the table in
 [nmap-tool.md](nmap-tool.md#host-timeouts-and-timeout-sizing) shows what to expect.
@@ -357,20 +360,22 @@ exactly as the run does, using the same network as the run (so use the same
 
 ```
 preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
-window: open, closes in 3h59m (at 2026-12-12T04:19:14+00:00)
+window: open, closes in 3h59m (at 2026-12-13T11:15:23+00:00)
 time left: 3h59m (14395s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-plan: 2 nmap + 2 httpx + 2 nuclei
-[1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/6] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
-[4/6] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[5/6] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[6/6] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
-6 actions: 6 allowed, 0 need approval, 0 refused, 0 denied at the gate
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
+[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
 
@@ -388,8 +393,10 @@ op06d run decides each action again when it runs it, and also applies the rate c
   `scope` line did not resolve to that IP from the scanning host.
 - `plan` counts the actions: one nmap per address or range, one httpx per listed
   address (it probes the open TCP ports that nmap scan finds there, so its line says
-  where its ports come from, not which), and nuclei per hostname (and per IP, as
-  `name_and_ip` decides).
+  where its ports come from, not which), one ffuf per listed address (it requests
+  the wordlist's paths on the HTTP(S) services httpx confirms there, so its line says
+  where its services come from and names the wordlist and its entry count), and
+  nuclei per hostname (and per IP, as `name_and_ip` decides).
 - Each numbered line is one action, in the order the run takes them: tool, target, the
   address it would scan, its parameters (redacted as in the audit log), its risk, and
   what the run would decide before the tool runs: `allowed`; `needs approval` with the
@@ -661,41 +668,45 @@ the UTC time and the kind of event. This is how you monitor a run. The run brief
 printed as it is, without time or kind. A fixed-planner run in the lab, answered `run`:
 
 ```
-00:19:19Z  run      60f605d0-6789-4add-8dc1-2b58287aa881 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-12T04:19:14+00:00 max_rps=50
-00:19:19Z  dns      juice-shop.lab pinned to 172.31.77.10
-00:19:19Z  dns      dvwa.lab pinned to 172.31.77.11
-00:19:19Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-00:19:19Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-00:19:19Z  plan     2 nmap + 2 httpx + 2 nuclei
+07:15:25Z  run      bd51af29-941a-41d9-b826-0abf4c4e99c8 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-13T11:15:23+00:00 max_rps=50
+07:15:25Z  dns      juice-shop.lab pinned to 172.31.77.10
+07:15:25Z  dns      dvwa.lab pinned to 172.31.77.11
+07:15:25Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+07:15:25Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+07:15:25Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
-window: open, closes in 3h59m (at 2026-12-12T04:19:14+00:00)
-time left: 3h59m (14391s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
+window: open, closes in 3h59m (at 2026-12-13T11:15:23+00:00)
+time left: 3h59m (14394s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-plan: 2 nmap + 2 httpx + 2 nuclei
-[1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/6] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
-[4/6] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[5/6] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[6/6] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
-6 actions: 6 allowed, 0 need approval, 0 refused, 0 denied at the gate
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
+[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-00:19:22Z  brief    RUN NOW from prompt (answer: "run"): 6 action(s), plan sha256 bc44c1069121
-00:19:19Z  gate     [1/6] allowed nmap juice-shop.lab
-00:19:19Z  start    [1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-00:19:51Z  done     [1/6] nmap ok 32s findings: info=1
-00:19:51Z  gate     [2/6] allowed httpx juice-shop.lab
-00:19:51Z  start    [2/6] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
-00:19:52Z  done     [2/6] httpx ok 1s findings: info=1
-00:19:52Z  gate     [3/6] allowed nuclei juice-shop.lab
-00:19:52Z  start    [3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
-00:19:57Z  done     [3/6] nuclei ok 5s findings: none
+07:15:28Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
+07:15:25Z  gate     [1/8] allowed nmap juice-shop.lab
+07:15:25Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+07:15:57Z  done     [1/8] nmap ok 32s findings: info=1
+07:15:57Z  gate     [2/8] allowed httpx juice-shop.lab
+07:15:57Z  start    [2/8] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
+07:15:58Z  done     [2/8] httpx ok 1s findings: info=1
+07:15:58Z  gate     [3/8] allowed ffuf juice-shop.lab
+07:15:58Z  start    [3/8] ffuf juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
+07:16:58Z  running  [3/8] ffuf still running (1m)
+07:17:58Z  running  [3/8] ffuf still running (2m)
+07:18:26Z  done     [3/8] ffuf ok 2m29s findings: medium=1, low=3, info=13
 ...
-00:21:13Z  report   html /captures/quickstart/rc-lab-2026-11-60f605d0-6789-4add-8dc1-2b58287aa881.html
+07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 ```
 
 The first line carries the `run_id`, before any action: note it, it names the run in the
@@ -714,7 +725,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `invalid`, `repeat` | LLM planner: a reply that was not a valid action; a refused action proposed again |
 | `gate` | the gate's decision: `allowed` (with `(needs approval: ...)` when the action waits for you), `DENIED` with the reason, or `rate limited` |
 | `approve` | an approval request (what, its risk, why it needs approval and the planner's reason), then your answer: `approved` or `declined`, with the answer as read |
-| `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none), what it takes from the run (httpx: `open_tcp_ports=3000`) and risk |
+| `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none), what it takes from the run (httpx: `open_tcp_ports=3000`; ffuf: `http_services=http://172.31.77.10:3000`) and risk |
 | `running` | every 60 seconds while a tool runs: how long it has been running |
 | `done` | an action finished: `ok`, how long it took and its findings by severity |
 | `error` | an action ran and failed: its error code (for example `timeout`, or `deadline_reached`) and how long it took |
@@ -739,11 +750,11 @@ below; nothing else is printed while the prompt waits.
 The run ends with a summary like this one (lab quick start, Docker Desktop):
 
 ```
-run_id: fe58117c-2efa-4db7-9985-e5648c97bf2e
+run_id: bd51af29-941a-41d9-b826-0abf4c4e99c8
 status: completed
-actions: executed=6 denied=0 declined=0 tool_errors=0
-findings by severity: info=4, low=1, medium=1
-report (html): /out/rc-lab-2026-11-fe58117c-2efa-4db7-9985-e5648c97bf2e.html
+actions: executed=8 denied=0 declined=0 tool_errors=0
+findings by severity: info=32, low=4, medium=2
+report (html): /out/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
 ```
@@ -842,8 +853,8 @@ A declined nmap service scan in the lab, with the engagement's `approve_ports_ov
 to 100, and its prompt:
 
 ```
-05:14:48Z  gate     [1/6] allowed nmap juice-shop.lab (needs approval: 1000 ports > 100)
-05:14:48Z  approve  [1/6] nmap juice-shop.lab profile=service risk=ACTIVE_RECON (needs approval: 1000 ports > 100): recon: service scan - waiting for the operator
+05:14:48Z  gate     [1/8] allowed nmap juice-shop.lab (needs approval: 1000 ports > 100)
+05:14:48Z  approve  [1/8] nmap juice-shop.lab profile=service risk=ACTIVE_RECON (needs approval: 1000 ports > 100): recon: service scan - waiting for the operator
 
 --- OP-06D: operator approval required ---
 iteration : 1
@@ -855,7 +866,7 @@ asked for : 1000 ports > 100
 reason    : recon: service scan
 Approve? [y/N] (times out after 120s and denies):
 n
-05:14:51Z  approve  [1/6] declined nmap juice-shop.lab (needs approval: 1000 ports > 100) (answer: "n")
+05:14:51Z  approve  [1/8] declined nmap juice-shop.lab (needs approval: 1000 ports > 100) (answer: "n")
 ```
 
 The answer is typed on the line after the prompt. The `approve` line that follows says
@@ -866,7 +877,9 @@ timeout). The report's Assessment Activity lists the action as `declined` with t
 `deny: operator approval not granted (needs approval: 1000 ports > 100)`; an
 approved one shows `...; operator approved (needs approval: ...)`. With the nmap scan
 of an address declined, that address's httpx action has no open ports to probe and is
-refused as `no_open_ports`, listed as `httpx_not_run` in Limitations.
+refused as `no_open_ports`, listed as `httpx_not_run` in Limitations, and its ffuf action
+has no HTTP(S) services to work on and is refused as `no_http_services`, listed as
+`ffuf_not_run`.
 
 ### Follow the audit log
 
@@ -938,9 +951,10 @@ starting `deny:`, for example:
   `deny: profile_too_slow: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, over the 3600s limit, so nmap was not started. Use the 'quick' profile, a shorter 'ports' list, or an engagement with a higher max_rps.`
   No `approval` entry follows it, even for a scan that would need approval.
 - would not finish before the window end (nmap's estimate, httpx's for the open ports
-  it would probe, or nuclei's 90 s minimum):
+  it would probe, ffuf's for the web services it would scan, or nuclei's 90 s minimum):
   `deny: window_too_short: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, but only <left>s are left before the deadline, so nmap was not started. Use the 'quick' profile or a shorter 'ports' list, or plan a longer window. (deadline: the authorization window end, <time>)`
   or `deny: window_too_short: httpx needs about <estimate>s to probe <ports> port(s), but only <left>s are left before the deadline, so httpx was not started. Plan a longer window. (deadline: ...)`
+  or `deny: window_too_short: ffuf needs about <estimate>s to send up to <requests> requests (<services> service(s) x <per service>) at <max_rps> per second, but only <left>s are left before the deadline, so ffuf was not started. Plan a longer window. (deadline: ...)`
   or `deny: window_too_short: nuclei needs at least 90s, but only <left>s are left before the deadline, so nuclei was not started. Plan a longer window. (deadline: ...)`.
   Like `profile_too_slow`, no rate slot is taken and no approval is asked for; the run
   goes on with the next action. An action that waited for your approval is checked
@@ -950,13 +964,20 @@ starting `deny:`, for example:
   when the nmap action for that address failed, was refused or did not run. No rate slot
   is taken and no approval is asked for. An httpx action that runs has
   `open_tcp_ports=<ports>` in its `action_executed` reason.
+- nothing for ffuf to work on: `deny: no_http_services: httpx confirmed no HTTP(S) service on <address> in this run, so ffuf had nothing to work on there`,
+  or `deny: no_http_services: no HTTP(S) probe of <address> completed in this run, so ffuf had no HTTP(S) service to work on there`
+  when the httpx action for that address failed, was refused or did not run. No rate
+  slot is taken and no approval is asked for. An ffuf action that runs has
+  `http_services=http://<address>:<port>,...` and its wordlist (`wordlist_entries=7411
+  wordlist_files=<file>@SecLists:<commit>:sha256=<sha256>:entries=<n>,...`) in its
+  `action_executed` reason.
 - LLM planner, after the run's wall-clock end: `deny: deadline_passed: the run wall-clock end (<time>) has passed`.
 
 A declined approval is an `approval` entry with `"allowed":false`, the reason
 `operator declined <risk> action (needs approval: <reasons>)` and the reasons as a list
 in `parameters.approval`; the `gate_decision` entry before it carries the same list. A tool error is an `action_executed` entry whose
 `reason` starts with the error code instead of `ok`, for example `timeout`,
-`host_timeout`, `host_unreachable`, `httpx_failed` or `nuclei_failed`; the same
+`host_timeout`, `host_unreachable`, `httpx_failed`, `ffuf_failed` or `nuclei_failed`; the same
 code and its message appear in the report's Limitations. Every `action_executed` reason
 also carries the action's deadline and the seconds it had: `deadline=<time> seconds_left=<n>`.
 An action stopped at its deadline has a `deadline_reached` entry
@@ -979,7 +1000,7 @@ A stop at the EXIT / RUN NOW prompt ends the run before any action: the `run_int
 entry lists every action of the plan as not run. Once the actions have started, op06d
 handles both signals the same way, with either planner:
 
-1. The nmap, httpx or nuclei process that is running is terminated (and killed if it has not
+1. The nmap, httpx, ffuf or nuclei process that is running is terminated (and killed if it has not
    exited 3 seconds later), together with any process it started, and no further
    action or model call starts. That action is
    not stored in the evidence store, and its partial output is discarded.
@@ -999,11 +1020,11 @@ In the activity stream a stop looks like this (lab, stopped while nuclei ran); t
 `stop` line is op06d's acknowledgement on stderr, the others are the audit entries:
 
 ```
-04:11:41Z  gate     [3/6] allowed nuclei juice-shop.lab
-04:11:41Z  start    [3/6] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+04:11:41Z  gate     [4/8] allowed nuclei juice-shop.lab
+04:11:41Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
 04:11:41Z  stop     SIGINT received: stopping the run (press again to exit at once)
-04:11:41Z  stop     [3/6] nuclei juice-shop.lab: stopped by SIGINT while running; partial output discarded
-04:11:41Z  stop     run stopped by SIGINT; closing it as interrupted; stopped: nuclei juice-shop.lab; not run: 3 action(s)
+04:11:41Z  stop     [4/8] nuclei juice-shop.lab: stopped by SIGINT while running; partial output discarded
+04:11:41Z  stop     run stopped by SIGINT; closing it as interrupted; stopped: nuclei juice-shop.lab; not run: 4 action(s)
 04:11:42Z  report   html /out/rc-lab-2026-11-f75139f1-bcb0-44d9-b74f-e72f2517be54.html
 ```
 
@@ -1364,6 +1385,11 @@ target and tool:
 - httpx: the open TCP ports it probed, what it recorded per port (status code, page
   title, Server header, technologies, and the TLS version, cipher and certificate over
   HTTPS), and that HTTP redirects are not followed.
+- ffuf: the service URLs it searched, the wordlist (its name, the combined entry count,
+  and each SecLists file's source, commit, SHA-256 and entry count), how many of the
+  requests it could send were sent and at what rate, that auto-calibration filtered
+  missing-page responses, and that redirects are not followed, with no recursion and
+  no extensions.
 - nuclei: the template pin, the tags, the number of templates loaded, that templates
   tagged `vuln` and the other intrusive and exploit tags were excluded (so generic web
   checks tagged `vuln`, such as missing security headers, did not run), and that HTTP
@@ -1373,8 +1399,8 @@ target and tool:
   (with the LLM planner, `Stopped at the run's wall-clock limit ...` when that came first).
 
 It then lists what OP-06D does not perform: exploitation, authenticated testing,
-application-logic testing, web content and directory discovery, TLS/SSL configuration
-review and UDP scanning. Other actions that did not complete or did not run are not
+application-logic testing, TLS/SSL configuration review and UDP scanning; and web
+content and directory discovery when no ffuf action completed in the run. Other actions that did not complete or did not run are not
 described there; a line points to the Executive Summary, which lists them. When
 nothing undermines the run, Limitations reads
 `No tool errors, normalization issues or off-target activity were recorded for this engagement. See Assessment coverage for what was and was not assessed.`
@@ -1391,7 +1417,7 @@ It names up to three such actions (tool, target, cause) and counts the rest. An 
 counts when:
 
 - it ran and its status is not ok (a tool error code such as `host_timeout`,
-  `timeout`, `host_unreachable`, `httpx_failed` or `nuclei_failed`): "did not complete";
+  `timeout`, `host_unreachable`, `httpx_failed`, `ffuf_failed` or `nuclei_failed`): "did not complete";
 - it was stopped at its deadline (`deadline_reached`): "did not complete", with the
   cause `stopped at the authorization window end` (or `stopped at the run's wall-clock
   limit`);
@@ -1401,7 +1427,9 @@ counts when:
 - it was refused as `profile_too_slow` or `window_too_short`: "did not run".
 
 An httpx action skipped because nmap found no open TCP ports there is not listed:
-nothing was left unprobed. It is in Limitations as `httpx_not_run`.
+nothing was left unprobed. It is in Limitations as `httpx_not_run`. Likewise an ffuf
+action skipped because httpx confirmed no HTTP(S) service there is in Limitations as
+`ffuf_not_run`.
 
 A "did not run" action is not listed when a later action with the same tool on the same
 target ran with status ok.
@@ -1443,6 +1471,19 @@ Look for these in particular:
   Python HTTP library installs a command of the same name), so httpx did not run. From
   the image this does not happen; from source, set `OP06D_HTTPX` to ProjectDiscovery's
   binary.
+- `ffuf_not_run`: the ffuf action for a host did not run because httpx confirmed no
+  HTTP(S) service there, or no httpx probe of it completed:
+  `ffuf on <target> did not run: httpx confirmed no HTTP(S) service on <address> in this run, so ffuf had nothing to work on there`.
+- `ffuf_stopped_at_maxtime`: ffuf reached its time limit on a service before the end of
+  the wordlist; the paths it found are reported, the rest of the list was not tried.
+- `ffuf_calibration_filtered_all`: a service answers paths that do not exist the same
+  way as real ones, and auto-calibration filtered every response, so no path there
+  could be assessed.
+- `ffuf_request_errors`: some of ffuf's requests to a service failed (timeout or
+  connection error); those paths were not assessed.
+- `ffuf_not_identified`: the `ffuf` on the path did not print exactly
+  `ffuf version: <x.y.z>` for `-V`, so ffuf did not run. From source, set `OP06D_FFUF`
+  to a release build.
 - `nmap_degraded`: nmap ran in a reduced mode. On Docker Desktop this is the connect
   scan (step 2). When nmap gave up on hosts it reads, with the fixed planner,
   `nmap skipped <n> host(s) (<addresses>) at --host-timeout <seconds>s before the scan finished (profile '<profile>', <ports> ports per host, max_rps <max_rps>). No port or service results were recorded for them, so the absence of findings does not mean no ports are open. Raise the engagement's max_rps, and if the scanning host is a VM, check that it uses bridged networking, not the hypervisor's NAT.`
@@ -1482,8 +1523,8 @@ Look for these in particular:
 
 Any other tool error code (`timeout`, `host_unreachable`, `off_target_activity` and
 the rest) means that action's results are missing or were
-cut; [nmap-tool.md](nmap-tool.md), [httpx-tool.md](httpx-tool.md) and
-[nuclei-tool.md](nuclei-tool.md) explain each.
+cut; [nmap-tool.md](nmap-tool.md), [httpx-tool.md](httpx-tool.md),
+[ffuf-tool.md](ffuf-tool.md) and [nuclei-tool.md](nuclei-tool.md) explain each.
 Also compare the Assessment Activity table with the `plan` line: every action in the
 plan should be there, and a refused one says why.
 
@@ -1503,6 +1544,16 @@ mapping only raises, and raises each banner once per host and port in an
 action. The rules are in
 [nuclei-tool.md](nuclei-tool.md#severity-mapping). Review a raised finding as
 you would any other.
+
+An ffuf finding is one web path and its status, titled `Web path <path> (HTTP
+<status>)`, Info unless a path rule raises it: a version-control or environment
+file (`/.git/...`, `/.env`) answering 200 is High; a metrics endpoint
+(`/metrics`, `/actuator/prometheus`) or a backup file (`.bak`, `.old`, `.orig`,
+`~`) answering 200 is Medium; API documentation (`api-docs`, `swagger`,
+`openapi`) or a file-share directory (`/ftp`, `/backup`, `/uploads`) answering
+200 or a redirect is Low. The rules are in
+[ffuf-tool.md](ffuf-tool.md#path-rules). A path ffuf and a nuclei template both
+report, such as an OpenAPI description, appears once for each tool.
 
 A web service served over HTTP without TLS is rated on its nmap open-port
 finding, titled `Served over HTTP without TLS: Open <port>/tcp ...`, in

@@ -56,11 +56,12 @@ def test_every_stage_starts_from_the_recorded_base_image():
 
 def test_every_downloaded_input_is_pinned_and_verified():
     assert re.search(r"^ARG BASE_IMAGE=debian:bookworm-slim@sha256:[0-9a-f]{64}$", DOCKERFILE, re.M)
-    for arg in ("HTTPX_ZIP_SHA256_AMD64", "HTTPX_ZIP_SHA256_ARM64", "NUCLEI_ZIP_SHA256_AMD64",
-                "NUCLEI_ZIP_SHA256_ARM64", "TEMPLATES_TARBALL_SHA256"):
+    for arg in ("HTTPX_ZIP_SHA256_AMD64", "HTTPX_ZIP_SHA256_ARM64", "FFUF_TGZ_SHA256_AMD64",
+                "FFUF_TGZ_SHA256_ARM64", "NUCLEI_ZIP_SHA256_AMD64", "NUCLEI_ZIP_SHA256_ARM64",
+                "TEMPLATES_TARBALL_SHA256"):
         assert re.search(rf"^ARG {arg}=[0-9a-f]{{64}}$", DOCKERFILE, re.M), arg
-    assert DOCKERFILE.count("sha256sum -c -") == 3
-    for arg in ("HTTPX_VERSION", "NUCLEI_VERSION"):
+    assert DOCKERFILE.count("sha256sum -c -") == 4
+    for arg in ("HTTPX_VERSION", "FFUF_VERSION", "NUCLEI_VERSION"):
         assert re.search(rf"^ARG {arg}=\d+\.\d+\.\d+$", DOCKERFILE, re.M), arg
     assert "nmap=${NMAP_PACKAGE}" in DOCKERFILE and "ARG NMAP_PACKAGE=7.93+dfsg1-1" in DOCKERFILE
     assert "--require-hashes" in DOCKERFILE and ":latest" not in DOCKERFILE
@@ -132,6 +133,25 @@ def test_httpx_is_projectdiscoverys_checked_at_build_and_named_by_path():
     # The image's venv puts its own bin first on PATH; the wrapper uses this path, not PATH.
     assert "OP06D_HTTPX=/usr/local/bin/httpx" in product
     assert '"httpx": "%s"' in product
+
+
+def test_ffuf_is_pinned_checked_at_build_and_named_by_path():
+    fetch = DOCKERFILE.split("AS fetch", 1)[1].split("AS build", 1)[0]
+    assert "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/" in fetch
+    assert re.search(r"^ARG FFUF_VERSION=2\.3\.0$", fetch, re.M)
+    assert "ARG FFUF_TGZ_SHA256_AMD64=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb" in fetch
+    assert "ARG FFUF_TGZ_SHA256_ARM64=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8" in fetch
+    product = DOCKERFILE.split("AS product", 1)[1].split("AS lab", 1)[0]
+    assert "COPY --from=fetch /out/bin/ffuf /usr/local/bin/ffuf" in product
+    # The same exact-version rule as the plugin, with the pinned version; the bundled
+    # wordlist's hashes are checked at build too.
+    assert ("/usr/local/bin/ffuf -V 2>&1" in product
+            and "from op06d.plugins.ffuf_identity import ffuf_version" in product
+            and '"${FFUF_VERSION}"' in product)
+    assert "from op06d.plugins.ffuf import read_wordlist; read_wordlist()" in product
+    assert "OP06D_FFUF=/usr/local/bin/ffuf" in product
+    assert '"ffuf": "%s"' in product
+    assert "seclists-LICENSE" in product
 
 
 def test_the_lab_stage_runs_the_mounted_code_first():

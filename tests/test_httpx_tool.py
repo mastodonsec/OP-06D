@@ -432,7 +432,8 @@ def test_the_preview_says_where_the_ports_come_from(tmp_path):
 
 
 def test_too_many_ports_for_the_time_left_is_refused_before_the_gate(tmp_path):
-    eng = _engagement(window=(NOW - timedelta(hours=1), NOW + timedelta(seconds=90)))
+    now = datetime.now(timezone.utc)  # not the module's NOW: the window must still be open when this test runs
+    eng = _engagement(window=(now - timedelta(hours=1), now + timedelta(seconds=90)))
     r = Runner()
     box, _, _ = _box(tmp_path, FakeNmap(tuple(range(1, 201))), r, eng)
     box.execute(NMAP, iteration=1)

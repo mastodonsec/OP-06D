@@ -20,6 +20,7 @@ from op06d.gate import DENIED_SCOPE, DENIED_WINDOW, Gate
 from op06d.limits import RateLimiter
 from op06d.llm import LLMSettings
 from op06d.nmap_tool import NmapTool
+from op06d.plugins.ffuf import FfufTool
 from op06d.preflight import (
     WINDOW_CLOSED,
     WINDOW_NOT_OPEN,
@@ -81,8 +82,19 @@ class NeverRunProbe(NeverRun):
         super().__init__("httpx")
 
 
+class NeverRunPaths(NeverRun):
+    """ffuf as the toolbox sees it: no parameters, HTTP(S) services from the run,
+    and the real tool's plan text."""
+
+    allowed_parameters = frozenset()
+    http_services_from_run = FfufTool(50).http_services_from_run
+
+    def __init__(self):
+        super().__init__("ffuf")
+
+
 def _tools():
-    return [NeverRun("nmap"), NeverRunProbe(), NeverRun("nuclei")]
+    return [NeverRun("nmap"), NeverRunProbe(), NeverRunPaths(), NeverRun("nuclei")]
 
 
 class Recording(NeverRun):
@@ -117,7 +129,24 @@ class RecordingProbe(Recording):
 
     def run(self, target, parameters, *, hostname=None, deadline=None, open_ports=()):
         self.calls.append((target, tuple(open_ports)))
-        return ToolOutput({"results": []}, raw="raw", status="ok")
+        return ToolOutput({"target": target, "results": [{"answered": True, "scheme": "http", "port": p}
+                                                         for p in open_ports]}, raw="raw", status="ok")
+
+    @staticmethod
+    def http_services(findings):
+        return {findings["target"]: [(r["scheme"], r["port"]) for r in findings["results"]]}
+
+
+class RecordingPaths(Recording):
+    allowed_parameters = frozenset()
+    http_services_from_run = NeverRunPaths.http_services_from_run
+
+    def __init__(self):
+        super().__init__("ffuf")
+
+    def run(self, target, parameters, *, hostname=None, deadline=None, http_services=()):
+        self.calls.append((target, tuple(http_services)))
+        return ToolOutput({"services": []}, raw="raw", status="ok")
 
 
 def _resolver(host):
@@ -158,7 +187,7 @@ def test_a_preflight_runs_no_tool_writes_nothing_takes_no_rate_slot_and_asks_no_
 
     pre = preflight_engagement(path, tools=_tools(), resolver=_resolver)
 
-    assert [a.decision for a in pre.actions] == [PREVIEW_ALLOWED] * 6
+    assert [a.decision for a in pre.actions] == [PREVIEW_ALLOWED] * 8
     assert _files(tmp_path) == before  # no out dir, audit log or evidence store
 
 
@@ -192,20 +221,21 @@ def test_lab_preflight_lists_exactly_the_actions_a_fixed_run_executes(tmp_path):
     path = _lab(tmp_path)
     pre = preflight_engagement(path, tools=_tools(), resolver=_resolver)
 
-    nmap, httpx, nuclei = RecordingScan(), RecordingProbe(), Recording("nuclei")
-    summary = run_engagement(path, tmp_path / "out", tools=[nmap, httpx, nuclei], resolver=_resolver,
+    nmap, httpx, ffuf, nuclei = RecordingScan(), RecordingProbe(), RecordingPaths(), Recording("nuclei")
+    summary = run_engagement(path, tmp_path / "out", tools=[nmap, httpx, ffuf, nuclei], resolver=_resolver,
                              non_interactive=True, notice=lambda line: None, run_now=True)
     executed = [(e.tool, eval(e.target), e.parameters["params"])  # target is repr()'d in the log
                 for e in read_log(summary.audit_log_path) if e.event == "action_executed"]
 
-    assert summary.executed == 6 and pre.window == WINDOW_OPEN and pre.resolved
+    assert summary.executed == 8 and pre.window == WINDOW_OPEN and pre.resolved
     assert [(a.tool, a.target, a.parameters) for a in pre.actions] == executed
     assert executed == [("nmap", "juice-shop.lab", {"profile": "service"}), ("httpx", "juice-shop.lab", {}),
-                        ("nuclei", "juice-shop.lab", {}),
+                        ("ffuf", "juice-shop.lab", {}), ("nuclei", "juice-shop.lab", {}),
                         ("nmap", "dvwa.lab", {"profile": "service"}), ("httpx", "dvwa.lab", {}),
-                        ("nuclei", "dvwa.lab", {})]
+                        ("ffuf", "dvwa.lab", {}), ("nuclei", "dvwa.lab", {})]
     assert httpx.calls == [("172.31.77.10", (80,)), ("172.31.77.11", (80,))]
-    assert [a.scan_addresses for a in pre.actions] == [("172.31.77.10",)] * 3 + [("172.31.77.11",)] * 3
+    assert ffuf.calls == [("172.31.77.10", (("http", 80),)), ("172.31.77.11", (("http", 80),))]
+    assert [a.scan_addresses for a in pre.actions] == [("172.31.77.10",)] * 4 + [("172.31.77.11",)] * 4
     assert pre.plan.as_dict()["name_and_ip"] == "once" and len(pre.plan.groups) == 2
     assert pre.pins == (("juice-shop.lab", ("172.31.77.10",)), ("dvwa.lab", ("172.31.77.11",)))
 
@@ -218,12 +248,15 @@ def test_lab_preflight_lists_exactly_the_actions_a_fixed_run_executes(tmp_path):
     assert text[4] == ("dns: resolved as the run resolves them, once per name: "
                        "juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11")
     assert sum(line.startswith("scope: ") for line in text) == 2
-    assert "plan: 2 nmap + 2 httpx + 2 nuclei" in text
-    assert "[1/6] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed" in text
-    assert ("[2/6] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address "
+    assert "plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei" in text
+    assert "[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed" in text
+    assert ("[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address "
             "in this run risk=ACTIVE_RECON: allowed") in text
-    assert "[6/6] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed" in text
-    assert "6 actions: 6 allowed, 0 need approval, 0 refused, 0 denied at the gate" in text
+    assert ("[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx "
+            "confirmed for this address in this run, wordlist SecLists web paths (7411 entries) "
+            "risk=ACTIVE_RECON: allowed") in text
+    assert "[8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed" in text
+    assert "8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate" in text
 
 
 # --- window states ---------------------------------------------------------------------
@@ -231,15 +264,15 @@ def test_lab_preflight_lists_exactly_the_actions_a_fixed_run_executes(tmp_path):
 def test_window_not_open_plans_ungrouped_and_resolves_nothing(tmp_path):
     pre = preflight_engagement(_lab(tmp_path, start=120, end=360), tools=_tools(), resolver=_no_dns)
     assert pre.window == WINDOW_NOT_OPEN and not pre.resolved and pre.pins == ()
-    assert len(pre.actions) == 12 and pre.plan.groups == ()
+    assert len(pre.actions) == 16 and pre.plan.groups == ()
     assert all(a.decision == PREVIEW_DENIED and a.stage == DENIED_WINDOW for a in pre.actions)
     assert all("before start" in a.reason for a in pre.actions)
     text = render_preflight(pre)
     assert re.match(r"window: not open yet, opens in (1h59m|2h00m) \(at .+, closes at .+\)$", text[1])
     assert any(line.startswith("dns: not resolved: the window is not open") for line in text)
-    assert "[1/12] nmap juice-shop.lab (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: " \
+    assert "[1/16] nmap juice-shop.lab (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: " \
            "outside authorized window" in "\n".join(text)
-    assert "12 actions: 0 allowed, 0 need approval, 0 refused, 12 denied at the gate" in text
+    assert "16 actions: 0 allowed, 0 need approval, 0 refused, 16 denied at the gate" in text
 
 
 def test_window_closed_resolves_nothing_and_denies_every_action(tmp_path):
@@ -377,7 +410,7 @@ def test_cli_plan_prints_the_preflight_and_exits_0_even_when_actions_are_denied(
     assert out[0] == "preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written"
     assert out[1].startswith("window: closed")
     # without a template directory nuclei is not registered, so its actions are refused as the run would
-    assert any(line.startswith("[3/12] nuclei juice-shop.lab (not resolved) defaults: refused: unknown tool")
+    assert any(line.startswith("[4/16] nuclei juice-shop.lab (not resolved) defaults: refused: unknown tool")
                for line in out)
     assert _files(tmp_path) == before
 

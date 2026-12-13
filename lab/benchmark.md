@@ -103,7 +103,8 @@ What `run` does:
   must PASS or no run starts. Local candidates share the `local` stack and
   differ by `--model` and `--context-tokens`.
 - One `--planner fixed` run first, once per benchmark: its findings are the
-  reference set for coverage.
+  reference set for coverage. They include ffuf's web paths, and the LLM
+  planner is not offered ffuf, so no LLM run covers those findings.
 - Hosted runs share one budget (`hosted_budget.max_tokens` and/or
   `max_cost_usd`). Each run's `--max-tokens` / `--max-cost-usd` is capped to
   what is left; when less than 20 000 tokens or $0.05 is left the remaining
@@ -138,13 +139,13 @@ Metrics per run (definitions in `lab/benchmark_metrics.py`):
 **Finding identity** (what "the same finding" means for coverage): the normalizer's
 `finding_id`, i.e. the first 16 hex characters of SHA-256 over (source tool,
 asset IP or else hostname, port, category, key), where the key is the nuclei
-template id, the nmap finding title / script id, or httpx's `web <port>/tcp`. A nuclei network result's
+template id, the nmap finding title / script id, httpx's `web <port>/tcp`, or ffuf's `path <scheme>:<port> <path>`. A nuclei network result's
 port comes from its `host:port`; a category the severity mapping sets is the
 category hashed. It has no timestamp or run
 id, and a hostname target is keyed by the IP that was scanned. Consequences:
 an nmap port found without version detection is a different finding from the
 same port with a detected product, and nmap, httpx and nuclei reporting the
-same service are separate findings.
+same service, or ffuf and nuclei the same exposed path, are separate findings.
 
 Each run also records its environment: GPU name and VRAM (`nvidia-smi` on the
 host, else `unknown`), quantization label, context size, Ollama version,

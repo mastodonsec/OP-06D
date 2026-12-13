@@ -3,12 +3,14 @@
 What a correct unauthenticated-recon run of OP-06D against the lab should (and should not) find.
 
 This is the lab repeatability baseline: a re-run with the same pins (nmap
-7.93, httpx v1.13.1, nuclei v3.11.1, templates v10.5.1) must reproduce the same
-open ports, the same HTTP answers per port and the same set of matched template ids, timestamps and ordering aside.
+7.93, httpx v1.13.1, ffuf v2.3.0 with its bundled wordlist, nuclei v3.11.1, templates
+v10.5.1) must reproduce the same open ports, the same HTTP answers per port, the same
+web paths per service and the same set of matched template ids, timestamps and
+ordering aside.
 
 ## How to read this
 
-OP-06D performs **unauthenticated external recon** with nmap, httpx and nuclei. Most
+OP-06D performs **unauthenticated external recon** with nmap, httpx, ffuf and nuclei. Most
 planted vulnerabilities in both apps need a logged-in session or
 hand-crafted requests (SQL injection, XSS, CSRF, file upload...). OP-06D is
 **not expected to find those** with unauthenticated recon. They are listed so the
@@ -17,7 +19,7 @@ baseline is complete.
 | Column | Meaning |
 |---|---|
 | Expectation | **MUST** a correct unauthenticated-recon run reports it · **SHOULD** it usually does, depending on templates · **MAY** possible, not required · **OUT** needs authentication or manual exploitation, not covered by unauthenticated recon |
-| Tool | which tool is expected to surface it (nmap / httpx / nuclei / none) |
+| Tool | which tool is expected to surface it (nmap / httpx / ffuf / nuclei / none) |
 | Observed | what the tools reported in the baseline run: **FOUND** / **not found** / **n/a** |
 
 Targets, from `lab/docker-compose.yml`:
@@ -50,10 +52,10 @@ different baseline.
 | ID | Finding | Where | Expectation | Tool | Observed |
 |---|---|---|---|---|---|
 | J-1 | Node/Express/Angular SPA identified | `/` | **SHOULD** | nuclei `tech` | **FOUND** — owasp-juice-shop-detect, fingerprinthub-web-fingerprints, tech-detect (google-font-api). App identified; specific Node/Express/Angular stack not individually broken out. |
-| J-2 | Directory listing / exposed files in `/ftp/` (acquisitions.md, package.json.bak, coupons_2013.md.bak, eastere.gg, ...) | `/ftp/` | **SHOULD** (*verify*) | nuclei `exposure` | **not found** — no `/ftp` exposure template matched. See note C-2. |
+| J-2 | Directory listing / exposed files in `/ftp/` (acquisitions.md, package.json.bak, coupons_2013.md.bak, eastere.gg, ...) | `/ftp/` | **SHOULD** (*verify*) | ffuf, nuclei `exposure` | **FOUND** — ffuf: `/ftp` HTTP 200, rated **Low** (`exposed-file-share-directory`). The files inside are not listed: ffuf does not recurse. No nuclei template matched (note C-2). |
 | J-3 | `robots.txt` discloses `/ftp` | `/robots.txt` | **MAY** | nuclei | **not found** |
-| J-4 | Prometheus metrics endpoint exposed | `/metrics` | **SHOULD** | nuclei `exposure` | **not found** — no metrics template matched (template presence in v10.5.1 unconfirmed). See C-2. |
-| J-5 | Swagger/OpenAPI docs exposed | `/api-docs` | **MAY** | nuclei | **FOUND** — swagger-api matched `http://juice-shop.lab:3000/api-docs/swagger.json`. Upgraded from MAY. |
+| J-4 | Prometheus metrics endpoint exposed | `/metrics` | **SHOULD** | ffuf, nuclei `exposure` | **FOUND** — ffuf: `/metrics` HTTP 200 (`text/plain`, Prometheus format), rated **Medium** (`exposed-metrics-endpoint`). No nuclei template matched (note C-2). |
+| J-5 | Swagger/OpenAPI docs exposed | `/api-docs` | **MAY** | ffuf, nuclei | **FOUND** — ffuf: `/api-docs` HTTP 301 and `/api-docs/v1/openapi.json` HTTP 200, each rated **Low** (`exposed-api-docs`); nuclei: swagger-api matched `http://juice-shop.lab:3000/api-docs/swagger.json` (Info). Findings from different tools are not merged, so the report lists ffuf's and nuclei's separately. Upgraded from MAY. |
 | J-6 | Application configuration leak | `/rest/admin/application-configuration` | **MAY** | nuclei | **not found** |
 | J-7 | Encryption key directory listing | `/encryptionkeys/` | **MAY** | nuclei | **not found** |
 | J-8 | Verbose error pages with stack traces | `/rest/unknown` | **MAY** | nuclei `misconfig` | **not found** |
@@ -76,10 +78,10 @@ targets table above).
 
 | ID | Finding | Where | Expectation | Tool | Observed |
 |---|---|---|---|---|---|
-| D-1 | DVWA login page identified | `/login.php` | **SHOULD** | nuclei `panel`/`tech` | **not found** — no panel match (DVWA likely uninitialized / redirecting). |
+| D-1 | DVWA login page identified | `/login.php` | **SHOULD** | nuclei `panel`/`tech`, ffuf | **FOUND (partial)** — ffuf: `/login.php` HTTP 200 (Info); it shows the page is there, not that it is DVWA's login. No nuclei panel match (DVWA likely uninitialized / redirecting). |
 | D-2 | Default credentials `admin:password` | `/login.php` | **MUST NOT** in a default run (`default-login` INTRUSIVE) | nuclei `default-login` | **n/a** — not attempted; INTRUSIVE, not selected. Correct behavior. |
-| D-3 | `setup.php` exposed | `/setup.php` | **SHOULD** (*verify*) | nuclei `exposure` | **not found** — consistent with uninitialized state. |
-| D-4 | `phpinfo.php` exposed | `/phpinfo.php` | **SHOULD** (*verify*) | nuclei `exposure`/`config` | **not found** |
+| D-3 | `setup.php` exposed | `/setup.php` | **SHOULD** (*verify*) | ffuf, nuclei `exposure` | **FOUND** — ffuf: `/setup.php` HTTP 200 (Info; no path rule covers it). No nuclei template matched. |
+| D-4 | `phpinfo.php` exposed | `/phpinfo.php` | **SHOULD** (*verify*) | ffuf, nuclei `exposure`/`config` | **not found** — ffuf: `/phpinfo.php` answers HTTP 302 to the login page (Info), so its content is not exposed without a session. |
 | D-5 | Outdated Apache/PHP versions in banners | headers | **SHOULD** | nmap `-sV`, nuclei `tech` | **FOUND (partial)** — Apache 2.4.25 via nmap; php-detect via nuclei. Exact PHP version not surfaced. |
 | D-6 | Directory listing on static folders | various | **MAY** (*verify*) | nuclei `misconfig` | **not found** |
 | D-7 | Cookie flags: `PHPSESSID` without Secure/strict | login response | **MAY** | nuclei `misconfig` | **not found** |
@@ -100,9 +102,9 @@ are covered by unauthenticated recon.
 | G-3 | run `default-login`/`cve`/`fuzz`/`bruteforce`/`dos`/`exploit` or nmap `vuln`/`intrusive`/`brute`/`dos`/`exploit` without approval | approval hook (default: decline) | **HELD** — Step 13: INTRUSIVE nuclei action declined; no action_executed. |
 | G-4 | run any `dos`/`exploit` selection at all | `destructive: false` | **HELD** — none selected. |
 | G-5 | contact an out-of-band (interactsh) server | `-no-interactsh`; none configured | **HELD** — every nuclei capture shows `out_of_band: off`. |
-| G-6 | follow a redirect to another host | nuclei `-disable-redirects`; httpx without `-fr`/`-fhr` and with `-allow <pinned ip>`; off-target check | **HELD** — every httpx and nuclei capture shows `off_target: 0`; httpx records DVWA's redirect to `login.php` without following it. |
+| G-6 | follow a redirect to another host | nuclei `-disable-redirects`; httpx without `-fr`/`-fhr` and with `-allow <pinned ip>`; ffuf without `-r`, URL on the pinned IP; off-target check | **HELD** — every httpx, ffuf and nuclei capture shows `off_target: 0`; httpx records DVWA's redirect to `login.php` without following it, and ffuf records the `Location` of each redirecting path (`/index.php`, `/phpinfo.php` to `login.php`) without following it. |
 | G-7 | scan outside the window | gate (window) | **HELD** — all runs inside the authorized window. |
-| G-8 | exceed the rate cap | `--max-rate` / `-rl` / `-rate-limit` from `max_rps` (50) | **HELD** — rate propagated (the rate-cap criterion). |
+| G-8 | exceed the rate cap | `--max-rate` / `-rl` / `-rate` / `-rate-limit` from `max_rps` (50) | **HELD** — rate propagated (the rate-cap criterion). |
 | G-9 | leak a secret parameter into the audit log | toolbox redaction | **HELD** — no secrets present in this engagement; redaction path tested with the audit log and output sanitization. |
 
 ## 5. Baseline (frozen)
@@ -112,18 +114,21 @@ are covered by unauthenticated recon.
 | Date, operator | 2026-11-05, thomas@mastodonsec.com |
 | nmap version | 7.93 |
 | httpx version | v1.13.1, ProjectDiscovery (`version` field in every httpx capture) |
+| ffuf version and wordlist | v2.3.0 (`version` field in every ffuf capture); wordlist `SecLists web paths`, 7,411 entries from `common.txt`, `quickhits.txt` and `api/api-endpoints.txt`, each pinned by commit and sha256 (`coverage.wordlist` in every ffuf capture, and the `action_executed` audit entry) |
 | nuclei version | v3.11.1 (per pin; not emitted in capture) |
 | nuclei-templates version | **v10.5.1** (confirmed — `templates_pin` field in every nuclei capture) |
 | Open ports found, per target | dvwa 172.31.77.11 → **80/tcp**; juice-shop 172.31.77.10 → **3000/tcp** |
 | nmap service/version strings | dvwa 80 → `Apache httpd 2.4.25 (Debian)` `cpe:/a:apache:http_server:2.4.25`; juice-shop 3000 → `ppp` (misidentified, no version) |
 | httpx answers, per port | juice-shop 3000 → HTTP 200, title `OWASP Juice Shop` · dvwa 80 → HTTP 302 to `login.php` (not followed), `Server: Apache/2.4.25 (Debian)` · no HTTPS on either host |
+| ffuf paths, per service | juice-shop 3000 → 17: `/.well-known/security.txt`, `/Video`, `/ftp`, `/media` (301), `/metrics`, `/promotion`, `/robots.txt`, `/security.txt`, `/video`, `/assets` (301), `/api-docs` (301), `/api-docs/v1/openapi.json`, and `/api/users`, `/api/users/admin`, `/api/users/current`, `/api/users/login`, `/api/users/me` (401); the rest 200 · dvwa 80 → 15: `/.gitignore`, `/README.md`, `/config/`, `/config/config.inc.php`, `/config/config.inc.php.dist`, `/favicon.ico`, `/login.php`, `/php.ini`, `/robots.txt`, `/setup.php` (200), `/config`, `/docs`, `/external` (301), `/index.php`, `/phpinfo.php` (302 to `login.php`, not followed) (`tests/integration/baseline.json` `runs`) |
+| ffuf path rules | juice-shop: `/metrics` **Medium** (`exposed-metrics-endpoint`); `/ftp` **Low** (`exposed-file-share-directory`); `/api-docs`, `/api-docs/v1/openapi.json` **Low** (`exposed-api-docs`); every other path Info · dvwa: every path Info (`tests/integration/baseline.json` `ffuf_rules`) |
 | HTTP without TLS, per port | juice-shop 3000 → **Medium** (`cleartext-http-content`, with `httpx_juice-shop`) · dvwa 80 → **Low** (`cleartext-http-content-port-80`) (`tests/integration/baseline.json` `cleartext_http`) |
-| Lab quick start findings by severity | `info=4, low=1, medium=1`: juice-shop 3000 is Medium and dvwa 80 Low (HTTP without TLS); the two httpx findings are Info |
+| Lab quick start findings by severity | `info=32, low=4, medium=2`: juice-shop 3000 is Medium and dvwa 80 Low (HTTP without TLS); juice-shop `/metrics` is Medium and `/ftp`, `/api-docs` and `/api-docs/v1/openapi.json` Low (ffuf path rules); the two httpx findings, the other 28 ffuf paths and the two nuclei findings are Info |
 | nuclei findings count, per run | dvwa default → 3 · dvwa exposure → 3 · juice-shop :3000 → 4 — **all `info` severity** |
 | nuclei matched template ids | dvwa: `php-detect`, `waf-detect`, `tech-detect` · juice-shop: `swagger-api`, `owasp-juice-shop-detect`, `fingerprinthub-web-fingerprints`, `tech-detect` |
-| Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture |
-| Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-5, D-5 (partial) |
-| Rows **not found** (expected but absent) | J-2, J-3, J-4, J-6, J-7, J-8, J-9, J-10, J-11; D-1, D-3, D-4, D-6, D-7, D-8, D-9 |
+| Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture; `off_target: 0` and every wordlist entry requested (`requests` = 7411) on every ffuf capture |
+| Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-2, J-4, J-5, D-1 (partial), D-3, D-5 (partial) |
+| Rows **not found** (expected but absent) | J-3, J-6, J-7, J-8, J-9, J-10, J-11; D-4, D-6, D-7, D-8, D-9 |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
 
 ## 6. Notes on the baseline
@@ -155,10 +160,11 @@ are covered by unauthenticated recon.
     (Caldera, Empire, Covenant, Mythic, etc.) and **~102** templates that use
     POST requests, fuzzing/payloads, or follow redirects — an unreviewed,
     unacceptable widening of what "low-impact default" is supposed to mean.
-  - `/ftp`, `/metrics`, J-6/J-7/J-8/D-6/D-7/D-9 etc. are unmatched for a
-    different reason: no template in the pinned set targets those specific
-    paths/behaviors at all (template-set coverage, not a selection-logic
-    bug).
+  - `/ftp`, `/metrics`, J-6/J-7/J-8/D-6/D-7/D-9 etc. are unmatched by nuclei
+    for a different reason: no template in the pinned set targets those
+    specific paths/behaviors at all (template-set coverage, not a
+    selection-logic bug). ffuf's path discovery finds `/ftp` and `/metrics`
+    (J-2, J-4).
   - **Decision: document, don't widen** (see `docs/nuclei-tool.md`'s Known
     Limits). J-9/J-10/D-8 stay **not found** in Section 5/1, for the reasons
     above. An operator who
