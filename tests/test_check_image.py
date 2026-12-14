@@ -1,10 +1,15 @@
 """scripts/check_image.py's key-shaped content check, without docker: the matcher,
 and the script it runs with the image's python, run here against a temporary tree.
-Private keys are generated at test time, so the repository holds no key-shaped file."""
+Private keys are built at test time (random base64 in each key format's shape, and
+real keys from ssh-keygen and openssl where they are installed), so the repository
+holds no key-shaped file and the tests need no cryptography package."""
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,34 +20,32 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_image  # noqa: E402
 
-serialization = pytest.importorskip("cryptography.hazmat.primitives.serialization")
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa  # noqa: E402
-
 key_matches = check_image.key_matches
-API_KEY = b"sk-ant-api03-" + b"A1b2C3d4" * 6
+API_KEY = b"sk-ant-" + b"api03-" + b"A1b2C3d4" * 6
 # Built here so no file in the repository holds the header next to key material.
 HEADER = b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----"
 FOOTER = b"-----END " + b"OPENSSH PRIVATE KEY-----"
 
 
-def _pem(key, fmt, encryption=None) -> bytes:
-    return key.private_bytes(serialization.Encoding.PEM, fmt,
-                             encryption or serialization.NoEncryption())
+def _pem(label: str, size: int, headers: bytes = b"", width: int = 64) -> bytes:
+    """A key-shaped block: the label's BEGIN line, optional headers, random base64 and END."""
+    body = base64.b64encode(os.urandom(size))
+    lines = b"\n".join(body[i:i + width] for i in range(0, len(body), width))
+    tag = label.encode()
+    return (b"-----BEGIN " + tag + b"-----\n" + headers + lines + b"\n"
+            + b"-----END " + tag + b"-----\n")
 
 
 @pytest.fixture(scope="module")
 def keys() -> dict[str, bytes]:
-    f = serialization.PrivateFormat
-    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    ec_key = ec.generate_private_key(ec.SECP256R1())
+    encrypted = b"Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC," + os.urandom(16).hex().upper().encode() + b"\n\n"
     return {
-        "RSA PRIVATE KEY": _pem(rsa_key, f.TraditionalOpenSSL),
-        "EC PRIVATE KEY": _pem(ec_key, f.TraditionalOpenSSL),
-        "PRIVATE KEY": _pem(ec_key, f.PKCS8),
-        "ENCRYPTED PRIVATE KEY": _pem(ec_key, f.PKCS8, serialization.BestAvailableEncryption(b"test")),
-        "OPENSSH PRIVATE KEY": _pem(ed25519.Ed25519PrivateKey.generate(), f.OpenSSH),
-        "encrypted RSA PRIVATE KEY": _pem(rsa_key, f.TraditionalOpenSSL,
-                                          serialization.BestAvailableEncryption(b"test")),
+        "RSA PRIVATE KEY": _pem("RSA PRIVATE KEY", 1190),
+        "EC PRIVATE KEY": _pem("EC PRIVATE KEY", 121),
+        "PRIVATE KEY": _pem("PRIVATE KEY", 138),
+        "ENCRYPTED PRIVATE KEY": _pem("ENCRYPTED PRIVATE KEY", 230),
+        "OPENSSH PRIVATE KEY": _pem("OPENSSH PRIVATE KEY", 300, width=70),
+        "encrypted RSA PRIVATE KEY": _pem("RSA PRIVATE KEY", 1200, headers=encrypted),
     }
 
 
@@ -52,6 +55,27 @@ def test_a_generated_private_key_is_flagged(keys, name):
     label = name.removeprefix("encrypted ")
     assert key_matches(b"prefix\n" + keys[name] + b"suffix\n") == [
         f"{label}: BEGIN line followed by base64 key material"]
+
+
+def _generated(tool: str, argv: list[str], tmp_path: Path) -> bytes:
+    if not shutil.which(tool):
+        pytest.skip(f"{tool} is not installed")
+    out = tmp_path / "key"
+    result = subprocess.run([tool, *argv, str(out)], capture_output=True, text=True, timeout=120,
+                            stdin=subprocess.DEVNULL)
+    if result.returncode != 0 or not out.is_file():
+        pytest.skip(f"{tool} could not write a key: {result.stderr.strip()[:200]}")
+    return out.read_bytes()
+
+
+@pytest.mark.parametrize("tool, argv, label", [
+    ("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"], "OPENSSH PRIVATE KEY"),
+    ("openssl", ["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out"], "PRIVATE KEY"),
+    ("openssl", ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out"], "PRIVATE KEY"),
+])
+def test_a_key_from_ssh_keygen_or_openssl_is_flagged(tool, argv, label, tmp_path):
+    key = _generated(tool, argv, tmp_path)
+    assert key_matches(key.replace(b"\r\n", b"\n")) == [f"{label}: BEGIN line followed by base64 key material"]
 
 
 def test_a_private_key_with_crlf_line_ends_is_flagged(keys):
@@ -104,6 +128,7 @@ def test_a_header_in_code_is_not_a_key(source):
     ("paramiko", "agent.py"),
 ])
 def test_the_installed_dependencies_hold_no_key(module, relative):
+    pytest.importorskip(module)
     spec = importlib.util.find_spec(module)
     if spec is None or not spec.origin:
         pytest.skip(f"{module} is not installed")
