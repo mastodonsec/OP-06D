@@ -2,7 +2,7 @@
 """OP-06D lab isolation gate, host side. Run BEFORE any scan, from the repository
 root, on Windows, Linux or macOS:
 
-    uv run python lab/check_isolation.py [--with-internet-control] [--compose lab/docker-compose.yml] [--project rc-lab]
+    uv run python lab/check_isolation.py [--with-internet-control] [--greenbone] [--compose lab/docker-compose.yml] [--project rc-lab]
 
 Two groups of checks; the result is PASS only if ALL pass:
 
@@ -13,6 +13,15 @@ Two groups of checks; the result is PASS only if ALL pass:
   B. Inside the scanner container: lab/check_isolation.sh, which tries to reach
      the internet, the Docker host and neighbouring networks. EVERY attempt is
      EXPECTED TO FAIL.
+
+--greenbone is for a lab with Greenbone's OpenVAS attached (lab/greenbone/).
+It accepts exactly one extra member of the lab network, Greenbone's
+ospd-openvas container, and holds it to the same host-side checks plus: its
+lab address is 172.31.77.30, its IPv6 is off, and gvmd is on no network at
+all. It then runs lab/greenbone/isolation_probe.py inside ospd-openvas (that
+image has no ping, curl or nc: the probe is Python only). Without --greenbone,
+an ospd-openvas container on the lab network is a FAIL like any other extra
+member.
 
 --with-internet-control also runs a throwaway container on Docker's DEFAULT
 bridge network and shows that it CAN reach the internet (one HTTPS request to
@@ -35,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -48,6 +58,13 @@ CONTROL_URL = "https://example.com"
 SCANNER_SERVICE = "scanner"
 IN_SCANNER_SCRIPT = "/lab/check_isolation.sh"
 INHIBIT_IPV4 = "com.docker.network.bridge.inhibit_ipv4"
+
+GREENBONE_PROJECT = "greenbone-community-edition"
+GREENBONE_SCANNER = "ospd-openvas"
+GREENBONE_SCANNER_IP = "172.31.77.30"
+GREENBONE_GVMD = "gvmd"
+GREENBONE_PROBE = pathlib.Path(__file__).resolve().parent / "greenbone" / "isolation_probe.py"
+IPV6_OFF = ("net.ipv6.conf.all.disable_ipv6", "net.ipv6.conf.default.disable_ipv6")
 
 EXIT_PASS, EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_NOT_RUN = 0, 1, 2, 3
 
@@ -79,6 +96,7 @@ class Report:
     not_run: bool = False
     network_internal: str = ""
     scanner_exit: int | None = None
+    greenbone: bool = False
     exit_code: int = EXIT_NOT_RUN
 
     def say(self, line: str = "") -> None:
@@ -119,13 +137,17 @@ def _finish(report: Report, compose: str) -> Report:
     report.say("")
     if report.failed:
         report.say("RESULT: FAIL - THE LAB IS NOT PROVEN ISOLATED. DO NOT SCAN.")
+        if report.greenbone:
+            report.say(f"Tear down Greenbone first:  docker compose -p {GREENBONE_PROJECT} down")
         report.say(f"Tear down:  docker compose -f {compose} down")
         report.exit_code = EXIT_FAIL
     elif report.inconclusive:
         report.say("RESULT: INCONCLUSIVE - not a pass. Fix the cause and run the check again.")
         report.exit_code = EXIT_INCONCLUSIVE
     else:
-        report.say("RESULT: PASS - lab isolation confirmed (host-side and from inside). You may proceed.")
+        where = ("host-side, from inside the scanner and from inside ospd-openvas" if report.greenbone
+                 else "host-side and from inside")
+        report.say(f"RESULT: PASS - lab isolation confirmed ({where}). You may proceed.")
         report.exit_code = EXIT_PASS
     return report
 
@@ -155,7 +177,11 @@ def running_services(project: str, run: Runner) -> dict[str, str]:
     return found
 
 
-def host_checks(report: Report, network: str, expected: list[str], running: dict[str, str], run: Runner) -> None:
+def host_checks(report: Report, network: str, expected: list[str], running: dict[str, str], run: Runner,
+                extra: dict[str, str] | None = None) -> None:
+    """``extra``: known members of the network from outside the lab's compose
+    file (``--greenbone``: ospd-openvas), as label -> container name."""
+    extra = extra or {}
     report.say("=== A. Host-side checks ===================================================")
 
     # A1. the network is internal
@@ -184,15 +210,18 @@ def host_checks(report: Report, network: str, expected: list[str], running: dict
     cp = run(["docker", "network", "inspect", network, "--format",
               "{{range $id, $c := .Containers}}{{$c.Name}} {{end}}"], 60)
     members = (cp.stdout or "").split() if cp.returncode == 0 else []
-    if len(members) != len(expected):
-        report.fail(f"expected {len(expected)} containers on {network} ({', '.join(expected)}), "
+    wanted = [*expected, *extra]
+    if len(members) != len(wanted) or any(name not in members for name in extra.values()):
+        report.fail(f"expected {len(wanted)} containers on {network} ({', '.join(wanted)}), "
                     f"found {len(members)}: {', '.join(members)}")
     else:
-        report.ok(f"{len(expected)} containers on {network}: {', '.join(members)}")
+        report.ok(f"{len(wanted)} containers on {network}: {', '.join(members)}"
+                  + (f" ({', '.join(f'{v} is the known {k}' for k, v in extra.items())})" if extra else ""))
 
     # Every container on the network, and every lab service's container even if it is not on it.
     containers = list(members)
     containers += [name for svc in expected if (name := running.get(svc)) and name not in containers]
+    containers += [name for name in extra.values() if name not in containers]
     for c in containers:
         cp = run(["docker", "inspect", c, "--format", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"], 60)
         nets = (cp.stdout or "").strip() if cp.returncode == 0 else f"<inspect failed, exit {cp.returncode}>"
@@ -225,6 +254,56 @@ def host_checks(report: Report, network: str, expected: list[str], running: dict
             report.fail(f"{c} uses unsafe settings: {mode}")
         else:
             report.ok(f"{c} network mode / privilege OK ({mode})")
+
+
+def greenbone_checks(report: Report, network: str, ospd: str, gvmd: str, run: Runner) -> None:
+    """ospd-openvas on the lab network at its fixed address with IPv6 off; gvmd on no network."""
+    report.say("")
+    report.say("=== A2. Greenbone (ospd-openvas on the lab network, gvmd on none) ===========")
+    cp = run(["docker", "inspect", ospd, "--format",
+              "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}"], 60)
+    addresses = (cp.stdout or "").split() if cp.returncode == 0 else []
+    if addresses == [f"{network}={GREENBONE_SCANNER_IP}"]:
+        report.ok(f"{ospd} is at {GREENBONE_SCANNER_IP} on {network}")
+    else:
+        report.fail(f"{ospd} must be at {GREENBONE_SCANNER_IP} on {network} only, found: "
+                    f"{' '.join(addresses) or '<inspect failed>'}")
+    cp = run(["docker", "inspect", ospd, "--format", "{{json .HostConfig.Sysctls}}"], 60)
+    try:
+        sysctls = json.loads(cp.stdout or "null") if cp.returncode == 0 else None
+    except ValueError:
+        sysctls = None
+    if isinstance(sysctls, dict) and all(str(sysctls.get(k)) == "1" for k in IPV6_OFF):
+        report.ok(f"{ospd} disables IPv6 in its network namespace")
+    else:
+        report.fail(f"{ospd} does not disable IPv6 ({', '.join(IPV6_OFF)} must be 1; got {sysctls!r})")
+    cp = run(["docker", "inspect", gvmd, "--format",
+              "{{.HostConfig.NetworkMode}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"], 60)
+    mode = (cp.stdout or "").split() if cp.returncode == 0 else []
+    if mode and all(m == "none" for m in mode):
+        report.ok(f"{gvmd} is on no network (network mode none): reached only through its socket")
+    else:
+        report.fail(f"{gvmd} must have network mode none and no network, found: {' '.join(mode) or '<inspect failed>'}")
+
+
+def greenbone_probe(report: Report, ospd: str, run: Runner) -> None:
+    report.say("")
+    report.say("=== B2. Inside ospd-openvas (every outbound attempt is EXPECTED TO FAIL) ===")
+    try:
+        source = GREENBONE_PROBE.read_text(encoding="utf-8")
+    except OSError as exc:
+        report.say(f"INCONCLUSIVE  cannot read {GREENBONE_PROBE} ({exc})")
+        report.inconclusive = True
+        return
+    cp = run(["docker", "exec", ospd, "python3", "-c", source, GREENBONE_SCANNER_IP], 300)
+    for line in (cp.stdout or "").splitlines():
+        report.say(line)
+    if cp.returncode == 2:
+        report.say("INCONCLUSIVE inside ospd-openvas. Not a pass.")
+        report.inconclusive = True
+    elif cp.returncode != 0:
+        detail = (cp.stderr or "").strip()[:300]
+        report.fail(f"ospd-openvas probe failed (exit {cp.returncode}){': ' + detail if detail else ''}")
 
 
 def internet_control(report: Report, run: Runner) -> bool:
@@ -261,11 +340,11 @@ def scanner_check(report: Report, compose: str, project: str, run: Runner) -> No
 
 
 def run_checks(compose: str = DEFAULT_COMPOSE, project: str = DEFAULT_PROJECT, *,
-               with_internet_control: bool = False, run: Runner = default_runner,
+               with_internet_control: bool = False, greenbone: bool = False, run: Runner = default_runner,
                emit: Callable[[str], None] | None = None) -> Report:
     """The whole gate. ``report.exit_code`` is 0 PASS, 1 FAIL, 2 INCONCLUSIVE, 3 NOT RUN.
     A FAIL anywhere outranks an INCONCLUSIVE."""
-    report = Report(emit=emit)
+    report = Report(emit=emit, greenbone=greenbone)
     network = f"{project}_labnet"
     up_hint = f"Bring it up, then run this again:  docker compose -f {compose} up -d"
 
@@ -291,12 +370,24 @@ def run_checks(compose: str = DEFAULT_COMPOSE, project: str = DEFAULT_PROJECT, *
         if missing:
             what.append(f"not running: {', '.join(missing)}")
         return _not_run(report, f"the {project} stack is not up ({'; '.join(what)}).", up_hint)
+    extra: dict[str, str] = {}
+    if greenbone:
+        stack = running_services(GREENBONE_PROJECT, run)
+        absent = [s for s in (GREENBONE_SCANNER, GREENBONE_GVMD) if s not in stack]
+        if absent:
+            return _not_run(report, f"the Greenbone stack is not up (not running: {', '.join(absent)}).",
+                            "Bring Greenbone up with the lab overlays (lab/README.md, OpenVAS), then run this again.")
+        extra = {GREENBONE_SCANNER: stack[GREENBONE_SCANNER]}
 
-    host_checks(report, network, expected, running, run)
+    host_checks(report, network, expected, running, run, extra)
+    if greenbone:
+        greenbone_checks(report, network, stack[GREENBONE_SCANNER], stack[GREENBONE_GVMD], run)
     if with_internet_control and not internet_control(report, run):
         if not report.failed:
             return _finish(report, compose)
     scanner_check(report, compose, project, run)
+    if greenbone:
+        greenbone_probe(report, extra[GREENBONE_SCANNER], run)
     return _finish(report, compose)
 
 
@@ -306,9 +397,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--project", default=DEFAULT_PROJECT, help=f"compose project name (default {DEFAULT_PROJECT})")
     p.add_argument("--with-internet-control", action="store_true",
                    help="also show that a default-bridge container CAN reach the internet")
+    p.add_argument("--greenbone", action="store_true",
+                   help="the lab has Greenbone's ospd-openvas attached: accept it on the lab network and probe it")
     args = p.parse_args(argv)
     report = run_checks(args.compose, args.project, with_internet_control=args.with_internet_control,
-                        emit=lambda line: print(line, flush=True))
+                        greenbone=args.greenbone, emit=lambda line: print(line, flush=True))
     return report.exit_code
 
 

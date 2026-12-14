@@ -96,7 +96,7 @@ from op06d.redaction import scrub_text
 from op06d.report import SEVERITY_ORDER
 from op06d.resolve import Resolver, system_resolver
 from op06d.severity_mapping import DEFAULT_SEVERITY_MAPPING_PATH, SeverityMappingError, load_severity_mapping
-from op06d.targets import Preview, TargetPlan, plan_targets
+from op06d.targets import Preview, TargetPlan, opted_in_for, plan_targets
 from op06d.toolplugin import active_registry
 from op06d.toolchain import ToolchainError, load_toolchain, resolve_run_toolchain, version_text
 from op06d.tools import (
@@ -677,6 +677,8 @@ def run_engagement(
             normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope,
                                                     severity_mapping=severity_mapping)
             store.record_findings(run_id, action_id, normalized)
+            if result.after_store is not None:
+                result.after_store()  # a remote tool's cleanup on its service, now that it is stored
             if activity is not None:
                 counts: dict[str, int] = {}
                 for f in normalized.findings:
@@ -767,7 +769,7 @@ def run_engagement(
                         except AuditError:
                             pass  # the log is now unusable, so the gate refuses every action below
                 else:
-                    target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), ())
+                    target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), (), opted_in_for(eng))
                 say(target_plan.plan_line(), "plan")
                 planned = target_plan.actions
                 # The run brief: this plan, on this gate's pins, decided as box.execute will decide it.

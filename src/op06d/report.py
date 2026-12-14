@@ -151,11 +151,20 @@ class ScopeSection(_Frozen):
     address_groups: list[AddressGroupView] = Field(default_factory=list)
 
 
+class ToolDetails(_Frozen):
+    """A tool's own Methodology lines (its plugin's ``methodology``), such as
+    the scan configuration and data sources a remote scanner used."""
+
+    tool: str
+    lines: list[str]
+
+
 class MethodologySection(_Frozen):
     approach: str
     tools: list[str]
     guardrail_summary: str
     out_of_scope_statement: str
+    tool_details: list[ToolDetails] = Field(default_factory=list)
 
 
 class CoverageEntry(_Frozen):
@@ -356,6 +365,27 @@ def _tool_display(tool_versions: dict[str, Any], lost: frozenset[str] = frozense
     return items
 
 
+def _tool_details(run: ReconstructedRun) -> list[ToolDetails]:
+    """Each plugin's Methodology lines, from the coverage of its executed
+    actions and its stored findings; only for a tool that ran."""
+    out: list[ToolDetails] = []
+    for p in active_registry().plugins:
+        if p.methodology is None:
+            continue
+        coverages = [dict(a.coverage) for a in sorted(run.actions, key=_action_sort_key)
+                     if a.tool == p.name and a.executed and isinstance(a.coverage, dict)]
+        if not coverages:
+            continue
+        try:
+            lines = [str(line) for line in p.methodology(coverages, [f for f in run.findings
+                                                                    if f.source_tool == p.name])]
+        except Exception:
+            lines = [NOT_RECORDED]
+        if lines:
+            out.append(ToolDetails(tool=p.name, lines=lines))
+    return out
+
+
 def _lost_tools(run: ReconstructedRun) -> frozenset[str]:
     """Tools that ran at least once and lost the results of every run (no
     executed action with status ok)."""
@@ -538,8 +568,13 @@ def _executive_headline(total_findings: int, severity_counts: dict[str, int], as
     return headline
 
 
-def _step_plugins(per: str) -> list[ToolPlugin]:
-    return list(dict.fromkeys(p for p, _ in active_registry().with_steps(per)))
+def _step_plugins(per: str, stored: list[dict[str, Any]]) -> list[ToolPlugin]:
+    """The plugins with a plan step of kind ``per``; an opt-in plugin only when
+    the stored address groups name it (the engagement enabled it)."""
+    keys = {k for g in stored for k in g}
+    return list(dict.fromkeys(
+        p for p, _ in active_registry().with_steps(per)
+        if not p.opt_in or {f"{p.name}_target", f"{p.name}_targets"} & keys))
 
 
 def _and(names: list[str]) -> str:
@@ -552,7 +587,7 @@ def _address_group_view(g: dict[str, Any]) -> AddressGroupView:
     entries = [str(e) for e in g.get("entries") or []]
     address = str(g.get("address") or "")
     covering = g.get("covering_range")
-    per_address, per_entry = _step_plugins(PER_ADDRESS), _step_plugins(PER_ENTRY)
+    per_address, per_entry = _step_plugins(PER_ADDRESS, [g]), _step_plugins(PER_ENTRY, [g])
     target = next((g[f"{p.name}_target"] for p in per_address if g.get(f"{p.name}_target")), None)
     targets = next((g[f"{p.name}_targets"] for p in per_entry if f"{p.name}_targets" in g), None) or []
     entry_targets = [str(e) for e in targets]
@@ -582,10 +617,12 @@ def _address_note(mode: str, run: ReconstructedRun, groups: list[AddressGroupVie
         return ""
     if not groups:
         return "No in-scope entries were merged by address; each entry had its own actions."
-    registry = active_registry()
-    grouped = "; ".join(f"{s.grouped_verb} once by {p.name}" for p, s in registry.with_steps(PER_ADDRESS))
+    stored = [g for g in (run.address_plan or {}).get("groups") or [] if isinstance(g, dict)]
+    planned = set(_step_plugins(PER_ADDRESS, stored))
+    grouped = "; ".join(f"{s.grouped_verb} once by {p.name}"
+                        for p, s in active_registry().with_steps(PER_ADDRESS) if p in planned)
     note = f"Entries that resolve to the same address were {grouped}." if grouped else ""
-    per_entry = [p.name for p in _step_plugins(PER_ENTRY)]
+    per_entry = [p.name for p in _step_plugins(PER_ENTRY, stored)]
     if per_entry:
         scanned = ("each listed hostname, and a listed IP only when no listed hostname resolves to it"
                    if mode == "once" else "each listed hostname and each listed IP")
@@ -773,10 +810,10 @@ def _refusal_issues(run: ReconstructedRun) -> list[IssueView]:
     return issues
 
 
-def _skipped_vhost_issues(groups: list[AddressGroupView]) -> list[IssueView]:
+def _skipped_vhost_issues(groups: list[AddressGroupView], stored: list[dict[str, Any]]) -> list[IssueView]:
     """For each PER_ENTRY plugin, a listed IP it did not scan (name_and_ip: once)."""
     issues = []
-    per_entry = _step_plugins(PER_ENTRY)
+    per_entry = _step_plugins(PER_ENTRY, stored)
     for g in groups:
         hosts = [e for e in g.entry_targets if e not in g.skipped_ips]
         for ip in g.skipped_ips:
@@ -987,6 +1024,7 @@ def build_report(run: ReconstructedRun) -> Report:
             "Exploitation, authenticated application testing, denial-of-service and any "
             "state-changing action were out of scope for this engagement and were not attempted."
         ),
+        tool_details=_tool_details(run),
     )
 
     groups: list[SeverityGroup] = []
@@ -1026,7 +1064,8 @@ def build_report(run: ReconstructedRun) -> Report:
 
     limitations = LimitationsSection(
         issues=(unfinished_issues + _stored_issues(_limitation_rows(run)) + _refusal_issues(run)
-                + _skipped_vhost_issues(address_groups)),
+                + _skipped_vhost_issues(address_groups, [g for g in (run.address_plan or {}).get("groups") or []
+                                                         if isinstance(g, dict)])),
     )
 
     return Report(
@@ -1152,6 +1191,9 @@ def _render_methodology(m: MethodologySection) -> list[str]:
     lines = ["## Methodology", "", m.approach, ""]
     lines += ["**Tools used:**", ""]
     lines += [f"- {_md_escape(t)}" for t in m.tools] if m.tools else ["- (none recorded)"]
+    for d in m.tool_details:
+        lines += ["", f"**{_md_escape(d.tool)}:**", ""]
+        lines += [f"- {_md_escape(line)}" for line in d.lines]
     lines += ["", "**Guardrail model:**", "", m.guardrail_summary, ""]
     lines += ["**Explicitly out of scope for this assessment:**", "", m.out_of_scope_statement, ""]
     return lines

@@ -1,0 +1,266 @@
+# OpenVAS tool plugin
+
+Plugin: [`src/op06d/plugins/openvas.py`](../src/op06d/plugins/openvas.py) ·
+Family list: [`src/op06d/plugins/openvas_families.json`](../src/op06d/plugins/openvas_families.json) ·
+Tests: [`tests/test_openvas_tool.py`](../tests/test_openvas_tool.py) ·
+Fake service: [`tests/fake_gmp.py`](../tests/fake_gmp.py) ·
+Lab: [`lab/README.md`](../lab/README.md#9-optional-openvas-greenbone)
+
+## Purpose
+
+The openvas plugin runs an OpenVAS (Greenbone Community Edition) vulnerability
+scan of one address through the gate. OpenVAS is not in the OP-06D image: it is
+Greenbone's own stack, which you run beside OP-06D (about 9 GB of images, and
+the feed data on top). OP-06D drives Greenbone's manager, gvmd, over GMP on its
+Unix socket, with python-gvm. gvmd's scanner, ospd-openvas, sends the scan's
+packets.
+
+It is a long-running remote tool ([long-running-tools.md](long-running-tools.md)):
+the scan runs for minutes to hours on gvmd, OP-06D polls it, stops it before
+the authorization window ends, and stops it again after a crash with
+`op06d runs --close`.
+
+OpenVAS is active: it sends many requests, it has no packets-per-second cap,
+and it can exhaust or crash fragile services. Every OpenVAS action asks the
+operator, every run.
+
+## Enabling it
+
+The plugin is opt-in. It is built, and has a step in the plan, only when the engagement file
+names it under `tool_options`, with the GMP password under `tool_credentials`:
+
+```yaml
+tool_credentials:
+  openvas:
+    ref: gvmd-admin                          # shown in the audit log and the report
+    source: file:/run/secrets/gmp-password   # or env:NAME; never the value itself
+tool_options:
+  openvas:
+    gmp_socket: /run/gvmd/gvmd.sock          # gvmd's Unix socket, as the OP-06D container sees it
+    credential: openvas                      # the tool_credentials entry above
+    gmp_username: admin                      # optional, default admin
+```
+
+| Option | Rule |
+|---|---|
+| `gmp_socket` | required; an absolute path |
+| `credential` | required; must be `openvas`, and `tool_credentials.openvas` must be present |
+| `gmp_username` | optional, default `admin`; 1-64 characters of `A-Z a-z 0-9 . _ @ -` |
+
+Any other key, or a bad value, fails the load with
+`tool_options.openvas: <why>`. A `file:` credential must be mode 0600 on Linux.
+
+Without `tool_options.openvas`, nothing changes: the plan, its `plan_sha256`,
+the plan line and the counts are the same as without the plugin.
+
+The OP-06D container needs gvmd's socket mounted, for example
+`-v greenbone-community-edition_gvmd_socket_vol:/run/gvmd:ro` with Greenbone's
+compose file ([container.md](container.md#openvas-greenbone)). The image
+includes python-gvm; from source, install the `openvas` extra
+(`uv sync --extra openvas`).
+
+## Where it sits in the plan
+
+The fixed plan runs openvas once per resolved address, after nuclei, on the
+open TCP ports nmap found for that address in this run:
+
+```
+plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
+[5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: needs approval (openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1)
+```
+
+- It scans exactly the address the gate pinned, never a name or a range. A
+  range in scope gets no OpenVAS scan; an address inside it does.
+- No port scan of the address completed, or nmap found no open TCP port: the
+  action is refused as `deny: no_open_ports: ...` before the gate, and the
+  report lists it under `openvas_not_run`.
+- It is never offered to the LLM planner (`fixed_plan_only`).
+
+## Readiness
+
+Before it creates anything, the plugin asks gvmd whether a scan can run:
+
+1. `get_feeds`: no feed may be loading (`currently_syncing`), and the NVT feed
+   must be there.
+2. `verify_scanner` on Greenbone's OpenVAS scanner: it must answer.
+3. The Full and fast scan config must hold VTs (its NVT count above 0).
+
+If any fails, the action ends at once as `remote_error` with:
+
+```
+OpenVAS not ready: <why>; wait for the feed and VT load to finish and run again
+```
+
+It does not wait and creates nothing on gvmd. The report lists it under
+`openvas_not_ready`. After Greenbone starts, or after ospd-openvas restarts,
+the VTs take several minutes to load (3 to 7 minutes in the lab); a scan
+created meanwhile would only queue.
+
+## What it creates on gvmd
+
+For one action:
+
+| Object | Settings |
+|---|---|
+| Port list | exactly the open TCP ports, `T:22,80,...` |
+| Target | exactly the pinned address; alive test `Consider Alive` (no ping first); reverse lookups off; port list above |
+| Task | the `OP-06D active` scan config, Greenbone's OpenVAS scanner, `max_hosts` and `max_checks` from the rate mapping, not added to assets |
+
+Each is named `OP-06D <address> <random id>`.
+
+After the action is recorded and its findings stored, OP-06D deletes the task,
+the target and the port list (`scan_cleanup` in the audit log). If a stopped
+task has not ended within 30 seconds, it and its target and port list stay,
+and `scan_cleanup` says so. After a stop gvmd did not confirm, nothing is
+deleted: the task may still be running, and `op06d runs --close` needs it. The
+scan config stays for the next run.
+
+## The scan config: OP-06D active
+
+`OP-06D active` is a copy of Full and fast with:
+
+- **Only the families on OP-06D's family list**,
+  [`openvas_families.json`](../src/op06d/plugins/openvas_families.json): a
+  versioned, sorted list. It never names Brute force attacks, Default Accounts
+  or Denial of Service: the plugin refuses a list that does, and refuses every
+  scan while it does (`family_list_unavailable`). A family in the feed that the
+  list does not name is not scanned, and the report names it.
+- **Growing off**: no NVT or family the feed adds later is switched on.
+- **Safe checks on** (`safe_checks`), **virtual-host expansion off**
+  (`expand_vhosts`).
+
+The families, the growing setting and those two preferences hash to the
+config's SHA-256. An existing config named `OP-06D active` is reused when its
+hash matches and it holds no excluded family; otherwise it is deleted and
+created again. After creating it, the plugin reads it back and refuses to scan
+with it if it holds an excluded family or does not hash to the list's value.
+
+The config id, its families, the hash and the family list version go into
+`scan_started` and the report's Methodology.
+
+## Load and approval
+
+OpenVAS has no packets-per-second cap. The load controls are how many hosts it
+scans at once (`max_hosts`) and how many checks it runs at once on a host
+(`max_checks`). The engagement's `max_rps` sets them:
+
+| `max_rps` | `max_hosts` | `max_checks` |
+|---|---|---|
+| below 10 | refused: `rate_below_floor` | |
+| 10 to 24 | 1 | 1 |
+| 25 to 49 | 1 | 2 |
+| 50 to 99 | 1 | 3 |
+| 100 and above | 1 | 4 |
+
+Because the rate itself is not capped, every OpenVAS action asks the operator,
+every run, whatever its risk. The approval prompt, `op06d plan` and the run
+brief say `openvas has no packets-per-second cap; max_rps=<n> sets its limits
+to max_checks=<c>,max_hosts=1`. With `--non-interactive` and no approver, the
+action is declined.
+
+## Run time and stopping
+
+| Setting | Value |
+|---|---|
+| Least run time | 600 seconds. With less than 660 seconds (600 plus the stop lead) left before the window end, the action is refused as `window_too_short`. |
+| Stop lead | 60 seconds: the watchdog asks gvmd to stop the task 60 seconds before the window end. |
+| Status poll | every 30 seconds |
+
+A DVWA-sized target (one web port) takes about 6 minutes at `max_checks=2`.
+
+The stop is GMP `stop_task` by task id, on its own connection. A stopped task
+keeps the results it had, and OP-06D keeps them as partial results (the
+action is `deadline_reached` or `interrupted`). A stop gvmd does not confirm
+leaves the task recorded: the report's Limitations has
+`openvas_stop_not_confirmed`, and `op06d runs --close <run_id>` asks gvmd to
+stop it again, through the same socket and credential. Its answers are
+`stopped`, `already stopped` (or done), or `not found on the service`.
+
+## Results and findings
+
+- Results are read with a QoD (quality of detection) of 70 or more,
+  Greenbone's default filter. Lower ones are dropped.
+- One finding per result, never merged: the same NVT on two ports is two
+  findings, and one outdated server can give many overlapping CVE findings.
+- Each finding has the NVT's name and OID, the host and port, Greenbone's CVSS
+  score and vector, the QoD, the CVE references, CERT-Bund and DFN-CERT
+  advisory ids, the solution and its type, and Greenbone's detection text.
+- Severity is Greenbone's CVSS score in Greenbone's bands:
+
+  | CVSS | Severity |
+  |---|---|
+  | 7.0 and above | High |
+  | 4.0 to 6.9 | Medium |
+  | above 0 | Low |
+  | 0 (Log) | Info |
+
+- At most 1,000 results per action are kept; past that the action is
+  `results_truncated` and Limitations has `openvas_results_truncated`.
+
+## In the report
+
+**Methodology** has an `openvas` heading with:
+
+- the scan config: name, id, the excluded families, the number of families,
+  the family list version and its SHA-256, growing off, safe checks and
+  virtual-host expansion;
+- the families in this feed's Full and fast that the list does not name;
+- the feed versions gvmd reported (NVT, SCAP, CERT, GVMD_DATA) and gvmd's
+  version;
+- the load settings (`max_hosts`, `max_checks`) and that there is no
+  packets-per-second cap;
+- the QoD threshold and the severity bands;
+- the Greenbone Community Feed's ODbL notice, and the CERT-Bund and DFN-CERT
+  notices when a finding carries their advisories.
+
+**Assessment coverage**, per action:
+
+```
+172.31.77.11, openvas: OpenVAS scan of 172.31.77.11 on TCP port(s) 80 with the scan config OP-06D active (id <config id>, families sha256 <hash>), alive test Consider Alive, max_hosts=1, max_checks=2: <n> result(s) with a QoD of 70 or more.
+```
+
+**Findings**: each with its CVSS, CVSS vector, QoD, NVT, solution, CVEs and
+references.
+
+**Limitations & Notes**:
+
+| Kind | When |
+|---|---|
+| `openvas_rate_not_capped` | any OpenVAS scan ran: the request rate was not capped, only `max_hosts` and `max_checks` |
+| `openvas_may_disrupt` | any OpenVAS scan ran: its checks can exhaust or crash fragile services |
+| `openvas_not_ready` | gvmd was not ready; the action did not scan |
+| `openvas_not_run` | refused before it ran: no open ports, or `max_rps` below 10 |
+| `openvas_stop_not_confirmed` | a stop gvmd did not confirm; the scan may still be running |
+| `openvas_results_truncated` | more than 1,000 results |
+
+A stopped scan is also listed under Assessment Activity as an action that did
+not complete, with its partial results marked.
+
+## Audit log
+
+The long-running events ([long-running-tools.md](long-running-tools.md#audit-events)):
+`scan_started` (with `facts`: the feed versions, gvmd's version, the config,
+the ports, the alive test, the QoD threshold and the limits), `scan_progress`,
+`scan_stopped` or `scan_finished`, then `action_executed`, then
+`scan_cleanup`. The GMP password never appears in the audit log, the evidence
+store, the report, the activity stream or an error: the log records the
+credential's `ref` only, and the endpoint as `gmp:<user>@unix:<socket path>`.
+
+## Licences
+
+python-gvm is GPL-3.0-or-later, which may be combined with OP-06D's
+AGPL-3.0-or-later. Greenbone's Community Feed data is under the Open Database
+License (ODbL) v1.0; the report carries its notice, and the CERT-Bund and
+DFN-CERT notices when their advisories appear. [NOTICE](../NOTICE) lists them.
+
+## Known limits
+
+- **The rate is not capped.** `max_checks` bounds concurrency, not packets.
+- **It can crash a fragile service.** In the lab, OpenVAS exhausts OWASP Juice
+  Shop's memory, so Juice Shop is out of scope for OpenVAS there.
+- **The family list follows the feed.** A family the feed renames or adds is
+  not scanned until the list names it; the report names those families.
+- **Unauthenticated only.** No credentials are given to OpenVAS for the
+  target, so local security checks do not run.
+- **gvmd must be reachable on the host.** OP-06D reaches gvmd only through its
+  Unix socket; a remote gvmd over TLS or SSH is not supported.

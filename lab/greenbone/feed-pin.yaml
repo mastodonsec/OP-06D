@@ -1,0 +1,27 @@
+# OP-06D lab overlay for Greenbone's compose.yaml: the feed data images pinned
+# by digest, so every lab run loads the same NVT, Notus, SCAP, CERT, data-object,
+# report-format and signing-key data. The upstream file uses the moving
+# default tag for each.
+#
+# To move to newer feed data, replace each digest with the one
+#   docker buildx imagetools inspect registry.community.greenbone.net/community/<image>
+# prints, then bring Greenbone up again. The report's Methodology names the
+# feed versions gvmd reported for the run.
+
+services:
+  vulnerability-tests:
+    image: registry.community.greenbone.net/community/vulnerability-tests@sha256:15fe78497c432325404beeb48e6017e567ecd39a9d3d2938cfdb539ccead908f
+  notus-data:
+    image: registry.community.greenbone.net/community/notus-data@sha256:8a8a9a60eaeab1130c135d5e466fbad0b5bb49d2108401aac84583f538cad0c8
+  scap-data:
+    image: registry.community.greenbone.net/community/scap-data@sha256:bb66cf465777933018254a3adba74375dd450581ddef9b28182e19a00c026f94
+  cert-bund-data:
+    image: registry.community.greenbone.net/community/cert-bund-data@sha256:7199b74a507e71c695d06f899c13d0471be6ef77e3f6b11a147193abdfc57dd1
+  dfn-cert-data:
+    image: registry.community.greenbone.net/community/dfn-cert-data@sha256:81e40020b8348e5fc964e5d2c0c0c2624a4c7dd553b53decd484faad1a099116
+  data-objects:
+    image: registry.community.greenbone.net/community/data-objects@sha256:27f76638ccc5b1b7a3bf3d2a75e021996e7465b13b2e248cd6221b1793c0180b
+  report-formats:
+    image: registry.community.greenbone.net/community/report-formats@sha256:d12bcf2f0bf934a9dfa8b204f5bf9816b838226942d451cc14f892108bee0cf9
+  gpg-data:
+    image: registry.community.greenbone.net/community/gpg-data@sha256:4b4ae066aa0db5d2a1991f9633627c2088a29ddf19fa133133779e8b5df87f66

@@ -302,6 +302,33 @@ cap and every sanitized tool finding (open ports, banners, nuclei matches) leave
 host for the model provider, under its data-retention terms. List it only when the
 authorization allows that third-party processing.
 
+**`tool_options.openvas`** and **`tool_credentials.openvas`** enable OpenVAS
+(Greenbone) for this engagement ([openvas-tool.md](openvas-tool.md)). Leave both out
+unless the rules of engagement allow a vulnerability scan: OpenVAS has no
+packets-per-second cap and can exhaust or crash fragile services. Without
+`tool_options.openvas` the plan has no OpenVAS step. With it, the fixed plan adds one
+OpenVAS scan per in-scope address, after nuclei, on the open TCP ports nmap found:
+
+```yaml
+tool_credentials:
+  openvas:
+    ref: gvmd-admin
+    source: file:/run/secrets/gmp-password   # mode 0600; never the password itself
+tool_options:
+  openvas:
+    gmp_socket: /run/gvmd/gvmd.sock
+    credential: openvas
+```
+
+The password is read when the run starts, kept out of the audit log (which records
+`ref`), the report, the console and every error, and given only to the openvas plugin.
+Mount gvmd's socket and the password file into the container
+([container.md](container.md#openvas-greenbone)). `max_rps` sets OpenVAS's load:
+`max_hosts=1` and `max_checks` 1 below 25, 2 below 50, 3 below 100, else 4; below 10
+OpenVAS is refused (`rate_below_floor`). Each OpenVAS scan needs at least 660 s of the
+window (600 s to run plus a 60 s stop lead); with less left it is refused
+(`window_too_short`). A one-port web host takes about 6 minutes at `max_checks=2`.
+
 **`interactsh_server`**: leave it out unless you run your own interactsh server and
 the rules of engagement allow out-of-band checks. Without it nuclei always runs with
 `-no-interactsh`. With it, the value must be a plain hostname of a server you control:
@@ -881,6 +908,38 @@ refused as `no_open_ports`, listed as `httpx_not_run` in Limitations, and its ff
 has no HTTP(S) services to work on and is refused as `no_http_services`, listed as
 `ffuf_not_run`.
 
+### OpenVAS scans
+
+With OpenVAS enabled:
+
+- **Readiness.** Before it creates anything, OpenVAS's action asks gvmd whether a scan
+  can run: no feed loading, the OpenVAS scanner answering, VTs loaded. If not, the
+  action ends at once with `OpenVAS not ready: <why>; wait for the feed and VT load to
+  finish and run again`, nothing is created on gvmd, and Limitations lists it as
+  `openvas_not_ready`. After Greenbone or its scanner restarts, the VTs take several
+  minutes to load: wait, then run again.
+- **Approval, every run.** Every OpenVAS action asks you, whatever its risk:
+  `openvas has no packets-per-second cap; max_rps=<n> sets its limits to
+  max_checks=<c>,max_hosts=1`. Answer `y` to scan. Without a terminal, or with
+  `--non-interactive`, it is declined. `op06d plan` and the run brief show it as
+  `needs approval`.
+- **While it runs.** The console prints `remote task <id> started` with the limits, a
+  `still running` line every minute with OpenVAS's state and percent, and `remote task
+  <id> finished` with the result count. The audit log has `scan_started` (with the feed
+  versions and the scan config's id and hash), `scan_progress` and `scan_finished`.
+- **Stopping.** The watchdog asks gvmd to stop the task 60 s before the window end;
+  Ctrl+C or `docker stop` asks it at once. A stopped OpenVAS task keeps the results it
+  had, and the report shows them as partial. If gvmd does not confirm the stop, the
+  console prints a `warning` that the remote scan may still be running, and the report's
+  Limitations has `openvas_stop_not_confirmed` with the task id: stop the task in
+  Greenbone, or run `op06d runs --close <run_id>` (below), which asks gvmd to stop it
+  again, even for a run that is already closed.
+- **Cleanup.** After the action is stored, OP-06D deletes the task, target and port
+  list it created on gvmd (`scan_cleanup` in the audit log). A task gvmd has not ended
+  within 30 s, and one whose stop was not confirmed, is left with its target and port
+  list; delete them in Greenbone once the task has stopped. The `OP-06D active` scan
+  config stays for the next run.
+
 ### Follow the audit log
 
 The activity stream is built from the audit log, so you do not need to follow the log to
@@ -1224,7 +1283,8 @@ docker run --rm -it \
 It first checks the run and its audit log, and changes nothing if either check fails
 (exit status 2):
 
-- a run that is not `running`: `error: run <run_id> is <status>, not running`; a
+- a run that is not `running` and has no remote task still recorded:
+  `error: run <run_id> is <status>, not running`; a
   `run_id` the store does not hold: `error: no run <run_id> in /out/evidence.db`;
 - the audit log's hash chain must verify. If it does not (for example its last line
   was cut off when the process was killed while writing it), the error says why.
@@ -1264,6 +1324,15 @@ stopped with Ctrl+C or `docker stop` before its process died, the report also gi
 that signal and its time, the action that was stopped and each action of the plan that
 did not run, as for an `interrupted` run; if op06d had hit an internal error, it gives the
 error.
+
+A run with an OpenVAS task still recorded (its stop was not confirmed) also lists the
+task, and after `close` asks gvmd to stop it through the same socket and password,
+read again from the engagement's `tool_credentials`. The answer per task is
+`stopped`, `already stopped` (or done), `not found on the service`, or why gvmd could
+not be reached, with the endpoint. For a run that is already closed, only those tasks
+are asked to stop: the run keeps its status and report, the audit log gets a
+`remote_tasks_recovered` entry, and the command exits 0 when every task stopped and 1
+when one is still recorded; run it again later, or stop the task in Greenbone.
 
 Tell the client's stop contact, as your stop procedure says: the time the run stopped
 (UTC, the `ts` of the `run_interrupted` entry, or of the last audit entry for a run
@@ -1398,6 +1467,12 @@ target and tool:
   `Stopped at the authorization window end before it finished: what it would have assessed was not covered, and its partial output is not used. See Limitations & Notes.`
   (with the LLM planner, `Stopped at the run's wall-clock limit ...` when that came first).
 
+- openvas: the address, the TCP ports it scanned, the scan config `OP-06D active`
+  with its id and families SHA-256, the alive test, `max_hosts` and `max_checks`, and
+  how many results with a QoD of 70 or more it kept. Methodology has an `openvas`
+  heading with the config, the excluded families, the feed versions, the load settings,
+  the severity bands and the Greenbone Community Feed notices.
+
 It then lists what OP-06D does not perform: exploitation, authenticated testing,
 application-logic testing, TLS/SSL configuration review and UDP scanning; and web
 content and directory discovery when no ffuf action completed in the run. Other actions that did not complete or did not run are not
@@ -1484,6 +1559,19 @@ Look for these in particular:
 - `ffuf_not_identified`: the `ffuf` on the path did not print exactly
   `ffuf version: <x.y.z>` for `-V`, so ffuf did not run. From source, set `OP06D_FFUF`
   to a release build.
+- `openvas_rate_not_capped`: an OpenVAS scan ran; OP-06D limited it to `max_hosts` and
+  `max_checks`, but its request rate was not capped.
+- `openvas_may_disrupt`: an OpenVAS scan ran; its checks can exhaust or crash fragile
+  services. If the client reports an outage in the window, compare its time with the
+  scan's `scan_started` and `scan_finished` entries.
+- `openvas_not_ready`: gvmd was not ready (a feed loading, the scanner not answering
+  or no VTs loaded), so the OpenVAS action did not scan.
+- `openvas_not_run`: the OpenVAS action did not run: nmap found no open TCP ports on
+  the address, or `max_rps` is below 10.
+- `openvas_stop_not_confirmed`: gvmd did not confirm a stop; the scan may still be
+  running ([OpenVAS scans](#openvas-scans)).
+- `openvas_results_truncated`: more than 1,000 OpenVAS results for one address; the
+  first 1,000 are in the report.
 - `nmap_degraded`: nmap ran in a reduced mode. On Docker Desktop this is the connect
   scan (step 2). When nmap gave up on hosts it reads, with the fixed planner,
   `nmap skipped <n> host(s) (<addresses>) at --host-timeout <seconds>s before the scan finished (profile '<profile>', <ports> ports per host, max_rps <max_rps>). No port or service results were recorded for them, so the absence of findings does not mean no ports are open. Raise the engagement's max_rps, and if the scanning host is a VM, check that it uses bridged networking, not the hypervisor's NAT.`

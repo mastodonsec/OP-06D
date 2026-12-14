@@ -131,7 +131,7 @@ def version_text(baked: Toolchain | None) -> str:
     lines = [f"op06d {__version__}"]
     plugins = active_registry().plugins
     if baked is None:
-        names = [p.name for p in plugins]
+        names = [p.name for p in plugins if p.long_running is None]  # a remote tool is a service, not on PATH
         lines.append(f"toolchain: not baked (host install): {_and(names)} are whatever is on PATH")
         return "\n".join(lines)
     for p in plugins:

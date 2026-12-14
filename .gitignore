@@ -63,6 +63,12 @@ lab/captures/validation-*/
 lab/captures/engagement.now.yaml
 # Lab quick-start run output (lab/README.md: report, evidence store, audit log) - never committed
 lab/captures/quickstart/
+# The OpenVAS lab (lab/README.md, OpenVAS): gvmd's GMP password, the generated
+# engagement and the run output - never committed
+lab/captures/gmp-password
+lab/captures/engagement-openvas.now.yaml
+lab/captures/openvas/
+lab/captures/openvas-scope/
 
 # Unit test / coverage reports
 htmlcov/
@@ -268,3 +274,6 @@ CONTEXT.md
 # directory, add it here, e.g.:
 # audit/
 # *.audit.jsonl
+
+# Greenbone compose file, fetched at a pinned commit by lab/greenbone/fetch_compose.py
+lab/greenbone/compose.yaml

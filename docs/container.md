@@ -11,7 +11,7 @@ in the isolated lab:
 | ffuf | v2.3.0, at `/usr/local/bin/ffuf` (`OP06D_FFUF`); its wordlist is bundled in the OP-06D package ([ffuf-tool.md](ffuf-tool.md#the-wordlist)) |
 | nuclei | v3.11.1 |
 | nuclei-templates | v10.5.1, at `/opt/nuclei-templates`, read-only |
-| Python dependencies | hash-pinned from `uv.lock`, including the hosted LLM provider (`llm-anthropic`) and PDF reports (weasyprint) |
+| Python dependencies | hash-pinned from `uv.lock`, including the hosted LLM provider (`llm-anthropic`), PDF reports (weasyprint) and the GMP client for OpenVAS (python-gvm) |
 
 It is built for `linux/amd64` and `linux/arm64` from the repository
 `Dockerfile`; the lab's scanner is the same image plus test tools (see the lab
@@ -125,6 +125,43 @@ with `--network host` the container shares the host's loopback, so the
 default endpoint `http://127.0.0.1:11434` reaches an Ollama bound to
 127.0.0.1. See [llm-planner.md](llm-planner.md).
 
+## OpenVAS (Greenbone)
+
+OpenVAS is not in the image. It is Greenbone's Community Edition stack, run
+beside OP-06D with Greenbone's own compose file (about 9 GB of images, plus the
+feed data). The image holds python-gvm, the client that drives gvmd over GMP on
+gvmd's Unix socket. An engagement enables OpenVAS with `tool_options.openvas`
+([openvas-tool.md](openvas-tool.md#enabling-it)), and the container then needs
+two more mounts:
+
+| Mount | Mode | In the container |
+|---|---|---|
+| gvmd's socket volume (`greenbone-community-edition_gvmd_socket_vol` with Greenbone's compose file) | read-only | `/run/gvmd` (`gmp_socket: /run/gvmd/gvmd.sock`) |
+| a file holding the GMP password, mode 0600 | read-only | for example `/run/secrets/gmp-password` (`tool_credentials.openvas.source: file:/run/secrets/gmp-password`) |
+
+The user the container runs as must be able to open the socket and read the
+password file. Check the socket's owner and mode on the volume; when only its
+group may use it, add `--group-add <that group id>` to `docker run`.
+
+bash (Linux):
+
+```bash
+docker run --rm -it \
+  --network host \
+  --cap-add NET_RAW --cap-add NET_ADMIN \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  -v greenbone-community-edition_gvmd_socket_vol:/run/gvmd:ro \
+  -v "$PWD/gmp-password:/run/secrets/gmp-password:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  run --engagement engagement.yaml --out /out
+```
+
+OpenVAS's scanner, ospd-openvas, sends the scan's packets from its own
+container, not from OP-06D's: put it where the scan has to start from. The lab
+attaches it to the lab network ([lab/README.md](../lab/README.md#9-optional-openvas-greenbone)).
+
 ## Windows and macOS (Docker Desktop)
 
 Docker Desktop runs containers in a VM. Its host networking forwards TCP and
@@ -225,7 +262,8 @@ and the provenance with `--format '{{ json (index .Provenance "linux/amd64") }}'
 `/usr/share/doc/op06d/licenses/`: OP-06D (AGPL-3.0-or-later), nmap (the
 Debian copyright file, NPSL), httpx, ffuf, nuclei and nuclei-templates (MIT), and
 SecLists (MIT, `seclists-LICENSE`), whose files ffuf's wordlist is made of. The Python
-dependencies' licenses are in their `dist-info` directories under `/opt/op06d`.
+dependencies' licenses are in their `dist-info` directories under `/opt/op06d`,
+including python-gvm's (GPL-3.0-or-later).
 
 ## Building it yourself
 

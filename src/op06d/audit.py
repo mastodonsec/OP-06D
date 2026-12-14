@@ -89,6 +89,9 @@ EVENT_SCAN_PROGRESS = "scan_progress"
 EVENT_SCAN_STOPPED = "scan_stopped"
 # or that it finished on its own.
 EVENT_SCAN_FINISHED = "scan_finished"
+# After the action and its findings are stored: what the plugin removed from the service
+# (the task, target and port list it created), or why it could not.
+EVENT_SCAN_CLEANUP = "scan_cleanup"
 
 
 class AuditError(Exception):

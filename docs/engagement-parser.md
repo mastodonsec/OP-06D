@@ -148,9 +148,13 @@ interactsh_server: oast.lab.example-redteam.net   # self-hosted only; omit to ke
 planner:                                          # omit to allow only the local LLM provider
   allowed_providers: [local, anthropic]           # at least one of: local, anthropic
 tool_credentials:                                 # only for a long-running tool whose plugin accepts the name
-  vulnscan:                                       # the name the plugin declares
-    ref: gmp-scanner-01                           # an id the audit log and report may show
-    source: env:VULNSCAN_PASSWORD                 # or file:/run/secrets/vulnscan (mode 0600)
+  openvas:                                        # the name the plugin declares
+    ref: gvmd-admin                               # an id the audit log and report may show
+    source: env:OP06D_GMP_PASSWORD                # or file:/run/secrets/gmp-password (mode 0600)
+tool_options:                                     # settings for a plugin that takes them; enables an opt-in plugin
+  openvas:
+    gmp_socket: /run/gvmd/gvmd.sock               # gvmd's Unix socket
+    credential: openvas                           # the tool_credentials entry of the GMP password
 ```
 
 - **`interactsh_server`**: the self-hosted interactsh server nuclei
@@ -164,6 +168,9 @@ tool_credentials:                                 # only for a long-running tool
 
 - **`tool_credentials`**: the credentials of long-running remote tools,
   by the name the plugin declares. See [Tool credentials](#tool-credentials).
+- **`tool_options`**: settings for a plugin that takes them, by plugin name.
+  For an opt-in plugin (openvas) this is also what enables it: without its
+  entry it is not built and has no step in the plan. See [Tool options](#tool-options).
 
 Do not put secrets in this file. Use references (e.g. a vault path), and for a
 tool credential, `tool_credentials` with an `env:` or `file:` source.
@@ -226,7 +233,8 @@ With `--quiet` the same two lines are printed without the time and kind, as
 `scope: ...` and `plan: ...`.
 
 Each group is also written to the audit log as an `address_group` entry
-(entries, address, nmap target, httpx target, ffuf target, nuclei targets, skipped IPs and the mode), and
+(entries, address, nmap target, httpx target, ffuf target, nuclei targets, the openvas target when the
+engagement enables openvas, skipped IPs and the mode), and
 the report's Scope section lists the mode and every group.
 
 ## Tool credentials
@@ -237,9 +245,9 @@ it, never the value:
 
 ```yaml
 tool_credentials:
-  vulnscan:
-    ref: gmp-scanner-01
-    source: file:/run/secrets/vulnscan
+  openvas:
+    ref: gvmd-admin
+    source: file:/run/secrets/gmp-password
 ```
 
 At load the value is read from the source (a trailing newline in a file is
@@ -250,6 +258,33 @@ it through its build context; no other plugin does, and it never reaches a tool
 process's environment. The `log_opened` audit entry records each credential's
 `ref`, and a remote task's recovery record keeps the name, `ref` and `source`
 so `op06d runs --close` can read it again.
+
+## Tool options
+
+`tool_options` holds a plugin's own settings, by plugin name. Only a plugin
+that declares `check_options` takes them
+([plugin-boundary.md](plugin-boundary.md#what-a-plugin-declares)); any other
+name is refused at load with `tool_options: no plugin named '<name>' takes
+options (accepted: openvas)`. The plugin checks its entry when the file is
+loaded, and a bad entry fails the load with `tool_options.<name>: <why>`.
+
+An opt-in plugin runs only when its entry is present. Today that is openvas:
+
+```yaml
+tool_credentials:
+  openvas:
+    ref: gvmd-admin
+    source: file:/run/secrets/gmp-password
+tool_options:
+  openvas:
+    gmp_socket: /run/gvmd/gvmd.sock   # required: the absolute path of gvmd's Unix socket
+    credential: openvas               # required: must be openvas, and listed under tool_credentials
+    gmp_username: admin               # optional, default admin
+```
+
+Without `tool_options.openvas`, the plan, its `plan_sha256` and its counts
+are the same as they would be without the plugin.
+[openvas-tool.md](openvas-tool.md) describes the plugin.
 
 ## How the parser connects to the gate
 

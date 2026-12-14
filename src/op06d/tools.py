@@ -120,6 +120,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import ipaddress
 import json
 import os
@@ -332,6 +333,9 @@ class ExecutionResult:
     recorded: bool = True  # False if the execution record could not be written
     findings: object = None  # structured, unsanitized: for normalization only
     risk: Risk | None = None  # the invocation's risk
+    # Called once the action and its findings are stored: a long-running remote
+    # tool's cleanup on its service (op06d.remote.cleanup). Never raises.
+    after_store: Callable[[], None] | None = None
 
 
 PREVIEW_REFUSED = "refused"  # refused before the gate (validation, destructive, refusal_for)
@@ -1056,7 +1060,8 @@ class GatedToolbox:
                 why = None
                 try:
                     handle = long_running.handle_factory(tool, remote.RemoteRequest(
-                        scan_target, hostname, dict(action.parameters), dict(limits), deadline))
+                        scan_target, hostname, dict(action.parameters), dict(limits), deadline,
+                        tuple(open_ports or ())))
                     if not isinstance(handle, remote.RemoteHandle):
                         raise TypeError("the handle factory did not return a RemoteHandle")
                     listed = remote.planned_targets(handle)
@@ -1090,7 +1095,7 @@ class GatedToolbox:
                         parameters={"iteration": iteration, "params": self.redact(action), **parameters},
                         reason=reason),
                 )
-                inputs = f"limits={remote.limits_text(limits)}"
+                inputs = " ".join(filter(None, (inputs, f"limits={remote.limits_text(limits)}")))
 
             phase = "tool"
             if self.__activity is not None:
@@ -1105,6 +1110,7 @@ class GatedToolbox:
                     pass  # the console never stops an action
             started = self.__gate.now()
             remote_detail = ""
+            after_store: Callable[[], None] | None = None
             with interrupt.deadline_guard(budget) as guard:  # the hard backstop
                 if remote_run is not None:
                     # A stop keeps the partial results: drive returns them, and the run
@@ -1112,6 +1118,7 @@ class GatedToolbox:
                     try:
                         ended = remote.drive(remote_run, guard)
                         produced = ToolOutput(ended.findings, raw=ended.raw, status=ended.status)
+                        after_store = functools.partial(remote.cleanup, remote_run, ended)
                         remote_detail = (f" remote_task={ended.task_id or 'none'}"
                                          + (" partial" if ended.partial else ""))
                     except Exception as exc:
@@ -1174,7 +1181,7 @@ class GatedToolbox:
         except AuditError:
             recorded = False
         return ExecutionResult(action, outcome, decision, True, raw, sanitized, status,
-                               recorded, findings, risk)
+                               recorded, findings, risk, after_store)
 
     @staticmethod
     def __deny_after_gate(action: ToolAction, sink, decision: GateDecision, reason: str,

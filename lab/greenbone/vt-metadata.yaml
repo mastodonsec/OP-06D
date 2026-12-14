@@ -1,0 +1,10 @@
+# OP-06D lab overlay for Greenbone's compose.yaml: gvmd keeps the VT metadata
+# (families, references, solutions) that OP-06D reads over GMP. gvmd 26.x
+# needs it switched on explicitly.
+#
+# Applied with the other overlays; see lab/README.md, "OpenVAS (optional)".
+
+services:
+  gvmd:
+    environment:
+      GVMD_ENABLE_VT_METADATA: "true"

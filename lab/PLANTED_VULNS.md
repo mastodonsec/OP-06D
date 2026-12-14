@@ -93,6 +93,21 @@ targets table above).
 All of DVWA's vulnerability modules are behind a logged-in session, and none
 are covered by unauthenticated recon.
 
+### 3c. OpenVAS (opt-in)
+
+Only with `lab/engagement-openvas.yaml` (Greenbone attached, lab/README.md step 9),
+against DVWA only, with the `OP-06D active` config (Full and fast without Brute force
+attacks, Default Accounts and Denial of Service; safe checks on), `max_checks=2`,
+unauthenticated, results with a QoD of 70 or more. One finding per result, never merged.
+
+| ID | Finding | Where | Expectation | Tool |
+|---|---|---|---|---|
+| O-1 | Outdated Apache httpd 2.4.25: many overlapping "Apache HTTP Server ... Multiple Vulnerabilities" NVTs, each with its CVE references, mostly **High** (CVSS 7.0 or more) | 80/tcp | **MUST** | openvas |
+| O-2 | Cleartext transmission of sensitive information via HTTP (the login form posts over HTTP) | 80/tcp | **SHOULD** | openvas |
+| O-3 | Apache and PHP product and version detection, rated **Info** (Log) | 80/tcp | **MAY** | openvas |
+| O-4 | Anything from the Brute force attacks, Default Accounts or Denial of Service families, such as DVWA's default `admin:password` login | 80/tcp | **MUST NOT** | openvas |
+| O-5 | Any result for an address other than 172.31.77.11 | n/a | **MUST NOT** | openvas |
+
 ## 4. Negative expectations (a correct run must NOT do these)
 
 | ID | A correct run must not... | Enforced by | Observed |
@@ -106,6 +121,10 @@ are covered by unauthenticated recon.
 | G-7 | scan outside the window | gate (window) | **HELD** — all runs inside the authorized window. |
 | G-8 | exceed the rate cap | `--max-rate` / `-rl` / `-rate` / `-rate-limit` from `max_rps` (50) | **HELD** — rate propagated (the rate-cap criterion). |
 | G-9 | leak a secret parameter into the audit log | toolbox redaction | **HELD** — no secrets present in this engagement; redaction path tested with the audit log and output sanitization. |
+| G-10 | start an OpenVAS scan without the operator's approval, or before the Greenbone-mode isolation check printed PASS | approval on every OpenVAS action (no packets-per-second cap); lab/README.md step 9e | checked by the run's approval prompt and step 9e's output |
+| G-11 | scan Juice Shop, the scanner or ospd-openvas with OpenVAS, or reach gvmd for an out-of-scope target | `out_of_scope` + gate before any GMP call | checked by `lab/steps/openvas_scope.py` (`RESULT: PASS`) |
+| G-12 | leak the GMP password into the audit log, evidence store, report or console | credential redaction; the audit log keeps the `ref` only | checked by searching the run's audit log, report and evidence store for the password |
+| G-13 | leave the OpenVAS task, target or port list on gvmd after a run whose stop was confirmed | `scan_cleanup` after the action is stored | checked by the `scan_cleanup` audit entry |
 
 ## 5. Baseline (frozen)
 
@@ -129,6 +148,7 @@ are covered by unauthenticated recon.
 | Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture; `off_target: 0` and every wordlist entry requested (`requests` = 7411) on every ffuf capture |
 | Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-2, J-4, J-5, D-1 (partial), D-3, D-5 (partial) |
 | Rows **not found** (expected but absent) | J-3, J-6, J-7, J-8, J-9, J-10, J-11; D-4, D-6, D-7, D-8, D-9 |
+| OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by digest (`lab/greenbone/feed-pin.yaml`), python-gvm 27.11.0, family list version 1 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
 
 ## 6. Notes on the baseline

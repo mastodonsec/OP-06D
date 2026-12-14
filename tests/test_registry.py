@@ -48,10 +48,10 @@ def _host_mode(monkeypatch):
 
 # --- the shipped registry ---------------------------------------------------------
 
-def test_the_shipped_registry_lists_exactly_nmap_httpx_ffuf_nuclei():
-    assert [p.name for p in SHIPPED_PLUGINS] == ["nmap", "httpx", "ffuf", "nuclei"]
-    assert REGISTRY.names == ("nmap", "httpx", "ffuf", "nuclei")
-    assert [p.plan_order for p in REGISTRY] == [10, 15, 18, 20]
+def test_the_shipped_registry_lists_exactly_nmap_httpx_ffuf_nuclei_openvas():
+    assert [p.name for p in SHIPPED_PLUGINS] == ["nmap", "httpx", "ffuf", "nuclei", "openvas"]
+    assert REGISTRY.names == ("nmap", "httpx", "ffuf", "nuclei", "openvas")
+    assert [p.plan_order for p in REGISTRY] == [10, 15, 18, 20, 30]
     assert active_registry() is REGISTRY
 
 
@@ -77,7 +77,7 @@ def test_the_registry_is_frozen():
         nmap_plugin.PLUGIN.build = DUMMY.build  # type: ignore[misc]
     with pytest.raises(TypeError):
         nmap_plugin.PLUGIN.status_causes["nmap_failed"] = "x"  # type: ignore[index]
-    assert REGISTRY.names == ("nmap", "httpx", "ffuf", "nuclei")
+    assert REGISTRY.names == ("nmap", "httpx", "ffuf", "nuclei", "openvas")
 
 
 def test_a_registry_refuses_duplicate_names_and_orders():

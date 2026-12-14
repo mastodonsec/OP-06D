@@ -10,9 +10,11 @@
   Run from the repository root:
     pwsh -File lab\check_isolation.ps1
     pwsh -File lab\check_isolation.ps1 -WithInternetControl
+    pwsh -File lab\check_isolation.ps1 -Greenbone
   which is the same as:
     uv run python lab/check_isolation.py
     uv run python lab/check_isolation.py --with-internet-control
+    uv run python lab/check_isolation.py --greenbone
 
   Exit codes: 0 = PASS, 1 = FAIL (not isolated: stop), 2 = INCONCLUSIVE,
               3 = NOT RUN (Docker is unreachable or the lab stack is not up, so
@@ -21,7 +23,8 @@
 param(
   [string]$Compose = "lab/docker-compose.yml",
   [string]$Project = "rc-lab",
-  [switch]$WithInternetControl
+  [switch]$WithInternetControl,
+  [switch]$Greenbone
 )
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -35,5 +38,6 @@ $repo = Split-Path -Parent $PSScriptRoot
 $checkArgs = @("run", "--project", $repo, "python", (Join-Path $PSScriptRoot "check_isolation.py"),
                "--compose", $Compose, "--project", $Project)
 if ($WithInternetControl) { $checkArgs += "--with-internet-control" }
+if ($Greenbone) { $checkArgs += "--greenbone" }
 & uv @checkArgs
 exit $LASTEXITCODE

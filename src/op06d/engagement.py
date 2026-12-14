@@ -312,8 +312,18 @@ class Engagement(_Frozen):
     # Credentials for long-running remote tools, by the name a plugin declares:
     # a reference and where the value is read from, never the value itself.
     tool_credentials: dict[str, ToolCredential] | None = None
+    # Settings for a plugin that takes them (ToolPlugin.check_options), by plugin
+    # name. An opt-in plugin is built and planned only when it is named here.
+    tool_options: dict[str, dict[str, Any]] | None = None
     # The values, read at load (never in model_dump, repr or the audit log).
     _credentials: dict[str, Credential] = PrivateAttr(default_factory=dict)
+    # tool_options as each plugin's check_options returned them.
+    _tool_options: dict[str, dict[str, Any]] = PrivateAttr(default_factory=dict)
+
+    def tool_options_for(self, name: str) -> dict[str, Any] | None:
+        """The checked ``tool_options`` entry for plugin ``name``, or None when it has none."""
+        options = self._tool_options.get(name)
+        return dict(options) if options is not None else None
 
     def credentials_for(self, names: tuple[str, ...]) -> dict[str, Credential]:
         """The credentials read at load under ``names`` (for the plugin that declares them)."""
@@ -377,6 +387,26 @@ class Engagement(_Frozen):
             except CredentialError as exc:
                 raise ValueError(f"tool_credentials.{name}: {exc}") from None
         self._credentials = values
+        return self
+
+    @model_validator(mode="after")
+    def _check_tool_options(self) -> Engagement:
+        from op06d.toolplugin import active_registry
+
+        checked: dict[str, dict[str, Any]] = {}
+        registry = active_registry()
+        given = frozenset(self.tool_credentials or {})
+        for name, entry in (self.tool_options or {}).items():
+            plugin = registry.get(name)
+            takes = sorted(p.name for p in registry if p.check_options is not None)
+            if plugin is None or plugin.check_options is None:
+                accepted = ", ".join(takes) or "none: no plugin in this build takes options"
+                raise ValueError(f"tool_options: no plugin named {name!r} takes options (accepted: {accepted})")
+            try:
+                checked[name] = dict(plugin.check_options(dict(entry), given))
+            except ValueError as exc:
+                raise ValueError(f"tool_options.{name}: {exc}") from None
+        self._tool_options = checked
         return self
 
     @model_validator(mode="after")
