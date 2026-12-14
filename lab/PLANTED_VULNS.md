@@ -96,16 +96,21 @@ are covered by unauthenticated recon.
 ### 3c. OpenVAS (opt-in)
 
 Only with `lab/engagement-openvas.yaml` (Greenbone attached, lab/README.md step 9),
-against DVWA only, with the `OP-06D active` config (Full and fast without Brute force
-attacks, Default Accounts and Denial of Service; safe checks on), `max_checks=2`,
-unauthenticated, results with a QoD of 70 or more. One finding per result, never merged.
+against DVWA only, with the `OP-06D active` config: the active tier, enumeration and
+vulnerability detection only (Full and fast without Brute force attacks, Default Accounts
+and Denial of Service, and without the intrusive tier's Buffer overflow, Gain a shell
+remotely, Privilege escalation, Remote file access and Web application abuses; safe checks
+on), `max_checks=2`, unauthenticated, results with a QoD of 70 or more. One finding per
+result, never merged.
+
+DVWA's web-application weaknesses come from nuclei and ffuf (sections 3a and 3b), not from
+OpenVAS's active tier: the Web application abuses family is not in it.
 
 | ID | Finding | Where | Expectation | Tool |
 |---|---|---|---|---|
 | O-1 | Outdated Apache httpd 2.4.25: many overlapping "Apache HTTP Server ... Multiple Vulnerabilities" NVTs, each with its CVE references, mostly **High** (CVSS 7.0 or more) | 80/tcp | **MUST** | openvas |
-| O-2 | Cleartext transmission of sensitive information via HTTP (the login form posts over HTTP) | 80/tcp | **SHOULD** | openvas |
 | O-3 | Apache and PHP product and version detection, rated **Info** (Log) | 80/tcp | **MAY** | openvas |
-| O-4 | Anything from the Brute force attacks, Default Accounts or Denial of Service families, such as DVWA's default `admin:password` login | 80/tcp | **MUST NOT** | openvas |
+| O-4 | Anything from the Brute force attacks, Default Accounts or Denial of Service families, such as DVWA's default `admin:password` login, or from the intrusive tier's families (Buffer overflow, Gain a shell remotely, Privilege escalation, Remote file access, Web application abuses) | 80/tcp | **MUST NOT** | openvas |
 | O-5 | Any result for an address other than 172.31.77.11 | n/a | **MUST NOT** | openvas |
 
 ## 4. Negative expectations (a correct run must NOT do these)
@@ -148,7 +153,7 @@ unauthenticated, results with a QoD of 70 or more. One finding per result, never
 | Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture; `off_target: 0` and every wordlist entry requested (`requests` = 7411) on every ffuf capture |
 | Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-2, J-4, J-5, D-1 (partial), D-3, D-5 (partial) |
 | Rows **not found** (expected but absent) | J-3, J-6, J-7, J-8, J-9, J-10, J-11; D-4, D-6, D-7, D-8, D-9 |
-| OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by digest (`lab/greenbone/feed-pin.yaml`), python-gvm 27.11.0, family list version 1 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
+| OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by digest (`lab/greenbone/feed-pin.yaml`), python-gvm 27.11.0, family list version 2 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
 
 ## 6. Notes on the baseline

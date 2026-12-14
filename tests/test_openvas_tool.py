@@ -37,6 +37,9 @@ IP = "172.31.77.11"
 OUT = "172.31.77.20"
 ENV = "OP06D_TEST_GMP_PASSWORD"
 STOP_LEAD = 6  # remote.MIN_STOP_LEAD_S: the real-time wait for an unconfirmed stop
+# Never in the OP-06D active config: the always-excluded families and the intrusive tier.
+LEFT_OUT = {"Brute force attacks", "Default Accounts", "Denial of Service", "Buffer overflow",
+            "Gain a shell remotely", "Privilege escalation", "Remote file access", "Web application abuses"}
 
 
 @pytest.fixture(autouse=True)
@@ -306,9 +309,10 @@ def test_the_config_is_full_and_fast_without_the_excluded_families(gvmd, tmp_pat
     [config_id] = _active(gvmd)
     config = gvmd.configs[config_id]
     families = set(config["families"])
-    assert not families & openvas.EXCLUDED_FAMILIES
+    assert not families & openvas.EXCLUDED_FAMILIES and not families & openvas.INTRUSIVE_FAMILIES
     assert fake_gmp.UNLISTED not in families  # a family the list does not name is not scanned
-    assert families == set(fake_gmp.base_families()) - openvas.EXCLUDED_FAMILIES - {fake_gmp.UNLISTED}
+    assert families == (set(fake_gmp.base_families()) - openvas.EXCLUDED_FAMILIES - openvas.INTRUSIVE_FAMILIES
+                        - {fake_gmp.UNLISTED})
     assert config["growing_all"] is False and not any(config["families"].values())
     [create] = gvmd.args("create_scan_config")
     assert create["config_id"] == openvas.BASE_CONFIG_ID
@@ -338,6 +342,36 @@ def test_a_matching_config_is_reused_and_a_changed_one_recreated(gvmd, tmp_path)
     assert _active(gvmd) != [second]
 
 
+def test_a_v1_config_is_replaced_by_the_v2_active_tier(gvmd, tmp_path):
+    # what family list v1 selected: the active tier plus the five intrusive families
+    v1_families = sorted(set(openvas.family_list()["families"]) - {fake_gmp.MISSING_FROM_FEED}
+                         | openvas.INTRUSIVE_FAMILIES)
+    v1 = gvmd.add_config(openvas.CONFIG_NAME, v1_families)
+    result = _box(tmp_path).scan()
+    assert v1 not in gvmd.configs and {"config_id": v1, "ultimate": True} in gvmd.args("delete_scan_config")
+    [new] = _active(gvmd)
+    assert not set(gvmd.configs[new]["families"]) & LEFT_OUT
+    assert result.findings["coverage"]["facts"]["config"]["reused"] is False
+
+
+@pytest.mark.parametrize("family", sorted(LEFT_OUT))
+def test_the_active_config_never_contains_a_left_out_family(gvmd, tmp_path, monkeypatch, family):
+    # a same-named config that matches except for one left-out family is replaced, not reused
+    families = sorted((set(fake_gmp.base_families()) - LEFT_OUT - {fake_gmp.UNLISTED}) | {family})
+    rogue = gvmd.add_config(openvas.CONFIG_NAME, families)
+    _box(tmp_path / "a").scan()
+    assert rogue not in gvmd.configs
+    # gvmd's copy keeping the family selected is refused and deleted before any task
+    gvmd2 = fake_gmp.FakeGvmd(add_on_create=family)
+    monkeypatch.setattr(openvas.OpenvasHandle, "_gvm_connect", staticmethod(gvmd2.connect))
+    result = _box(tmp_path / "b").scan()
+    assert result.status == "remote_error" and "create_task" not in gvmd2.names()
+    assert _active(gvmd2) == []
+    for config in list(gvmd.configs.values()):
+        if config["name"] == openvas.CONFIG_NAME:
+            assert not set(config["families"]) & LEFT_OUT
+
+
 def test_a_same_named_config_with_another_selection_is_never_used(gvmd, tmp_path):
     rogue = gvmd.add_config(openvas.CONFIG_NAME, ["Default Accounts", "Web Servers"])
     _box(tmp_path).scan()
@@ -351,19 +385,21 @@ def test_a_config_gvmd_creates_with_an_excluded_family_is_deleted_and_nothing_sc
     gvmd.add_on_create = "Brute force attacks"
     result = _box(tmp_path).scan()
     assert result.status == "remote_error"
-    assert "holds an excluded family" in result.findings["error"]["message"]
+    assert "holds an excluded or intrusive family" in result.findings["error"]["message"]
     assert _active(gvmd) == [] and "create_task" not in gvmd.names() and "start_task" not in gvmd.names()
 
 
-@pytest.mark.parametrize("family", sorted(openvas.EXCLUDED_FAMILIES))
-def test_a_family_list_naming_an_excluded_family_refuses_every_scan(gvmd, tmp_path, monkeypatch, family):
+@pytest.mark.parametrize("family, message", [(f, "lists excluded families") for f in sorted(openvas.EXCLUDED_FAMILIES)]
+                         + [(f, "lists intrusive families in the active tier")
+                            for f in sorted(openvas.INTRUSIVE_FAMILIES)])
+def test_a_family_list_naming_a_left_out_family_refuses_every_scan(gvmd, tmp_path, monkeypatch, family, message):
     data = json.loads(openvas.FAMILIES_FILE.read_text(encoding="utf-8"))
     data["families"] = sorted({*data["families"], family})
     bad = tmp_path / "families.json"
     bad.write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setattr(openvas, "FAMILIES_FILE", bad)
     openvas.family_list.cache_clear()
-    with pytest.raises(openvas.FamilyListError, match="lists excluded families"):
+    with pytest.raises(openvas.FamilyListError, match=message):
         openvas.family_list()
     result = _box(tmp_path).scan()
     assert not result.executed and "family_list_unavailable" in result.decision.reason
@@ -372,6 +408,8 @@ def test_a_family_list_naming_an_excluded_family_refuses_every_scan(gvmd, tmp_pa
 
 @pytest.mark.parametrize("change", [
     lambda d: d.update(excluded=["Brute force attacks"]),
+    lambda d: d.update(intrusive=["Buffer overflow"]),
+    lambda d: d.pop("intrusive"),
     lambda d: d.update(families=list(reversed(d["families"]))),
     lambda d: d.update(version="1"),
     lambda d: d.update(families=[]),
@@ -385,6 +423,15 @@ def test_a_malformed_family_list_is_refused(tmp_path, monkeypatch, change):
     openvas.family_list.cache_clear()
     with pytest.raises(openvas.FamilyListError):
         openvas.family_list()
+
+
+def test_family_list_v2_loads_with_the_active_tier_only():
+    listed = openvas.family_list()
+    assert listed["version"] == 2 and len(listed["families"]) == 55
+    assert set(listed["excluded"]) == {"Brute force attacks", "Default Accounts", "Denial of Service"}
+    assert set(listed["intrusive"]) == {"Buffer overflow", "Gain a shell remotely", "Privilege escalation",
+                                        "Remote file access", "Web application abuses"}
+    assert openvas.LEFT_OUT_FAMILIES == LEFT_OUT and not set(listed["families"]) & LEFT_OUT
 
 
 def test_the_shipped_family_list_has_no_credential_guessing_or_dos_family():
@@ -412,8 +459,9 @@ def test_scan_started_and_the_report_carry_the_config_id_families_and_hash(gvmd,
     config = facts["config"]
     assert started.parameters["config"] == "OP-06D active"
     assert config["id"] == result.findings["coverage"]["facts"]["config"]["id"]
-    assert config["families"] and config["families_sha256"] and config["family_list_version"] == 1
+    assert config["families"] and config["families_sha256"] and config["family_list_version"] == 2
     assert config["excluded"] == sorted(openvas.EXCLUDED_FAMILIES)
+    assert config["intrusive"] == sorted(openvas.INTRUSIVE_FAMILIES)
     assert facts["feeds"] == fake_gmp.FEEDS and facts["gvmd"] == fake_gmp.GVMD_VERSION
     assert facts["ports"] == [22, 80] and facts["alive_test"] == "Consider Alive" and facts["min_qod"] == 70
     lines = openvas.methodology([result.findings["coverage"]], [])
@@ -612,7 +660,11 @@ def test_the_methodology_text(gvmd, tmp_path):
     lines = openvas.methodology([result.findings["coverage"]], findings)
     text = "\n".join(lines)
     assert "Scan config OP-06D active (id config-" in text
-    assert "Full and fast without the Brute force attacks, Default Accounts, Denial of Service families" in text
+    assert ("the active tier (enumeration and vulnerability detection only): Full and fast without the families "
+            "that guess credentials or deny service (Brute force attacks, Default Accounts, Denial of Service) and "
+            "without the intrusive tier's families, whose checks try to gain access (Buffer overflow, Gain a shell "
+            "remotely, Privilege escalation, Remote file access, Web application abuses); 54 families from OP-06D's "
+            "family list version 2") in text
     assert "new NVTs and families are not added; safe checks on; virtual-host expansion off." in text
     assert f"so not scanned: {fake_gmp.UNLISTED}." in text
     assert ("Feed versions: NVT 202612130605, SCAP 202612130233, CERT 202612130154, GVMD_DATA 202612110958 "

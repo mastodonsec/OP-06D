@@ -305,7 +305,13 @@ authorization allows that third-party processing.
 **`tool_options.openvas`** and **`tool_credentials.openvas`** enable OpenVAS
 (Greenbone) for this engagement ([openvas-tool.md](openvas-tool.md)). Leave both out
 unless the rules of engagement allow a vulnerability scan: OpenVAS has no
-packets-per-second cap and can exhaust or crash fragile services. Without
+packets-per-second cap and can exhaust or crash fragile services. OP-06D runs
+OpenVAS's active tier, enumeration and vulnerability detection only, with the
+`OP-06D active` scan config. It leaves out the families that guess credentials or
+deny service (Brute force attacks, Default Accounts, Denial of Service) and the
+intrusive tier's families, whose checks try to gain access (Buffer overflow, Gain a
+shell remotely, Privilege escalation, Remote file access, Web application abuses). The
+report's Methodology names them. Without
 `tool_options.openvas` the plan has no OpenVAS step. With it, the fixed plan adds one
 OpenVAS scan per in-scope address, after nuclei, on the open TCP ports nmap found:
 

@@ -1,16 +1,22 @@
 {
-  "version": 1,
+  "version": 2,
   "base": "Full and fast",
   "excluded": [
     "Brute force attacks",
     "Default Accounts",
     "Denial of Service"
   ],
+  "intrusive": [
+    "Buffer overflow",
+    "Gain a shell remotely",
+    "Privilege escalation",
+    "Remote file access",
+    "Web application abuses"
+  ],
   "families": [
     "AIX Local Security Checks",
     "AlmaLinux Local Security Checks",
     "Amazon Linux Local Security Checks",
-    "Buffer overflow",
     "CISCO",
     "CentOS Local Security Checks",
     "Citrix Xenserver Local Security Checks",
@@ -24,7 +30,6 @@
     "Firewalls",
     "FortiOS Local Security Checks",
     "FreeBSD Local Security Checks",
-    "Gain a shell remotely",
     "General",
     "Gentoo Local Security Checks",
     "HP-UX Local Security Checks",
@@ -45,11 +50,9 @@
     "Peer-To-Peer File Sharing",
     "Policy",
     "Port scanners",
-    "Privilege escalation",
     "Product detection",
     "RPC",
     "Red Hat Local Security Checks",
-    "Remote file access",
     "Rocky Linux Local Security Checks",
     "SMTP problems",
     "SNMP",
@@ -63,7 +66,6 @@
     "Useless services",
     "VMware Local Security Checks",
     "Web Servers",
-    "Web application abuses",
     "Windows",
     "Windows : Microsoft Bulletins",
     "openSUSE Local Security Checks"

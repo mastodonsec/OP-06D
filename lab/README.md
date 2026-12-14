@@ -695,8 +695,10 @@ scan of DVWA takes about 6 minutes; the whole run about 10.
 The report is in `lab/captures/openvas/` (take ownership first, as in step 7). In it:
 
 - **Methodology** has an `openvas` heading: the scan config `OP-06D active` with its id,
-  its family list version and SHA-256, the excluded families (Brute force attacks,
-  Default Accounts, Denial of Service), the families of this feed the list does not
+  its family list version and SHA-256, the families the active tier leaves out (Brute
+  force attacks, Default Accounts and Denial of Service; and the intrusive tier's Buffer
+  overflow, Gain a shell remotely, Privilege escalation, Remote file access and Web
+  application abuses), the families of this feed the list does not
   name, the four feed versions, `max_hosts=1, max_checks=2`, the QoD threshold (70) and
   severity bands, and the Greenbone Community Feed's ODbL notice (and the CERT-Bund and
   DFN-CERT notices when their advisories appear).

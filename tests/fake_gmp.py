@@ -35,13 +35,14 @@ def _listed() -> list[str]:
 
 
 # Full and fast in this fake feed: the listed families but one, the excluded
-# ones, and one the list does not name.
+# and intrusive ones, and one the list does not name.
 MISSING_FROM_FEED = "IT-Grundschutz-deprecated"
 UNLISTED = "Credentials"
 
 
 def base_families() -> list[str]:
-    return sorted([f for f in _listed() if f != MISSING_FROM_FEED] + sorted(openvas.EXCLUDED_FAMILIES) + [UNLISTED])
+    return sorted([f for f in _listed() if f != MISSING_FROM_FEED] + sorted(openvas.EXCLUDED_FAMILIES)
+                  + sorted(openvas.INTRUSIVE_FAMILIES) + [UNLISTED])
 
 
 @dataclass

@@ -15,8 +15,11 @@ run's port scans found there (``open_ports_from_run``):
   Otherwise the action fails with ``OpenVAS not ready: <why>``; it does not
   wait.
 * **Scan config.** ``OP-06D active``: a copy of Full and fast with only the
-  families of the versioned list ``openvas_families.json`` (never Brute force
-  attacks, Default Accounts or Denial of Service), new NVTs and families not
+  active tier's families of the versioned list ``openvas_families.json``:
+  enumeration and vulnerability detection only. Never Brute force attacks,
+  Default Accounts or Denial of Service, and not the intrusive tier (Buffer
+  overflow, Gain a shell remotely, Privilege escalation, Remote file access,
+  Web application abuses). New NVTs and families not
   added (growing off), safe checks on and virtual-host expansion off. An
   existing config of that name is reused when its families and settings hash
   to the same value, and replaced otherwise. Its id, families and hash go
@@ -86,8 +89,15 @@ ENDED_STATES = frozenset({"Done", "Stopped", "Interrupted"})
 FEED_TYPES = ("NVT", "SCAP", "CERT", "GVMD_DATA")
 
 FAMILIES_FILE = Path(__file__).with_name("openvas_families.json")
-# Families that guess credentials or aim to take a service down: never in the config.
+# Families that guess credentials or aim to take a service down: never in any config.
 EXCLUDED_FAMILIES = frozenset({"Brute force attacks", "Default Accounts", "Denial of Service"})
+# The intrusive tier: families whose checks try to gain access (overflows, shells,
+# privilege escalation, file access, web-application attacks). Not in the active
+# tier's config, and not selectable here.
+INTRUSIVE_FAMILIES = frozenset({"Buffer overflow", "Gain a shell remotely", "Privilege escalation",
+                                "Remote file access", "Web application abuses"})
+# Never in the OP-06D active config.
+LEFT_OUT_FAMILIES = EXCLUDED_FAMILIES | INTRUSIVE_FAMILIES
 
 ODBL_NOTICE = ("Contains information from the Greenbone Community Feed, made available under the "
                "Open Database License (ODbL) v1.0: https://opendatacommons.org/licenses/odbl/1-0/")
@@ -104,8 +114,9 @@ class FamilyListError(ValueError):
 
 @functools.lru_cache(maxsize=1)
 def family_list() -> dict[str, Any]:
-    """The versioned family list, checked: a version, the families (sorted,
-    unique) and the excluded ones, none of which may be listed."""
+    """The versioned family list, checked: a version, the active tier's
+    families (sorted, unique), the always-excluded families and the intrusive
+    tier's families, none of which may be listed among the active ones."""
     try:
         data = json.loads(FAMILIES_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -120,10 +131,18 @@ def family_list() -> dict[str, Any]:
     excluded = set(data.get("excluded") or [])
     if excluded != EXCLUDED_FAMILIES:
         raise FamilyListError(f"{FAMILIES_FILE.name}: excluded must be exactly {sorted(EXCLUDED_FAMILIES)}")
+    intrusive = set(data.get("intrusive") or [])
+    if intrusive != INTRUSIVE_FAMILIES:
+        raise FamilyListError(f"{FAMILIES_FILE.name}: intrusive must be exactly {sorted(INTRUSIVE_FAMILIES)}")
     listed = sorted(set(families) & EXCLUDED_FAMILIES)
     if listed:
         raise FamilyListError(f"{FAMILIES_FILE.name} lists excluded families: {', '.join(listed)}")
-    return {"version": version, "families": tuple(families), "excluded": tuple(sorted(excluded))}
+    listed = sorted(set(families) & INTRUSIVE_FAMILIES)
+    if listed:
+        raise FamilyListError(f"{FAMILIES_FILE.name} lists intrusive families in the active tier: "
+                              f"{', '.join(listed)}")
+    return {"version": version, "families": tuple(families), "excluded": tuple(sorted(excluded)),
+            "intrusive": tuple(sorted(intrusive))}
 
 
 def config_hash(families: Sequence[str], growing: bool, preferences: Mapping[str, str]) -> str:
@@ -340,7 +359,7 @@ class OpenvasTool:
     description = (
         "OpenVAS (Greenbone) vulnerability scan of the target's address on the open TCP ports nmap "
         "found there earlier in this run, with the OP-06D active scan config (no credential guessing, "
-        "no denial-of-service checks, safe checks on). It takes no parameters and runs only as a step "
+        "no denial-of-service checks, no checks that try to gain access, safe checks on). It takes no parameters and runs only as a step "
         "of the fixed plan."
     )
     risk = Risk.ACTIVE_RECON
@@ -494,7 +513,7 @@ class OpenvasHandle(RemoteHandle):
 
     def _ensure_config(self, gmp: Any, base: ET.Element) -> dict[str, Any]:
         """The ``OP-06D active`` config: reused when its families and settings
-        hash to the list's, otherwise (re)created. Never one with an excluded family."""
+        hash to the list's, otherwise (re)created. Never one with an excluded or intrusive family."""
         listed = family_list()
         in_base = set(config_state(base)["families"]) | {
             _text(f.find("name"), 200) for f in base.findall("families/family")}
@@ -504,8 +523,9 @@ class OpenvasHandle(RemoteHandle):
         target_hash = config_hash(wanted, False, SCANNER_PREFERENCES)
         facts = {"name": CONFIG_NAME, "families": wanted, "families_sha256": target_hash,
                  "family_list_version": listed["version"], "excluded": list(listed["excluded"]),
+                 "intrusive": list(listed["intrusive"]),
                  "not_in_feed": sorted(set(listed["families"]) - in_base),
-                 "not_listed": sorted(in_base - set(listed["families"]) - EXCLUDED_FAMILIES),
+                 "not_listed": sorted(in_base - set(listed["families"]) - LEFT_OUT_FAMILIES),
                  **SCANNER_PREFERENCES}
         found = _xml(gmp.get_scan_configs(filter_string=f'name="{CONFIG_NAME}" rows=-1', details=True),
                      "get_scan_configs")
@@ -513,13 +533,13 @@ class OpenvasHandle(RemoteHandle):
             if _text(config.find("name"), 200) != CONFIG_NAME:
                 continue
             state = config_state(config)
-            if (not set(state["families"]) & EXCLUDED_FAMILIES
+            if (not set(state["families"]) & LEFT_OUT_FAMILIES
                     and config_hash(state["families"], state["growing"], state["preferences"]) == target_hash):
                 return {**facts, "id": state["id"], "reused": True}
             _xml(gmp.delete_scan_config(state["id"], ultimate=True), "delete_scan_config")
         config_id = _xml(gmp.create_scan_config(
             BASE_CONFIG_ID, CONFIG_NAME,
-            comment=f"OP-06D: Full and fast without {', '.join(sorted(EXCLUDED_FAMILIES))}; "
+            comment=f"OP-06D active tier: Full and fast without {', '.join(sorted(LEFT_OUT_FAMILIES))}; "
                     f"family list v{listed['version']}; sha256 {target_hash}"), "create_scan_config").get("id")
         if not config_id:
             raise GmpError("create_scan_config: gvmd returned no config id")
@@ -532,8 +552,8 @@ class OpenvasHandle(RemoteHandle):
                      "modify_scan_config_set_scanner_preference")
             made = _xml(gmp.get_scan_config(config_id), "get_scan_config").find("config")
             state = config_state(made) if made is not None else None
-            if state is None or set(state["families"]) & EXCLUDED_FAMILIES:
-                raise GmpError(f"the new {CONFIG_NAME} config holds an excluded family")
+            if state is None or set(state["families"]) & LEFT_OUT_FAMILIES:
+                raise GmpError(f"the new {CONFIG_NAME} config holds an excluded or intrusive family")
             if config_hash(state["families"], state["growing"], state["preferences"]) != target_hash:
                 raise GmpError(f"the new {CONFIG_NAME} config is not the family list's selection")
         except Exception:
@@ -675,7 +695,7 @@ def normalize_openvas(findings: object, *, provenance: Provenance, in_scope=None
             "engagement's max_rps), but the request rate itself was not capped."), dict(limits)))
         issues.append(tool_issue(MAY_DISRUPT, (
             "OpenVAS's active checks can exhaust or crash fragile services, even with safe checks on and "
-            "without the denial-of-service and credential-guessing families.")))
+            "without the denial-of-service, credential-guessing and intrusive-tier families.")))
     err = findings.get("error") if isinstance(findings.get("error"), dict) else {}
     if "OpenVAS not ready" in str(err.get("message") or ""):
         issues.append(tool_issue(NOT_READY, str(err["message"]), {"code": err.get("code")}))
@@ -732,9 +752,13 @@ def methodology(coverages: list[Mapping[str, Any]], findings: list[Any]) -> list
     config = facts.get("config") if isinstance(facts.get("config"), dict) else {}
     lines: list[str] = []
     if config:
+        excluded = config.get("excluded") or sorted(EXCLUDED_FAMILIES)
+        intrusive = config.get("intrusive") or sorted(INTRUSIVE_FAMILIES)
         lines.append(
-            f"Scan config {config.get('name', CONFIG_NAME)} (id {config.get('id')}): Full and fast without the "
-            f"{', '.join(config.get('excluded') or sorted(EXCLUDED_FAMILIES))} families; "
+            f"Scan config {config.get('name', CONFIG_NAME)} (id {config.get('id')}), the active tier "
+            "(enumeration and vulnerability detection only): Full and fast without the families that guess "
+            f"credentials or deny service ({', '.join(excluded)}) and without the intrusive tier's families, "
+            f"whose checks try to gain access ({', '.join(intrusive)}); "
             f"{len(config.get('families') or [])} families from OP-06D's family list version "
             f"{config.get('family_list_version')} (sha256 {config.get('families_sha256')}); new NVTs and families "
             f"are not added; safe checks {'on' if config.get('safe_checks') == 'yes' else 'off'}; virtual-host "

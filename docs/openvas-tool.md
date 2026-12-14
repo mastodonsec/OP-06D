@@ -117,23 +117,34 @@ scan config stays for the next run.
 
 ## The scan config: OP-06D active
 
-`OP-06D active` is a copy of Full and fast with:
+`OP-06D active` is the active tier: enumeration and vulnerability detection
+only. It is a copy of Full and fast with:
 
-- **Only the families on OP-06D's family list**,
+- **Only the active tier's families on OP-06D's family list**,
   [`openvas_families.json`](../src/op06d/plugins/openvas_families.json): a
-  versioned, sorted list. It never names Brute force attacks, Default Accounts
-  or Denial of Service: the plugin refuses a list that does, and refuses every
-  scan while it does (`family_list_unavailable`). A family in the feed that the
-  list does not name is not scanned, and the report names it.
+  versioned, sorted list (version 2). Two sets of families are left out, and
+  the list names them separately:
+
+  | Set | Families | Why they are left out |
+  |---|---|---|
+  | `excluded` | Brute force attacks, Default Accounts, Denial of Service | no credential guessing and no denial of service, in any tier |
+  | `intrusive` | Buffer overflow, Gain a shell remotely, Privilege escalation, Remote file access, Web application abuses | their checks try to gain access: overflows, shells, privilege escalation, reading files, attacking web applications |
+
+  The intrusive set cannot be selected. The plugin refuses a list whose active
+  families name any of the eight, and refuses every scan while it does
+  (`family_list_unavailable`). A family in the feed that the list does not
+  name at all is not scanned either, and the report names it.
 - **Growing off**: no NVT or family the feed adds later is switched on.
 - **Safe checks on** (`safe_checks`), **virtual-host expansion off**
   (`expand_vhosts`).
 
 The families, the growing setting and those two preferences hash to the
 config's SHA-256. An existing config named `OP-06D active` is reused when its
-hash matches and it holds no excluded family; otherwise it is deleted and
-created again. After creating it, the plugin reads it back and refuses to scan
-with it if it holds an excluded family or does not hash to the list's value.
+hash matches and it holds none of the eight left-out families; otherwise it is
+deleted and created again, so a config built from an earlier family list
+version is replaced on the next run. After creating it, the plugin reads it
+back and refuses to scan with it if it holds a left-out family or does not
+hash to the list's value.
 
 The config id, its families, the hash and the family list version go into
 `scan_started` and the report's Methodology.
@@ -201,7 +212,8 @@ stop it again, through the same socket and credential. Its answers are
 
 **Methodology** has an `openvas` heading with:
 
-- the scan config: name, id, the excluded families, the number of families,
+- the scan config: name, id, that it is the active tier, the families left
+  out (the excluded and the intrusive ones, by name), the number of families,
   the family list version and its SHA-256, growing off, safe checks and
   virtual-host expansion;
 - the families in this feed's Full and fast that the list does not name;
