@@ -533,6 +533,17 @@ def _coverage_detail(findings: object) -> str:
     return f" templates_loaded={shown}" + (" coverage_warning" if findings.get("coverage_warning") else "")
 
 
+def _remote_error_detail(findings: object) -> str:
+    """``; error: <message>``, the end of the audit entry of a remote action
+    that failed (the message is already scrubbed and bounded by
+    op06d.remote); empty otherwise."""
+    error = findings.get("error") if isinstance(findings, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str) or not message:
+        return ""
+    return f"; error: {clip(' '.join(message.split()), 400)}"
+
+
 def _ports_from_run(tool: object) -> str:
     """The tool's ``open_ports_from_run`` text, or "" for a tool that does not
     take its ports from the run."""
@@ -1109,7 +1120,7 @@ class GatedToolbox:
                 except Exception:
                     pass  # the console never stops an action
             started = self.__gate.now()
-            remote_detail = ""
+            remote_detail = remote_error = ""
             after_store: Callable[[], None] | None = None
             with interrupt.deadline_guard(budget) as guard:  # the hard backstop
                 if remote_run is not None:
@@ -1121,12 +1132,14 @@ class GatedToolbox:
                         after_store = functools.partial(remote.cleanup, remote_run, ended)
                         remote_detail = (f" remote_task={ended.task_id or 'none'}"
                                          + (" partial" if ended.partial else ""))
+                        remote_error = _remote_error_detail(ended.findings)
                     except Exception as exc:
                         message = remote.error_text(exc)
                         produced = ToolOutput(
                             {"status": "error", "error": {"code": "tool_exception", "message": message}},
                             raw=f"tool error: {message}", status="error",
                         )
+                        remote_error = f"; error: {clip(message, 400)}"
                 else:
                     try:
                         produced = tool.run(scan_target, dict(action.parameters), hostname=hostname,
@@ -1176,7 +1189,8 @@ class GatedToolbox:
                        + (f" {_audit_facts(tool)}" if _audit_facts(tool) else "")
                        + f" deadline={deadline.isoformat()} seconds_left={max(0, int(budget))}"
                        + _coverage_detail(findings)
-                       + (" flagged" if sanitized.flagged else ""),
+                       + (" flagged" if sanitized.flagged else "")
+                       + remote_error,
             )
         except AuditError:
             recorded = False

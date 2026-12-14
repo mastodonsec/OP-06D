@@ -96,11 +96,12 @@ are covered by unauthenticated recon.
 ### 3c. OpenVAS (opt-in)
 
 Only with `lab/engagement-openvas.yaml` (Greenbone attached, lab/README.md step 9),
-against DVWA only, with the `OP-06D active` config: the active tier, enumeration and
-vulnerability detection only (Full and fast without Brute force attacks, Default Accounts
-and Denial of Service, and without the intrusive tier's Buffer overflow, Gain a shell
-remotely, Privilege escalation, Remote file access and Web application abuses; safe checks
-on), `max_checks=2`, unauthenticated, results with a QoD of 70 or more. One finding per
+against DVWA only, with the `OP-06D active v2 <short hash>` config: the active tier,
+enumeration and vulnerability detection only (Full and fast without Brute force attacks,
+Default Accounts and Denial of Service, and without the intrusive tier's Buffer overflow,
+Gain a shell remotely, Privilege escalation, Remote file access and Web application
+abuses; each listed family the feed has selected whole and growing, no new families; safe
+checks on), `max_checks=2`, unauthenticated, results with a QoD of 70 or more. One finding per
 result, never merged.
 
 DVWA's web-application weaknesses come from nuclei and ffuf (sections 3a and 3b), not from
@@ -153,7 +154,7 @@ OpenVAS's active tier: the Web application abuses family is not in it.
 | Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture; `off_target: 0` and every wordlist entry requested (`requests` = 7411) on every ffuf capture |
 | Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-2, J-4, J-5, D-1 (partial), D-3, D-5 (partial) |
 | Rows **not found** (expected but absent) | J-3, J-6, J-7, J-8, J-9, J-10, J-11; D-4, D-6, D-7, D-8, D-9 |
-| OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by digest (`lab/greenbone/feed-pin.yaml`), python-gvm 27.11.0, family list version 2 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
+| OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by the digests frozen on the lab host (`lab/greenbone/freeze_feed.py`, git-ignored `feed-pin.local.yaml`), python-gvm 27.11.0, family list version 2 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
 
 ## 6. Notes on the baseline

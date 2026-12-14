@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The Greenbone (OpenVAS) lab: lab/check_isolation.py --greenbone with docker
 mocked, the Python-only probe that runs inside ospd-openvas, the compose
-overlays, the pinned compose download and the OpenVAS lab engagement."""
+overlays, the pinned compose download, the per-host feed freeze and the
+OpenVAS lab engagement."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ sys.path.insert(0, str(GREENBONE))
 
 import check_isolation as ci  # noqa: E402
 import fetch_compose  # noqa: E402
+import freeze_feed  # noqa: E402
 import isolation_probe as probe  # noqa: E402
 from test_lab_check_isolation import FakeDocker, _healthy  # noqa: E402
 
@@ -253,14 +255,77 @@ FEED_IMAGES = {"vulnerability-tests", "notus-data", "scap-data", "cert-bund-data
                "report-formats", "gpg-data"}
 
 
-def test_feed_pin_pins_every_feed_image_by_digest():
-    services = _yaml("feed-pin.yaml")["services"]
-    assert set(services) == FEED_IMAGES
+class FakeDockerImages:
+    """``docker pull`` and ``docker image inspect`` for the feed freeze, with no docker."""
+
+    def __init__(self, pulled: dict[str, str], upstream: dict[str, str] | None = None) -> None:
+        self.pulled, self.upstream, self.calls = dict(pulled), dict(upstream or {}), []
+
+    def __call__(self, args):
+        self.calls.append(list(args))
+        name = args[-1].rsplit("/", 1)[1]
+        if args[0] == "pull":
+            if name not in self.upstream:
+                return subprocess.CompletedProcess(args, 1, "", "manifest unknown")
+            self.pulled[name] = self.upstream[name]
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if name not in self.pulled:
+            return subprocess.CompletedProcess(args, 1, "[]", f"Error: No such image: {args[-1]}")
+        refs = [f"{freeze_feed.repo(name)}@{self.pulled[name]}", f"mirror.example/{name}@sha256:{'0' * 64}"]
+        return subprocess.CompletedProcess(args, 0, json.dumps(refs), "")
+
+
+def _digest(name: str, salt: str = "") -> str:
+    return "sha256:" + hashlib.sha256((name + salt).encode()).hexdigest()
+
+
+def test_freeze_pins_every_feed_image_to_the_digest_pulled_on_this_host(tmp_path):
+    images = FakeDockerImages({n: _digest(n) for n in FEED_IMAGES})
+    out = tmp_path / "feed-pin.local.yaml"
+    assert freeze_feed.main([], run=images, out=out) == 0
+    services = yaml.safe_load(out.read_text(encoding="utf-8"))["services"]
+    assert set(services) == FEED_IMAGES == set(freeze_feed.FEED_IMAGES)
     for name, svc in services.items():
-        image = svc["image"]
-        assert image.startswith(f"registry.community.greenbone.net/community/{name}@sha256:")
-        assert len(image.rsplit("@sha256:", 1)[1]) == 64
-        assert set(svc) == {"image"}
+        assert svc == {"image": f"registry.community.greenbone.net/community/{name}@{_digest(name)}"}
+    assert not [c for c in images.calls if c[0] == "pull"]
+
+
+def test_freeze_writes_nothing_when_an_image_is_not_on_this_host(tmp_path, capsys):
+    images = FakeDockerImages({n: _digest(n) for n in FEED_IMAGES if n != "gpg-data"})
+    out = tmp_path / "feed-pin.local.yaml"
+    assert freeze_feed.main([], run=images, out=out) == 1
+    assert not out.exists() and "MISSING on this host: gpg-data" in capsys.readouterr().out
+
+
+def test_freeze_with_pull_takes_the_current_upstream_images(tmp_path):
+    images = FakeDockerImages({n: _digest(n) for n in FEED_IMAGES}, upstream={n: _digest(n, "new") for n in FEED_IMAGES})
+    out = tmp_path / "feed-pin.local.yaml"
+    assert freeze_feed.main(["--pull"], run=images, out=out) == 0
+    assert [c for c in images.calls if c[0] == "pull"] == [["pull", freeze_feed.repo(n)] for n in freeze_feed.FEED_IMAGES]
+    services = yaml.safe_load(out.read_text(encoding="utf-8"))["services"]
+    assert all(svc["image"].endswith(_digest(n, "new")) for n, svc in services.items())
+
+
+def test_freeze_with_a_failed_pull_writes_nothing(tmp_path):
+    images = FakeDockerImages({n: _digest(n) for n in FEED_IMAGES}, upstream={})
+    out = tmp_path / "feed-pin.local.yaml"
+    assert freeze_feed.main(["--pull"], run=images, out=out) == 1 and not out.exists()
+
+
+def test_the_repository_carries_no_feed_image_digests():
+    assert not (GREENBONE / "feed-pin.yaml").exists()
+    tracked = subprocess.run(["git", "ls-files", "lab", "docs", "README.md", "examples"], cwd=ROOT,
+                             capture_output=True, text=True, check=True).stdout.split()
+    for rel in tracked:
+        text = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        for name in FEED_IMAGES:
+            assert f"community/{name}@sha256:" not in text, rel
+
+
+def test_the_local_feed_pin_is_git_ignored():
+    lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "lab/greenbone/feed-pin.local.yaml" in lines
+    assert freeze_feed.OUT == GREENBONE / "feed-pin.local.yaml"
 
 
 def test_the_scanner_overlay_mounts_gvmds_socket_read_only_and_adds_no_network():

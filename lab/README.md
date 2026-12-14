@@ -479,13 +479,13 @@ The hosted (Anthropic) mode, the API key handling and what `check` proves:
 
 This attaches Greenbone's OpenVAS scanner to the lab and runs an OpenVAS scan of DVWA
 through the gate. Greenbone is its own stack, Greenbone's Community Edition, run from
-Greenbone's unmodified compose file with four small OP-06D overlays in
-[`greenbone/`](greenbone/):
+Greenbone's unmodified compose file with three small OP-06D overlays in
+[`greenbone/`](greenbone/) and one written on your host:
 
 | Overlay | Applies to | Does |
 |---|---|---|
 | `vt-metadata.yaml` | Greenbone | gvmd keeps the VT metadata OP-06D reads |
-| `feed-pin.yaml` | Greenbone | the feed data images, including `gpg-data`, pinned by digest |
+| `feed-pin.local.yaml` | Greenbone | the eight feed data images, including `gpg-data`, pinned to the digests pulled on this host; written by `freeze_feed.py` (9b), git-ignored |
 | `lab-attach.yaml` | Greenbone | `ospd-openvas` (the scanner that sends the packets) on `rc-lab_labnet` only, at 172.31.77.30, IPv6 off; `gvmd` on no network |
 | `scanner-gvmd-socket.yaml` | the lab | gvmd's socket volume mounted read-only into the OP-06D scanner at `/run/gvmd` |
 
@@ -535,20 +535,40 @@ bash (Kali):
 docker compose -f lab/docker-compose.yml up -d
 ```
 
-Pull Greenbone's images (internet needed; about 9 GB the first time):
+The first time on this host, and whenever you want newer feed data, pull Greenbone's
+images with the upstream tags (internet needed; about 9 GB the first time):
 
 bash (Kali):
 
 ```bash
-docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml pull
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml pull
 ```
+
+Then freeze the feed: pin the eight feed data images to the digests just pulled, so every
+later run on this host loads the same feed data. Greenbone removes old feed images from
+its registry within days, so the repository carries no digests; each host keeps its own.
+
+bash (Kali):
+
+```bash
+uv run python lab/greenbone/freeze_feed.py
+```
+
+**Expected output:** `wrote .../lab/greenbone/feed-pin.local.yaml` and one line per feed
+image with its digest. `MISSING on this host: ...` means an image was not pulled: nothing
+was written; run the pull again. Every Greenbone command from here on uses
+`-f lab/greenbone/feed-pin.local.yaml`; on a later session, skip the pull and the freeze
+and start Greenbone below. To refresh the feed later, pull and freeze again (or run
+`freeze_feed.py --pull`, which pulls the current upstream feed images itself), then
+start Greenbone again. The report's Methodology names the feed versions gvmd reports for
+each run.
 
 Start Greenbone with the overlays:
 
 bash (Kali):
 
 ```bash
-docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml up -d
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml up -d
 ```
 
 **Expected output:** each Greenbone container reported as started (the feed data
@@ -580,7 +600,7 @@ Set it as gvmd's `admin` password:
 bash (Kali):
 
 ```bash
-docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml exec -u gvmd gvmd gvmd --user=admin --new-password="$(cat lab/captures/gmp-password)"
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml exec -u gvmd gvmd gvmd --user=admin --new-password="$(cat lab/captures/gmp-password)"
 ```
 
 **Expected output:** nothing; exit status 0. If gvmd is still starting, wait a minute
@@ -671,7 +691,7 @@ plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
 [1/5] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [2/5] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [3/5] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/5] nuclei dvwa.lab defaults risk=ACTIVE_RECON: allowed
+[4/5] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
 [5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: needs approval (openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1)
 5 actions: 4 allowed, 1 need approval, 0 refused, 0 denied at the gate
 ```
@@ -694,22 +714,25 @@ scan of DVWA takes about 6 minutes; the whole run about 10.
 
 The report is in `lab/captures/openvas/` (take ownership first, as in step 7). In it:
 
-- **Methodology** has an `openvas` heading: the scan config `OP-06D active` with its id,
-  its family list version and SHA-256, the families the active tier leaves out (Brute
-  force attacks, Default Accounts and Denial of Service; and the intrusive tier's Buffer
-  overflow, Gain a shell remotely, Privilege escalation, Remote file access and Web
-  application abuses), the families of this feed the list does not
-  name, the four feed versions, `max_hosts=1, max_checks=2`, the QoD threshold (70) and
-  severity bands, and the Greenbone Community Feed's ODbL notice (and the CERT-Bund and
-  DFN-CERT notices when their advisories appear).
+- **Methodology** has an `openvas` heading: the scan config `OP-06D active v2 <short
+  hash>` with its id and whether it was reused or created for this run, its family list
+  version and SHA-256, the families the active tier leaves out (Brute force attacks,
+  Default Accounts and Denial of Service; and the intrusive tier's Buffer overflow, Gain
+  a shell remotely, Privilege escalation, Remote file access and Web application
+  abuses), that each family is selected whole and growing with no new families added,
+  that safe checks on and virtual-host expansion off were set over GMP when the config
+  was created and that gvmd does not report them back, the families of this feed the
+  list does not name, the four feed versions, `max_hosts=1, max_checks=2`, the QoD
+  threshold (70) and severity bands, and the Greenbone Community Feed's ODbL notice (and
+  the CERT-Bund and DFN-CERT notices when their advisories appear).
 - **Findings** has one OpenVAS finding per result, never merged. DVWA's outdated Apache
   2.4.25 gives many overlapping High findings, each with its CVEs, CVSS, QoD, NVT and
   solution. [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) lists what to expect.
-- **Limitations & Notes** has `openvas_rate_not_capped` and `openvas_may_disrupt`.
+- **Limitations & Notes** has `openvas_rate_not_capped` and `openvas_may_disrupt`. If the
+  scan did not run, it has `openvas_not_run` with gvmd's answer instead.
 - The audit log has `scan_started` (with the feed versions and the config), the
   `scan_progress` entries, `scan_finished`, `action_executed` and `scan_cleanup`: after
-  the run, the task, target and port list are gone from gvmd; the `OP-06D active` config
-  stays.
+  the run, the task, target and port list are gone from gvmd; the scan config stays.
 
 ### 9j. Tear down
 
@@ -718,7 +741,7 @@ Take Greenbone down first: ospd-openvas is attached to the lab network.
 bash (Kali):
 
 ```bash
-docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml down
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml down
 ```
 
 Then the lab (step 10). Greenbone's volumes, with the loaded feed data, stay for the next

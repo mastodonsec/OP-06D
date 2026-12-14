@@ -92,7 +92,7 @@ OpenVAS not ready: <why>; wait for the feed and VT load to finish and run again
 ```
 
 It does not wait and creates nothing on gvmd. The report lists it under
-`openvas_not_ready`. After Greenbone starts, or after ospd-openvas restarts,
+`openvas_not_run`. After Greenbone starts, or after ospd-openvas restarts,
 the VTs take several minutes to load (3 to 7 minutes in the lab); a scan
 created meanwhile would only queue.
 
@@ -104,7 +104,7 @@ For one action:
 |---|---|
 | Port list | exactly the open TCP ports, `T:22,80,...` |
 | Target | exactly the pinned address; alive test `Consider Alive` (no ping first); reverse lookups off; port list above |
-| Task | the `OP-06D active` scan config, Greenbone's OpenVAS scanner, `max_hosts` and `max_checks` from the rate mapping, not added to assets |
+| Task | the active tier's scan config (below), Greenbone's OpenVAS scanner, `max_hosts` and `max_checks` from the rate mapping, not added to assets |
 
 Each is named `OP-06D <address> <random id>`.
 
@@ -115,10 +115,39 @@ and `scan_cleanup` says so. After a stop gvmd did not confirm, nothing is
 deleted: the task may still be running, and `op06d runs --close` needs it. The
 scan config stays for the next run.
 
-## The scan config: OP-06D active
+## Failures
 
-`OP-06D active` is the active tier: enumeration and vulnerability detection
-only. It is a copy of Full and fast with:
+When a GMP call fails, the action's error is the call's name and gvmd's
+status and status text, for example:
+
+```
+the remote task could not be created: GmpError: modify_scan_config_set_family_selection: gvmd answered 400 <gvmd's status text>
+```
+
+gvmd's text is cut to one line of at most 200 characters, and the GMP
+password never appears in it. A connection or login failure, a `NotReady`
+answer and a scan config refused as below are recorded the same way. The
+error is in:
+
+- the action's output, as `error.message`, and its coverage record in the
+  evidence store, as `error`;
+- the audit log's `action_executed` entry, at the end of its reason
+  (`; error: <message>`);
+- the report's Limitations & Notes: `openvas_not_run` when the scan never
+  started (`The OpenVAS scan of <address> did not run: <message>.`), and
+  `openvas_failed` when it failed after it started, with the results read
+  before the failure kept and marked partial.
+
+## The scan config
+
+The active tier's scan config is named
+
+```
+OP-06D active v<family list version> <first 8 hex digits of its SHA-256>
+```
+
+for example `OP-06D active v2 1a2b3c4d`. It is enumeration and vulnerability
+detection only: a copy of Full and fast with:
 
 - **Only the active tier's families on OP-06D's family list**,
   [`openvas_families.json`](../src/op06d/plugins/openvas_families.json): a
@@ -133,20 +162,36 @@ only. It is a copy of Full and fast with:
   The intrusive set cannot be selected. The plugin refuses a list whose active
   families name any of the eight, and refuses every scan while it does
   (`family_list_unavailable`). A family in the feed that the list does not
-  name at all is not scanned either, and the report names it.
-- **Growing off**: no NVT or family the feed adds later is switched on.
-- **Safe checks on** (`safe_checks`), **virtual-host expansion off**
-  (`expand_vhosts`).
+  name at all is not scanned either, and the report names it. A listed
+  family the feed does not have is left out of the config.
+- **Each family whole and growing**: every listed family is selected with all
+  its VTs and growing, so new VTs the feed adds to a listed family are
+  included, as in Full and fast. **No new families**: a family the feed adds
+  later is never switched on.
+- **Safe checks on** (`safe_checks=yes`), **virtual-host expansion off**
+  (`expand_vhosts=no`), set over GMP when the config is created. A non-2xx
+  answer to either is an error. gvmd does not report scanner preferences back
+  over GMP, so they are not read back and not part of the hash.
 
-The families, the growing setting and those two preferences hash to the
-config's SHA-256. An existing config named `OP-06D active` is reused when its
-hash matches and it holds none of the eight left-out families; otherwise it is
-deleted and created again, so a config built from an earlier family list
-version is replaced on the next run. After creating it, the plugin reads it
-back and refuses to scan with it if it holds a left-out family or does not
-hash to the list's value.
+The selected families, that every one of them grows, and that no new families
+are added hash to the config's SHA-256, which is in its name. For each action
+the plugin:
 
-The config id, its families, the hash and the family list version go into
+1. Reuses a config of exactly that name when gvmd reports exactly those
+   families selected, every one growing, new families off, and none of the
+   eight left-out families.
+2. Refuses the scan when a config of exactly that name exists and fails that
+   check. The error names the config, its id and what differs; OP-06D does
+   not change or delete it. Delete or rename it in Greenbone, then run again.
+3. Otherwise creates the config, sets its families and the two scanner
+   preferences, reads it back and runs the same check. If any step fails, it
+   deletes the config it has just created and the action fails.
+
+Configs with any other name, including `OP-06D active` configs of another
+family list version or selection, are neither used nor touched. The only
+config OP-06D ever deletes is one it has just created in that action.
+
+The config's name, id, families, hash and family list version go into
 `scan_started` and the report's Methodology.
 
 ## Load and approval
@@ -212,10 +257,13 @@ stop it again, through the same socket and credential. Its answers are
 
 **Methodology** has an `openvas` heading with:
 
-- the scan config: name, id, that it is the active tier, the families left
-  out (the excluded and the intrusive ones, by name), the number of families,
-  the family list version and its SHA-256, growing off, safe checks and
-  virtual-host expansion;
+- the scan config: its full name and id, whether it was reused or created
+  for this run, that it is the active tier, the families left out (the
+  excluded and the intrusive ones, by name), the number of families, the
+  family list version and its SHA-256, that each family is selected whole and
+  growing and no new families are added;
+- safe checks on and virtual-host expansion off, set over GMP when the config
+  was created, and that gvmd does not report them back;
 - the families in this feed's Full and fast that the list does not name;
 - the feed versions gvmd reported (NVT, SCAP, CERT, GVMD_DATA) and gvmd's
   version;
@@ -228,7 +276,7 @@ stop it again, through the same socket and credential. Its answers are
 **Assessment coverage**, per action:
 
 ```
-172.31.77.11, openvas: OpenVAS scan of 172.31.77.11 on TCP port(s) 80 with the scan config OP-06D active (id <config id>, families sha256 <hash>), alive test Consider Alive, max_hosts=1, max_checks=2: <n> result(s) with a QoD of 70 or more.
+172.31.77.11, openvas: OpenVAS scan of 172.31.77.11 on TCP port(s) 80 with the scan config OP-06D active v2 <hash8> (id <config id>, families sha256 <hash>), alive test Consider Alive, max_hosts=1, max_checks=2: <n> result(s) with a QoD of 70 or more.
 ```
 
 **Findings**: each with its CVSS, CVSS vector, QoD, NVT, solution, CVEs and
@@ -240,8 +288,8 @@ references.
 |---|---|
 | `openvas_rate_not_capped` | any OpenVAS scan ran: the request rate was not capped, only `max_hosts` and `max_checks` |
 | `openvas_may_disrupt` | any OpenVAS scan ran: its checks can exhaust or crash fragile services |
-| `openvas_not_ready` | gvmd was not ready; the action did not scan |
-| `openvas_not_run` | refused before it ran: no open ports, or `max_rps` below 10 |
+| `openvas_not_run` | refused before it ran (no open ports, or `max_rps` below 10), or the scan never started: gvmd not ready, no connection or login, a GMP call refused, or a same-named config that fails the check; the entry has gvmd's answer |
+| `openvas_failed` | the scan failed after it started; the entry has the error, and the results read before it are kept and marked partial |
 | `openvas_stop_not_confirmed` | a stop gvmd did not confirm; the scan may still be running |
 | `openvas_results_truncated` | more than 1,000 results |
 

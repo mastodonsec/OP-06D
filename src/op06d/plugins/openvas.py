@@ -14,16 +14,23 @@ run's port scans found there (``open_ports_from_run``):
   loading, its OpenVAS scanner must answer, and Full and fast must hold VTs.
   Otherwise the action fails with ``OpenVAS not ready: <why>``; it does not
   wait.
-* **Scan config.** ``OP-06D active``: a copy of Full and fast with only the
-  active tier's families of the versioned list ``openvas_families.json``:
-  enumeration and vulnerability detection only. Never Brute force attacks,
-  Default Accounts or Denial of Service, and not the intrusive tier (Buffer
-  overflow, Gain a shell remotely, Privilege escalation, Remote file access,
-  Web application abuses). New NVTs and families not
-  added (growing off), safe checks on and virtual-host expansion off. An
-  existing config of that name is reused when its families and settings hash
-  to the same value, and replaced otherwise. Its id, families and hash go
-  into ``scan_started`` and the report.
+* **Failures.** gvmd's answer to a failed GMP call (the call, its status and
+  status text) is the action's error, and the report lists it as a
+  Limitation (``openvas_not_run`` when the scan never started).
+* **Scan config.** ``OP-06D active v<list version> <first 8 of sha256>``: a
+  copy of Full and fast with only the active tier's families of the versioned
+  list ``openvas_families.json`` that the feed has: enumeration and
+  vulnerability detection only. Never Brute force attacks, Default Accounts or
+  Denial of Service, and not the intrusive tier (Buffer overflow, Gain a shell
+  remotely, Privilege escalation, Remote file access, Web application
+  abuses). Each family is selected whole and growing, so new VTs inside a
+  listed family are included; new families are never added. Safe checks on
+  and virtual-host expansion off are set over GMP when the config is created
+  (gvmd does not report them back). A config of exactly that name is reused
+  when gvmd reports exactly those families, every one growing, and no new
+  families added; one of that name that differs is refused, never changed or
+  deleted. Its name, id, families and hash go into ``scan_started`` and the
+  report.
 * **What is created.** A port list of exactly those ports, a target of
   exactly the pinned address (alive test ``Consider Alive``, no reverse
   lookups), and a task with ``max_hosts`` and ``max_checks`` from the rate
@@ -74,10 +81,11 @@ CREDENTIAL = "openvas"  # the tool_credentials name of the GMP password
 DEFAULT_USERNAME = "admin"
 PORTS_FROM_RUN = "scan the open TCP ports nmap found for this address in this run"
 
-CONFIG_NAME = "OP-06D active"
+CONFIG_PREFIX = "OP-06D active"  # the config's name: "<prefix> v<list version> <first 8 of its hash>"
 BASE_CONFIG_ID = "daba56c8-73ec-11df-a475-002264764cea"  # Greenbone's "Full and fast"
 SCANNER_ID = "08b69003-5fc2-4037-a479-93b440211c73"  # Greenbone's "OpenVAS Default" scanner
 ALIVE_TEST = "Consider Alive"
+# Set on a new config over GMP; gvmd does not report scanner preferences back.
 SCANNER_PREFERENCES = {"safe_checks": "yes", "expand_vhosts": "no"}
 MIN_QOD = 70  # Greenbone's default result filter
 GMP_TIMEOUT_S = 60
@@ -145,19 +153,29 @@ def family_list() -> dict[str, Any]:
             "intrusive": tuple(sorted(intrusive))}
 
 
-def config_hash(families: Sequence[str], growing: bool, preferences: Mapping[str, str]) -> str:
-    """The hash a config is reused by: its selected families, whether new NVTs
-    or families are added, and the scanner preferences OP-06D sets."""
-    canonical = json.dumps({"families": sorted(families), "growing": bool(growing),
-                            "scanner_preferences": {k: preferences.get(k) for k in sorted(SCANNER_PREFERENCES)}},
-                           sort_keys=True, separators=(",", ":"))
+def config_hash(families: Sequence[str], families_growing: bool, new_families: bool) -> str:
+    """The hash of a config's selection: its selected families, whether every
+    one of them grows (new VTs in it are added) and whether new families are
+    added. The active tier is the listed families, all growing, no new families."""
+    canonical = json.dumps({"families": sorted(families), "families_growing": bool(families_growing),
+                            "new_families": bool(new_families)}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def config_name(version: int, digest: str) -> str:
+    """``OP-06D active v<list version> <first 8 of the selection's sha256>``."""
+    return f"{CONFIG_PREFIX} v{version} {digest[:8]}"
 
 
 # --- GMP responses (pure) ----------------------------------------------------------------
 
 class GmpError(RuntimeError):
-    """gvmd answered a command with an error status."""
+    """gvmd answered a command with an error status: ``<call>: gvmd answered <status> <status text>``."""
+
+
+class ConfigConflict(RuntimeError):
+    """A scan config of the active tier's name exists on gvmd and is not its
+    selection. OP-06D neither uses, changes nor deletes it."""
 
 
 class NotReady(RemoteNotReady):
@@ -172,10 +190,16 @@ def _xml(response: object, what: str) -> ET.Element:
         root = ET.fromstring(text)
     except ET.ParseError:
         raise GmpError(f"{what}: gvmd's answer is not GMP XML") from None
-    status = root.get("status", "")
+    status = _line(root.get("status", ""), 10)
     if not status.startswith("2"):
-        raise GmpError(f"{what}: gvmd answered {status or 'no status'} {root.get('status_text', '')}".strip())
+        raise GmpError(f"{what}: gvmd answered {status or 'no status'} {_line(root.get('status_text', ''), 200)}"
+                       .strip())
     return root
+
+
+def _line(value: str, limit: int) -> str:
+    """gvmd's text as one bounded line of printable characters."""
+    return "".join(ch for ch in " ".join(str(value).split()) if ch.isprintable())[:limit]
 
 
 def _text(el: ET.Element | None, limit: int = 500) -> str:
@@ -210,25 +234,50 @@ def feed_state(root: ET.Element) -> tuple[dict[str, str | None], str | None]:
 
 
 def config_state(config: ET.Element) -> dict[str, Any]:
-    """A scan config as gvmd reports it: its id and name, the families with
-    NVTs selected, whether anything grows, its scanner preferences and NVT count."""
-    families, growing = [], _text(config.find("family_count/growing")) == "1"
+    """A scan config as gvmd reports it: its id and name, the selected
+    families (with VTs selected, or growing), those of them that grow, whether
+    new families are added (``family_count/growing``) and its NVT count.
+    Scanner preferences are not read: gvmd does not report them."""
+    families, growing = [], []
     for family in config.findall("families/family"):
         name = _text(family.find("name"), 200)
-        if name and _int(_text(family.find("nvt_count")), 0) > 0:
+        grows = _text(family.find("growing")) == "1"
+        if name and (grows or _int(_text(family.find("nvt_count")), 0) > 0):
             families.append(name)
-        growing = growing or _text(family.find("growing")) == "1"
-    preferences: dict[str, str] = {}
-    for preference in config.findall("preferences/preference"):
-        nvt = preference.find("nvt")
-        if nvt is not None and (nvt.get("oid") or "").strip():
-            continue
-        name = _text(preference.find("name"), 100)
-        if name in SCANNER_PREFERENCES:
-            preferences[name] = _text(preference.find("value"), 100)
+            if grows:
+                growing.append(name)
+    count = config.find("nvt_count")
     return {"id": config.get("id", ""), "name": _text(config.find("name"), 200), "families": sorted(families),
-            "growing": growing, "preferences": preferences,
-            "nvt_count": _int((config.find("nvt_count").text or "") if config.find("nvt_count") is not None else "")}
+            "growing_families": sorted(growing),
+            "new_families": _text(config.find("family_count/growing")) == "1",
+            "nvt_count": _int((count.text or "") if count is not None else "")}
+
+
+def _names(label: str, names: Sequence[str]) -> str:
+    shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    return f"{label} {shown}"
+
+
+def config_differences(state: Mapping[str, Any], wanted: Sequence[str]) -> list[str]:
+    """How a config differs from the active tier's selection (``wanted``, all
+    growing, no new families); empty when it is that selection."""
+    selected = set(state.get("families") or [])
+    diffs = []
+    left_out = sorted(selected & LEFT_OUT_FAMILIES)
+    if left_out:
+        diffs.append(_names("holds excluded or intrusive families:", left_out))
+    missing = sorted(set(wanted) - selected)
+    if missing:
+        diffs.append(_names("lacks", missing))
+    extra = sorted(selected - set(wanted) - LEFT_OUT_FAMILIES)
+    if extra:
+        diffs.append(_names("also selects", extra))
+    static = sorted(selected - set(state.get("growing_families") or []))
+    if static:
+        diffs.append(_names("not growing:", static))
+    if state.get("new_families"):
+        diffs.append("adds new families")
+    return diffs
 
 
 def task_status(root: ET.Element) -> RemoteStatus:
@@ -414,7 +463,7 @@ class OpenvasHandle(RemoteHandle):
         self._limits = dict(request.limits)
         self._gmp: Any = None
         self.endpoint_ref = tool.endpoint
-        self.config_name = CONFIG_NAME
+        self.config_name = CONFIG_PREFIX  # the full name once create() has computed it
         self.facts: dict[str, Any] = {}
         self.task_id: str | None = None
         self.target_id: str | None = None
@@ -512,50 +561,60 @@ class OpenvasHandle(RemoteHandle):
         return feeds, base
 
     def _ensure_config(self, gmp: Any, base: ET.Element) -> dict[str, Any]:
-        """The ``OP-06D active`` config: reused when its families and settings
-        hash to the list's, otherwise (re)created. Never one with an excluded or intrusive family."""
+        """The active tier's config, named by the family list's version and the
+        selection's hash. Reused when a config of exactly that name is the
+        selection; refused (never changed or deleted) when one of that name is
+        not; otherwise created. The only config ever deleted is the one this
+        call created, when setting it up fails."""
         listed = family_list()
         in_base = set(config_state(base)["families"]) | {
             _text(f.find("name"), 200) for f in base.findall("families/family")}
         wanted = sorted(f for f in listed["families"] if f in in_base)
         if not wanted:
             raise GmpError("Full and fast has none of the families on OP-06D's family list")
-        target_hash = config_hash(wanted, False, SCANNER_PREFERENCES)
-        facts = {"name": CONFIG_NAME, "families": wanted, "families_sha256": target_hash,
+        target_hash = config_hash(wanted, True, False)
+        name = config_name(listed["version"], target_hash)
+        self.config_name = name
+        facts = {"name": name, "families": wanted, "families_sha256": target_hash,
                  "family_list_version": listed["version"], "excluded": list(listed["excluded"]),
                  "intrusive": list(listed["intrusive"]),
                  "not_in_feed": sorted(set(listed["families"]) - in_base),
                  "not_listed": sorted(in_base - set(listed["families"]) - LEFT_OUT_FAMILIES),
-                 **SCANNER_PREFERENCES}
-        found = _xml(gmp.get_scan_configs(filter_string=f'name="{CONFIG_NAME}" rows=-1', details=True),
+                 "families_growing": True, "new_families": False,
+                 "scanner_preferences": dict(SCANNER_PREFERENCES)}
+        found = _xml(gmp.get_scan_configs(filter_string=f'name="{name}" rows=-1', details=True),
                      "get_scan_configs")
-        for config in found.findall("config"):
-            if _text(config.find("name"), 200) != CONFIG_NAME:
-                continue
-            state = config_state(config)
-            if (not set(state["families"]) & LEFT_OUT_FAMILIES
-                    and config_hash(state["families"], state["growing"], state["preferences"]) == target_hash):
+        same = [config_state(c) for c in found.findall("config") if _text(c.find("name"), 200) == name]
+        for state in same:
+            if not config_differences(state, wanted):
                 return {**facts, "id": state["id"], "reused": True}
-            _xml(gmp.delete_scan_config(state["id"], ultimate=True), "delete_scan_config")
+        if same:
+            state = same[0]
+            # Short enough that the whole text survives op06d.remote's 300-character error cap.
+            raise ConfigConflict(
+                f'scan config "{name}" (id {state["id"][:40]}) differs from the active tier '
+                f'({"; ".join(config_differences(state, wanted))[:60]}); not changed or deleted: '
+                "delete or rename it on gvmd")
         config_id = _xml(gmp.create_scan_config(
-            BASE_CONFIG_ID, CONFIG_NAME,
+            BASE_CONFIG_ID, name,
             comment=f"OP-06D active tier: Full and fast without {', '.join(sorted(LEFT_OUT_FAMILIES))}; "
                     f"family list v{listed['version']}; sha256 {target_hash}"), "create_scan_config").get("id")
         if not config_id:
             raise GmpError("create_scan_config: gvmd returned no config id")
         try:
             _xml(gmp.modify_scan_config_set_family_selection(
-                config_id, [(f, False, True) for f in wanted], auto_add_new_families=False),
+                config_id, [(f, True, True) for f in wanted], auto_add_new_families=False),
                 "modify_scan_config_set_family_selection")
-            for name, value in SCANNER_PREFERENCES.items():
-                _xml(gmp.modify_scan_config_set_scanner_preference(config_id, name, value=value),
+            for pref, value in SCANNER_PREFERENCES.items():
+                _xml(gmp.modify_scan_config_set_scanner_preference(config_id, pref, value=value),
                      "modify_scan_config_set_scanner_preference")
             made = _xml(gmp.get_scan_config(config_id), "get_scan_config").find("config")
-            state = config_state(made) if made is not None else None
-            if state is None or set(state["families"]) & LEFT_OUT_FAMILIES:
-                raise GmpError(f"the new {CONFIG_NAME} config holds an excluded or intrusive family")
-            if config_hash(state["families"], state["growing"], state["preferences"]) != target_hash:
-                raise GmpError(f"the new {CONFIG_NAME} config is not the family list's selection")
+            if made is None:
+                raise GmpError("get_scan_config: gvmd returned no config")
+            diffs = config_differences(config_state(made), wanted)
+            if diffs:
+                raise GmpError(f'the new scan config "{name}" is not the active tier\'s selection: '
+                               + "; ".join(diffs)[:160])
         except Exception:
             try:
                 gmp.delete_scan_config(config_id, ultimate=True)
@@ -675,14 +734,19 @@ def severity_band(score: float) -> Severity:
 
 RATE_NOT_CAPPED = "openvas_rate_not_capped"
 MAY_DISRUPT = "openvas_may_disrupt"
-NOT_READY = "openvas_not_ready"
+NOT_RUN = "openvas_not_run"
+FAILED = "openvas_failed"
+_FAILURE_CODES = frozenset({"remote_error", "tool_exception"})
 
 
 def normalize_openvas(findings: object, *, provenance: Provenance, in_scope=None,
                       severity_mapping=None) -> tuple[list[Finding], list[NormalizationIssue]]:
     """One finding per result, never merged. Every executed action also notes
     that the rate is not capped and that the scan can disrupt fragile
-    services; a scan gvmd was not ready for is noted as such. Never raises."""
+    services. A scan that failed is noted with gvmd's answer: ``openvas_not_run``
+    when it never started (gvmd not ready, no connection or login, a GMP call
+    refused while setting up), ``openvas_failed`` when it failed after it
+    started. Never raises."""
     if not isinstance(findings, dict):
         return [], [tool_issue("malformed_openvas_output", "findings is not a dict", findings)]
     issues: list[NormalizationIssue] = []
@@ -697,8 +761,16 @@ def normalize_openvas(findings: object, *, provenance: Provenance, in_scope=None
             "OpenVAS's active checks can exhaust or crash fragile services, even with safe checks on and "
             "without the denial-of-service, credential-guessing and intrusive-tier families.")))
     err = findings.get("error") if isinstance(findings.get("error"), dict) else {}
-    if "OpenVAS not ready" in str(err.get("message") or ""):
-        issues.append(tool_issue(NOT_READY, str(err["message"]), {"code": err.get("code")}))
+    if err.get("code") in _FAILURE_CODES:
+        coverage = findings.get("coverage") if isinstance(findings.get("coverage"), dict) else {}
+        hosts = ", ".join(str(h) for h in coverage.get("hosts") or []) or provenance.target or "the target"
+        why = str(err.get("message") or "no reason was recorded")
+        raw = {"code": err.get("code"), "message": why}
+        if coverage.get("started") is True:
+            issues.append(tool_issue(FAILED, f"The OpenVAS scan of {hosts} failed after it started: {why}. The "
+                                     "results read before the failure are kept and marked partial.", raw))
+        else:
+            issues.append(tool_issue(NOT_RUN, f"The OpenVAS scan of {hosts} did not run: {why}.", raw))
     out: list[Finding] = []
     for r in findings.get("results") or []:
         if not isinstance(r, dict) or not isinstance(r.get("host"), str) or not r.get("oid"):
@@ -736,7 +808,7 @@ def coverage_text(c: Mapping[str, Any] | None) -> str:
     ports = ", ".join(str(p) for p in facts.get("ports") or []) or "not recorded"
     limits = c.get("limits") if isinstance(c.get("limits"), dict) else {}
     text = (f"OpenVAS scan of {', '.join(c.get('hosts') or [])} on TCP port(s) {ports} with the scan config "
-            f"{c.get('config') or CONFIG_NAME}")
+            f"{c.get('config') or CONFIG_PREFIX}")
     if config.get("id"):
         text += f" (id {config['id']}, families sha256 {config.get('families_sha256')})"
     text += (f", alive test {facts.get('alive_test') or ALIVE_TEST}, max_hosts={limits.get('max_hosts')}, "
@@ -754,15 +826,24 @@ def methodology(coverages: list[Mapping[str, Any]], findings: list[Any]) -> list
     if config:
         excluded = config.get("excluded") or sorted(EXCLUDED_FAMILIES)
         intrusive = config.get("intrusive") or sorted(INTRUSIVE_FAMILIES)
+        preferences = config.get("scanner_preferences") if isinstance(config.get("scanner_preferences"),
+                                                                       dict) else {}
         lines.append(
-            f"Scan config {config.get('name', CONFIG_NAME)} (id {config.get('id')}), the active tier "
+            f"Scan config {config.get('name', CONFIG_PREFIX)} (id {config.get('id')}"
+            f"{', reused' if config.get('reused') else ', created for this run'}), the active tier "
             "(enumeration and vulnerability detection only): Full and fast without the families that guess "
             f"credentials or deny service ({', '.join(excluded)}) and without the intrusive tier's families, "
             f"whose checks try to gain access ({', '.join(intrusive)}); "
             f"{len(config.get('families') or [])} families from OP-06D's family list version "
-            f"{config.get('family_list_version')} (sha256 {config.get('families_sha256')}); new NVTs and families "
-            f"are not added; safe checks {'on' if config.get('safe_checks') == 'yes' else 'off'}; virtual-host "
-            f"expansion {'off' if config.get('expand_vhosts') == 'no' else 'on'}.")
+            f"{config.get('family_list_version')} (sha256 {config.get('families_sha256')}), each selected whole "
+            "and growing, so new VTs in a listed family are included; new families are not added.")
+        if preferences:
+            lines.append(
+                f"Safe checks {'on' if preferences.get('safe_checks') == 'yes' else 'off'} and virtual-host "
+                f"expansion {'off' if preferences.get('expand_vhosts') == 'no' else 'on'} "
+                f"({', '.join(f'{k}={v}' for k, v in sorted(preferences.items()))}): set over GMP when the "
+                "config was created; gvmd does not report scanner preferences back, so they are not read back "
+                "or checked when the config is reused.")
         if config.get("not_listed"):
             lines.append("Families in this feed's Full and fast that the family list does not name, so not "
                          f"scanned: {', '.join(config['not_listed'])}.")

@@ -277,3 +277,5 @@ CONTEXT.md
 
 # Greenbone compose file, fetched at a pinned commit by lab/greenbone/fetch_compose.py
 lab/greenbone/compose.yaml
+# This host's feed freeze, written by lab/greenbone/freeze_feed.py
+lab/greenbone/feed-pin.local.yaml

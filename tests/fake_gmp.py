@@ -7,6 +7,11 @@ in for ``OpenvasHandle._gvm_connect``: it returns a ``FakeGmp`` session whose
 methods take python-gvm's arguments and answer with GMP XML strings, as
 python-gvm's default string transform does. Nothing here touches a socket.
 
+Scan configs behave as gvmd 26 does: a family selection whose family is
+static but includes all its VTs is refused with gvmd's 400 status text, and
+scanner preferences are stored but never reported (neither in
+``get_scan_config`` nor in ``get_scan_config_preferences``).
+
 A task advances ``step`` percent on every ``get_task`` after ``start_task``
 and is ``Done`` at 100; ``stop_task`` leaves it ``Stopped`` with the results
 it had reached (each result has the percent at which it appears).
@@ -105,6 +110,7 @@ class FakeGvmd:
     stop_ignored: bool = False  # stop_task answers OK but the task stays Stop Requested
     stop_fails: bool = False  # stop_task answers an error
     add_on_create: str | None = None  # a family gvmd's copy keeps selected whatever is asked
+    preference_fails: bool = False  # modify_scan_config_set_scanner_preference answers an error
     honour_min_qod: bool = True
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     configs: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -139,10 +145,12 @@ class FakeGvmd:
     def visible(self, task: Task) -> list[Result]:
         return [r for r in self.results if r.percent <= task.progress]
 
-    def add_config(self, name: str, families: list[str], *, growing: bool = False,
-                   preferences: dict[str, str] | None = None) -> str:
+    def add_config(self, name: str, families: list[str], *, growing: bool = True,
+                   new_families: bool = False, preferences: dict[str, str] | None = None) -> str:
+        """A config already on gvmd, as someone else might have left it."""
         config_id = self.new_id("config")
-        self.configs[config_id] = {"name": name, "families": {f: growing for f in families}, "growing_all": growing,
+        self.configs[config_id] = {"name": name, "families": {f: growing for f in families},
+                                   "growing_all": new_families,
                                    "preferences": dict(preferences or openvas.SCANNER_PREFERENCES)}
         return config_id
 
@@ -206,8 +214,9 @@ class FakeGmp:
             f"<family><name>{escape(name)}</name><nvt_count>{(self.g.nvt_count // max(len(self.g.families), 1))}"
             f"</nvt_count><max_nvt_count>1</max_nvt_count><growing>{1 if growing else 0}</growing></family>"
             for name, growing in sorted(c["families"].items()))
-        prefs = "".join(f"<preference><nvt oid=\"\"><name/></nvt><name>{escape(k)}</name><value>{escape(v)}</value>"
-                        f"</preference>" for k, v in sorted(c["preferences"].items()))
+        # gvmd 26 lists only VT preferences here (each with its VT's OID), never scanner preferences.
+        prefs = ('<preference><nvt oid="1.3.6.1.4.1.25623.1.0.100315"><name>Ping Host</name></nvt>'
+                 "<name>Report about unrechable Hosts</name><value>no</value></preference>")
         nvts = self.g.nvt_count if c["families"] else 0
         if config_id == openvas.BASE_CONFIG_ID:
             nvts = self.g.nvt_count
@@ -221,6 +230,13 @@ class FakeGmp:
         if config_id not in self.g.configs:
             return _err("get_configs_response", "404", "Failed to find config")
         return f'<get_configs_response status="200" status_text="OK">{self._config_xml(config_id)}</get_configs_response>'
+
+    def get_scan_config_preferences(self, *, nvt_oid: str | None = None, config_id: str | None = None) -> str:
+        self._rec("get_scan_config_preferences", nvt_oid=nvt_oid, config_id=config_id)
+        return ('<get_preferences_response status="200" status_text="OK"><preference>'
+                '<nvt oid="1.3.6.1.4.1.25623.1.0.100315"><name>Ping Host</name></nvt>'
+                "<name>Report about unrechable Hosts</name><value>no</value></preference>"
+                "</get_preferences_response>")
 
     def get_scan_configs(self, *, filter_string: str | None = None, details: bool | None = None, **_: Any) -> str:
         self._rec("get_scan_configs", filter_string=filter_string, details=details)
@@ -242,6 +258,10 @@ class FakeGmp:
         self._rec("modify_scan_config_set_family_selection", config_id=config_id, families=list(families),
                   auto_add_new_families=auto_add_new_families)
         c = self.g.configs[config_id]
+        for name, growing, every in families:
+            if not growing and every:
+                return _err("modify_config_response", "400", f'Family "{name}" must be growing and include all '
+                                                              "VTs or it must be static and empty.")
         c["families"] = {name: bool(growing) for name, growing, _all in families}
         c["growing_all"] = bool(auto_add_new_families)
         if self.g.add_on_create:
@@ -250,6 +270,8 @@ class FakeGmp:
 
     def modify_scan_config_set_scanner_preference(self, config_id: str, name: str, *, value: str | None = None) -> str:
         self._rec("modify_scan_config_set_scanner_preference", config_id=config_id, name=name, value=value)
+        if self.g.preference_fails:
+            return _err("modify_config_response", "400", "Failed to modify scanner preference")
         self.g.configs[config_id]["preferences"][name] = value
         return _ok("modify_config_response")
 

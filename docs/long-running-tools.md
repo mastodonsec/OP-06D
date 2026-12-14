@@ -192,6 +192,21 @@ A scan that was also stopped keeps its stop status (`deadline_reached`,
 `<tool>_results_truncated` entry saying how many results were read and how
 many were kept, and `scan_finished` gives `results_read`.
 
+### Errors
+
+When the remote API fails, the error text (the exception's type and message,
+or a `NotReady` message as it is) is scrubbed of every registered secret, cut
+to 300 characters, and kept in:
+
+* the action's output, as `error.message`;
+* its coverage, as `error`, next to `started` (whether the remote task was
+  started), stored with the action in the evidence store;
+* the raw evidence, as `error`;
+* the `action_executed` audit entry (above).
+
+The plugin's normalizer reads the error and `started` from the action's output
+to list it under the report's Limitations.
+
 ### Results for other addresses
 
 Results whose `host` is not the pinned address are dropped, and the action's
@@ -246,7 +261,9 @@ and `removed` (the handle's answer), or `error`. It is not written when
 `cleanup` removed nothing.
 
 `action_executed` adds `limits=<mapped limits>`, `remote_task=<id>` and, for a
-stopped scan or one past a result cap, `partial`.
+stopped scan or one past a result cap, `partial`. When the action has an error
+(the task could not be created or started, status polls failed, the results
+could not be read), its reason ends with `; error: <message>`.
 
 The activity stream shows `scan_started`, `scan_stopped` and `scan_finished`
 as lines, a `warning` line for a stop that was not confirmed, and its `still running` heartbeat carries the last state and

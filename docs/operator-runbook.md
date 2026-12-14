@@ -306,8 +306,8 @@ authorization allows that third-party processing.
 (Greenbone) for this engagement ([openvas-tool.md](openvas-tool.md)). Leave both out
 unless the rules of engagement allow a vulnerability scan: OpenVAS has no
 packets-per-second cap and can exhaust or crash fragile services. OP-06D runs
-OpenVAS's active tier, enumeration and vulnerability detection only, with the
-`OP-06D active` scan config. It leaves out the families that guess credentials or
+OpenVAS's active tier, enumeration and vulnerability detection only, with the scan
+config `OP-06D active v<family list version> <short hash>`. It leaves out the families that guess credentials or
 deny service (Brute force attacks, Default Accounts, Denial of Service) and the
 intrusive tier's families, whose checks try to gain access (Buffer overflow, Gain a
 shell remotely, Privilege escalation, Remote file access, Web application abuses). The
@@ -922,8 +922,17 @@ With OpenVAS enabled:
   can run: no feed loading, the OpenVAS scanner answering, VTs loaded. If not, the
   action ends at once with `OpenVAS not ready: <why>; wait for the feed and VT load to
   finish and run again`, nothing is created on gvmd, and Limitations lists it as
-  `openvas_not_ready`. After Greenbone or its scanner restarts, the VTs take several
+  `openvas_not_run`. After Greenbone or its scanner restarts, the VTs take several
   minutes to load: wait, then run again.
+- **The scan config.** OP-06D creates its scan config, `OP-06D active v<family list
+  version> <short hash>`, on first use and reuses it while gvmd reports exactly the
+  active tier's selection. If a config of that exact name exists and differs, the
+  action fails with an error that names the config, its id and what differs; OP-06D
+  never changes or deletes it. Delete or rename it in Greenbone and run again. Configs
+  with any other name are left alone.
+- **Failures.** When gvmd refuses a GMP call, the action's error names the call and
+  gvmd's status and status text. It is in the audit log's `action_executed` entry and
+  in the report's Limitations (`openvas_not_run` or `openvas_failed`).
 - **Approval, every run.** Every OpenVAS action asks you, whatever its risk:
   `openvas has no packets-per-second cap; max_rps=<n> sets its limits to
   max_checks=<c>,max_hosts=1`. Answer `y` to scan. Without a terminal, or with
@@ -932,7 +941,7 @@ With OpenVAS enabled:
 - **While it runs.** The console prints `remote task <id> started` with the limits, a
   `still running` line every minute with OpenVAS's state and percent, and `remote task
   <id> finished` with the result count. The audit log has `scan_started` (with the feed
-  versions and the scan config's id and hash), `scan_progress` and `scan_finished`.
+  versions and the scan config's name, id and hash), `scan_progress` and `scan_finished`.
 - **Stopping.** The watchdog asks gvmd to stop the task 60 s before the window end;
   Ctrl+C or `docker stop` asks it at once. A stopped OpenVAS task keeps the results it
   had, and the report shows them as partial. If gvmd does not confirm the stop, the
@@ -943,8 +952,8 @@ With OpenVAS enabled:
 - **Cleanup.** After the action is stored, OP-06D deletes the task, target and port
   list it created on gvmd (`scan_cleanup` in the audit log). A task gvmd has not ended
   within 30 s, and one whose stop was not confirmed, is left with its target and port
-  list; delete them in Greenbone once the task has stopped. The `OP-06D active` scan
-  config stays for the next run.
+  list; delete them in Greenbone once the task has stopped. The scan config stays for
+  the next run.
 
 ### Follow the audit log
 
@@ -1473,11 +1482,13 @@ target and tool:
   `Stopped at the authorization window end before it finished: what it would have assessed was not covered, and its partial output is not used. See Limitations & Notes.`
   (with the LLM planner, `Stopped at the run's wall-clock limit ...` when that came first).
 
-- openvas: the address, the TCP ports it scanned, the scan config `OP-06D active`
-  with its id and families SHA-256, the alive test, `max_hosts` and `max_checks`, and
-  how many results with a QoD of 70 or more it kept. Methodology has an `openvas`
-  heading with the config, the excluded families, the feed versions, the load settings,
-  the severity bands and the Greenbone Community Feed notices.
+- openvas: the address, the TCP ports it scanned, the scan config's full name with its
+  id and families SHA-256, the alive test, `max_hosts` and `max_checks`, and how many
+  results with a QoD of 70 or more it kept. Methodology has an `openvas` heading with
+  the config's name and id, the left-out families, that safe checks and virtual-host
+  expansion were set when the config was created (gvmd does not report them back), the
+  feed versions, the load settings, the severity bands and the Greenbone Community Feed
+  notices.
 
 It then lists what OP-06D does not perform: exploitation, authenticated testing,
 application-logic testing, TLS/SSL configuration review and UDP scanning; and web
@@ -1570,10 +1581,13 @@ Look for these in particular:
 - `openvas_may_disrupt`: an OpenVAS scan ran; its checks can exhaust or crash fragile
   services. If the client reports an outage in the window, compare its time with the
   scan's `scan_started` and `scan_finished` entries.
-- `openvas_not_ready`: gvmd was not ready (a feed loading, the scanner not answering
-  or no VTs loaded), so the OpenVAS action did not scan.
 - `openvas_not_run`: the OpenVAS action did not run: nmap found no open TCP ports on
-  the address, or `max_rps` is below 10.
+  the address, or `max_rps` is below 10; or the scan never started, with the reason:
+  gvmd not ready (a feed loading, the scanner not answering or no VTs loaded), no
+  connection or login, a GMP call gvmd refused (its status and text), or a scan config
+  of the same name that differs.
+- `openvas_failed`: the OpenVAS scan failed after it started; the entry has the error,
+  and the results read before it are kept and marked partial.
 - `openvas_stop_not_confirmed`: gvmd did not confirm a stop; the scan may still be
   running ([OpenVAS scans](#openvas-scans)).
 - `openvas_results_truncated`: more than 1,000 OpenVAS results for one address; the

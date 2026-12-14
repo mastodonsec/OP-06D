@@ -706,10 +706,13 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
     if dropped:
         status = STATUS_OFF_TARGET
 
+    message = error or read_error
     coverage: dict[str, Any] = {
         "hosts": list(run.pinned), "config": _text(handle.config_name), "limits": dict(run.limits),
-        "percent": percent, "results": len(kept), "partial": partial,
+        "percent": percent, "results": len(kept), "partial": partial, "started": started,
     }
+    if message:
+        coverage["error"] = message  # kept with the action's coverage in the evidence store
     facts = check_facts(getattr(handle, "facts", None))
     if facts:
         coverage["facts"] = facts
@@ -741,7 +744,6 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
             "op06d runs --close with this run's id asks it to stop again.")})
     if limitations:
         findings["limitations"] = limitations
-    message = error or read_error
     if status != "ok":
         findings["error"] = {"code": status, "message": message or {
             STATUS_DEADLINE: f"stopped before the {run.deadline_of} ({run.deadline.isoformat()}); partial results kept",
