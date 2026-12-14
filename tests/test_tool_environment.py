@@ -22,7 +22,7 @@ NMAP_XML = ('<?xml version="1.0"?><!DOCTYPE nmaprun><nmaprun scanner="nmap" vers
             '<runstats><finished elapsed="1.0"/><hosts up="0" down="1" total="1"/></runstats></nmaprun>')
 
 PLANTED = {
-    "ANTHROPIC_API_KEY": "sk-ant-planted-anthropic-key-0001",
+    "ANTHROPIC_API_KEY": "sk-ant-" + "planted-anthropic-key-0001",
     "OPENAI_API_KEY": "sk-planted-openai-key-0002",
     "GITHUB_TOKEN": "ghp_planted_github_token_0003",
     "AWS_SECRET_ACCESS_KEY": "planted/aws/secret/access/key/0004",

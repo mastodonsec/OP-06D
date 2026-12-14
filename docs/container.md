@@ -287,5 +287,11 @@ python3 scripts/check_image.py op06d:local
 
 `scripts/check_image.py` checks that the image runs non-root, prints the baked
 pins, holds no secret-like environment variable or key-shaped file content, and
-that only the `nmap-raw` copy carries capabilities. The build verifies every
+that only the `nmap-raw` copy carries capabilities. Key-shaped content is an
+Anthropic API key (`sk-ant-`) or a private key: a `BEGIN ... PRIVATE KEY` line
+followed by a line break and base64 key material (at least 40 characters on the
+next line, after any `Proc-Type`/`DEK-Info` headers), or a `BEGIN` line whose
+matching `END` line closes at least 40 base64 characters. A bare `BEGIN` line,
+such as the constant in `cryptography`'s SSH key parser, is not a key. A failure
+names the file and the kind of match. The build verifies every
 download against a pinned SHA-256 and fails on a mismatch.
