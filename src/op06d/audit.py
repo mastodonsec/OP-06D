@@ -74,8 +74,21 @@ EVENT_RUN_BRIEF = "run_brief"
 # OP-06D hit an internal error during the run; the run is closed as failed.
 EVENT_RUN_FAILED = "run_failed"
 # ``op06d runs --close``: a run whose process died without closing it is closed
-# as crashed, after the tool processes it left behind were stopped.
+# as crashed, after the tool processes and remote tasks it left behind were stopped.
 EVENT_RUN_RECOVERED = "run_recovered"
+# ``op06d runs --close`` on a closed run: the remote tasks it still has recorded (a stop
+# the service did not confirm) were asked to stop again; the run's status is unchanged.
+EVENT_REMOTE_TASKS_RECOVERED = "remote_tasks_recovered"
+# A long-running remote tool's scan (op06d.remote), all before its action_executed:
+# the remote task was created and is being started (task id, scan configuration,
+# the limits the engagement's rate maps to, the deadline);
+EVENT_SCAN_STARTED = "scan_started"
+# its progress, every 60 s and on every status change (percent when the tool reports it);
+EVENT_SCAN_PROGRESS = "scan_progress"
+# who or what stopped it before it finished (operator, deadline, error), with partial results kept;
+EVENT_SCAN_STOPPED = "scan_stopped"
+# or that it finished on its own.
+EVENT_SCAN_FINISHED = "scan_finished"
 
 
 class AuditError(Exception):
@@ -197,6 +210,10 @@ class AuditLog:
                 "scope": engagement.scope.model_dump(mode="json"),
                 "intensity": engagement.intensity.model_dump(mode="json"),
                 "objective": engagement.objective,
+                # A tool credential's reference only, never its source's value.
+                **({"tool_credentials": {name: {"ref": ref} for name, (ref, _) in
+                                         sorted(engagement.credential_refs().items())}}
+                   if engagement.tool_credentials else {}),
             },
         )
         return log

@@ -13,6 +13,7 @@ only place they live. The registry itself holds descriptions, never tools.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING, Any, Mapping
 
 from op06d.plugins import ffuf, httpx, nmap, nuclei
@@ -45,7 +46,9 @@ def build_tools(
     template directory). ``options``: keyword overrides per plugin name.
     ``planner`` is the run's planner, "fixed" or "llm"; for "llm" a plugin
     marked ``fixed_plan_only`` is left out, so its tool is not in the
-    toolbox the model's actions go to and is never offered to the model."""
+    toolbox the model's actions go to and is never offered to the model.
+    A long-running plugin's context carries the engagement credentials it
+    declares in ``credential_names``, and no other."""
     from op06d.toolplugin import active_registry
 
     if planner not in ("fixed", "llm"):
@@ -55,7 +58,11 @@ def build_tools(
     for plugin in active_registry().plugins:
         if planner == "llm" and plugin.fixed_plan_only:
             continue
-        tool = plugin.build(context)
+        own = context
+        if plugin.long_running is not None and plugin.long_running.credential_names:
+            given = engagement.credentials_for(plugin.long_running.credential_names)
+            own = dataclasses.replace(context, credentials=given)
+        tool = plugin.build(own)
         if tool is not None:
             tools.append(tool)
     return tools

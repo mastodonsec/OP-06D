@@ -9,21 +9,26 @@ there is no partial or "best effort" load.
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
+import stat
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Annotated, Literal
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Annotated, Any, Literal, Mapping
 
 import yaml
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
     field_validator,
     model_validator,
 )
+
+from op06d.redaction import MIN_SECRET_CHARS, register_secret
 
 # RFC 1123 hostname label; an optional leading "*." wildcard is allowed.
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -185,6 +190,115 @@ def _is_public_interactsh(host: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in PUBLIC_INTERACTSH_DOMAINS)
 
 
+# A tool credential's reference: an id the audit log, the report and the
+# evidence store may show. Never the value.
+CREDENTIAL_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+CREDENTIAL_SOURCES = ("env:", "file:")
+
+
+class CredentialError(ValueError):
+    """A tool credential could not be read. The message never holds its value."""
+
+
+class Credential:
+    """A tool credential read from its source. Its value is registered with
+    the secret redaction when it is read, and only ``reveal()`` returns it:
+    ``repr`` and ``str`` show the reference."""
+
+    __slots__ = ("name", "ref", "source", "_value")
+
+    def __init__(self, name: str, ref: str, source: str, value: str) -> None:
+        self.name, self.ref, self.source, self._value = name, ref, source, value
+
+    def reveal(self) -> str:
+        return self._value
+
+    def __repr__(self) -> str:
+        return f"Credential(name={self.name!r}, ref={self.ref!r})"
+
+    __str__ = __repr__
+
+    def __reduce__(self) -> Any:
+        raise TypeError("a credential is not serialized")
+
+
+def _check_source(source: str) -> str:
+    if source.startswith("env:"):
+        if not _ENV_NAME_RE.fullmatch(source[4:]):
+            raise ValueError("source env:NAME needs an environment variable name")
+        return source
+    if source.startswith("file:"):
+        path = source[5:]
+        if not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()):
+            raise ValueError("source file:/path needs an absolute path")
+        return source
+    raise ValueError("source must be env:NAME or file:/absolute/path; a literal credential value "
+                     "is never accepted in an engagement file")
+
+
+def read_credential(name: str, ref: str, source: str) -> Credential:
+    """Read a tool credential from ``env:NAME`` or ``file:/path`` and register
+    its value with the secret redaction. On POSIX the file must be readable
+    by its owner only (mode 0600 or stricter). Raises ``CredentialError``;
+    the message names the reference and the source, never the value."""
+    try:
+        _check_source(source)
+    except ValueError as exc:
+        raise CredentialError(f"credential {ref!r}: {exc}") from None
+    if source.startswith("env:"):
+        value = os.environ.get(source[4:])
+        if value is None:
+            raise CredentialError(f"credential {ref!r}: environment variable {source[4:]} is not set")
+    else:
+        path = Path(source[5:])
+        try:
+            mode = path.stat().st_mode
+            if os.name == "posix" and stat.S_IMODE(mode) & 0o077:
+                raise CredentialError(
+                    f"credential {ref!r}: {path} is mode {stat.S_IMODE(mode):04o}; it must be 0600 "
+                    "(readable by its owner only)")
+            value = path.read_text(encoding="utf-8")
+        except CredentialError:
+            raise
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CredentialError(f"credential {ref!r}: cannot read {path} ({type(exc).__name__})") from None
+        value = value.rstrip("\r\n")
+    if len(value) < MIN_SECRET_CHARS:
+        raise CredentialError(f"credential {ref!r}: the value is shorter than {MIN_SECRET_CHARS} "
+                              "characters, too short to redact reliably")
+    if any(ch in value for ch in "\r\n\x00"):
+        raise CredentialError(f"credential {ref!r}: the value must be one line")
+    register_secret(value)
+    return Credential(name, ref, source, value)
+
+
+class ToolCredential(_Frozen):
+    """One ``tool_credentials`` entry: where a plugin's credential comes from."""
+
+    ref: NonEmptyStr
+    source: NonEmptyStr
+
+    @field_validator("ref")
+    @classmethod
+    def _check_ref(cls, v: str) -> str:
+        if not CREDENTIAL_REF_RE.fullmatch(v):
+            raise ValueError("ref must be 1-64 chars of [A-Za-z0-9._-], starting with a letter or digit")
+        return v
+
+    @field_validator("source")
+    @classmethod
+    def _check_source(cls, v: str) -> str:
+        return _check_source(v)
+
+
+def declared_credential_names() -> dict[str, str]:
+    """The ``tool_credentials`` names the registered plugins accept, with the plugin that declares each."""
+    from op06d.toolplugin import active_registry
+
+    return active_registry().credential_names()
+
+
 class Engagement(_Frozen):
     engagement: NonEmptyStr
     authorization: Authorization
@@ -195,6 +309,19 @@ class Engagement(_Frozen):
     # out-of-band detection stays OFF (nuclei is run with -no-interactsh).
     interactsh_server: NonEmptyStr | None = None
     planner: PlannerPolicy | None = None
+    # Credentials for long-running remote tools, by the name a plugin declares:
+    # a reference and where the value is read from, never the value itself.
+    tool_credentials: dict[str, ToolCredential] | None = None
+    # The values, read at load (never in model_dump, repr or the audit log).
+    _credentials: dict[str, Credential] = PrivateAttr(default_factory=dict)
+
+    def credentials_for(self, names: tuple[str, ...]) -> dict[str, Credential]:
+        """The credentials read at load under ``names`` (for the plugin that declares them)."""
+        return {n: self._credentials[n] for n in names if n in self._credentials}
+
+    def credential_refs(self) -> dict[str, tuple[str, str]]:
+        """``name -> (ref, source)`` for every tool credential: what may be recorded."""
+        return {n: (c.ref, c.source) for n, c in (self.tool_credentials or {}).items()}
 
     def provider_allowed(self, provider: str) -> bool:
         if provider not in LLM_PROVIDERS:
@@ -228,6 +355,29 @@ class Engagement(_Frozen):
         except ValueError:
             return host
         raise ValueError("interactsh_server must be a hostname, not an IP address")
+
+    @field_validator("tool_credentials")
+    @classmethod
+    def _check_tool_credentials(cls, v: dict[str, ToolCredential] | None) -> dict[str, ToolCredential] | None:
+        if v is None:
+            return None
+        declared = declared_credential_names()
+        for name in v:
+            if name not in declared:
+                accepted = ", ".join(sorted(declared)) or "none: no plugin in this build takes a credential"
+                raise ValueError(f"no plugin accepts a credential named {name!r} (accepted: {accepted})")
+        return v
+
+    @model_validator(mode="after")
+    def _read_tool_credentials(self) -> Engagement:
+        values: dict[str, Credential] = {}
+        for name, entry in (self.tool_credentials or {}).items():
+            try:
+                values[name] = read_credential(name, entry.ref, entry.source)
+            except CredentialError as exc:
+                raise ValueError(f"tool_credentials.{name}: {exc}") from None
+        self._credentials = values
+        return self
 
     @model_validator(mode="after")
     def _no_exact_overlap(self) -> Engagement:

@@ -83,6 +83,24 @@ terminate-then-kill grace still ends before the deadline.
   ``action_executed``); its partial output is not used as findings. The
   deadline and the seconds left are in the ``action_executed`` detail.
 
+Long-running remote tools
+-------------------------
+A plugin with a ``LongRunning`` declaration (``op06d.remote``) runs through
+the same ``execute``. Before the gate it is refused as ``rate_below_floor``
+when ``max_rps`` is under its floor, and as ``window_too_short`` with less
+than its ``min_run_seconds`` plus its ``stop_lead_seconds`` left; without a packets-per-second cap it always
+asks for operator approval, showing the limits the rate maps to. At the run
+step the toolbox builds its remote handle, refuses the action unless the
+handle's target list is exactly the pinned address, and ``op06d.remote.drive``
+runs the scan: it is recorded for recovery, audited (``scan_started``,
+``scan_progress``, ``scan_stopped`` or ``scan_finished``), stopped by its own
+watchdog before the deadline (the deadline guard stays the backstop) or by
+the operator, and keeps the partial results it can read when stopped
+(statuses ``deadline_reached``, ``interrupted``, ``remote_error``), labelled
+partial, as are results kept up to its caps (``results_truncated``,
+``output_too_large``). An operator stop returns the result; the run loop's next check stops
+the run.
+
 Tool wrappers must: use argv, never a shell; declare only ``allowed_parameters``
 that cannot carry a second target (the gate checks ``target`` only); validate
 parameter values in ``validate_parameters``; and bound the traffic the tool
@@ -108,12 +126,13 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum, IntEnum
-from typing import Any, Iterable, Iterator, Mapping, Protocol
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
 
-from op06d import children, interrupt
+from op06d import children, interrupt, remote
 from op06d.activity import clip_answer
 from op06d.audit import (
     EVENT_ACTION_INTERRUPTED,
@@ -127,13 +146,14 @@ from op06d.engagement import Engagement
 from op06d.gate import ALLOWED, DENIED_AUDIT, DENIED_RATE, Gate, GateDecision
 from op06d.redaction import scrub
 from op06d.sanitize import SanitizedOutput, sanitize_tool_output, sha256_of
+from op06d.toolplugin import RATE_BELOW_FLOOR, LongRunning, active_registry
 
 STAGE_TOOL = "tool"  # denied before the gate: unknown tool, bad parameters, destructive
 STAGE_APPROVAL = "approval"
 
 # Deadlines. A tool's time budget ends this long before the deadline, so the
 # terminate-then-kill stop (op06d.interrupt.TERMINATE_GRACE_S) finishes by it.
-DEADLINE_STOP_LEAD_S = interrupt.TERMINATE_GRACE_S
+DEADLINE_STOP_LEAD_S = interrupt.DEADLINE_STOP_LEAD_S
 # The least time any action needs: nmap's smallest estimate (its fixed slack).
 # The LLM planner proposes no action with less left.
 MIN_ACTION_SECONDS = 60
@@ -619,10 +639,13 @@ class GatedToolbox:
         approver: ApprovalHook | None = None,
         approval_threshold: Risk = Risk.INTRUSIVE,
         activity: Any = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         """``activity`` (``op06d.activity.ActivityStream``) is told when an
         approval is requested (and holds its lines while the prompt waits) and
-        when a tool starts; it gets only redacted parameters."""
+        when a tool starts; it gets only redacted parameters. ``sleep`` is the
+        wait between a remote tool's status polls (tests pass one that moves
+        a fake clock); it is always interruptible by an operator stop."""
         self.__activity = activity
         self.__tools: dict[str, Tool] = {}
         for t in tools:
@@ -641,6 +664,16 @@ class GatedToolbox:
         # address -> (tools that reported it, its (scheme, port) HTTP(S) services), from
         # this run's executed actions (http_services); read by tools with http_services_from_run.
         self.__http_services: dict[str, tuple[tuple[str, ...], frozenset[tuple[str, int]]]] = {}
+        # Long-running remote tools, by tool name: their plugin's declaration.
+        registry = active_registry()
+        self.__remote: dict[str, LongRunning] = {}
+        for name in self.__tools:
+            plugin = registry.get(name)
+            if plugin is not None and plugin.long_running is not None:
+                self.__remote[name] = plugin.long_running
+        self.__intensity = engagement.intensity
+        self.__credential_refs = engagement.credential_refs()
+        self.__sleep = sleep or time.sleep
 
     # -- read-only description for the system prompt (no callables) ----------
     def describe(self) -> list[dict[str, Any]]:
@@ -732,6 +765,11 @@ class GatedToolbox:
         reasons: list[str] = []
         if risk >= self.__threshold:
             reasons.append(f"risk {Risk(risk).name}")
+        long_running = self.__remote.get(tool.name)
+        if long_running is not None and not long_running.has_packet_rate_cap:
+            limits = self.__limits(long_running)
+            reasons.append(f"{tool.name} has no packets-per-second cap; max_rps={self.__intensity.max_rps} "
+                           f"sets its limits to {remote.limits_text(limits) if limits else 'none'}")
         hook = getattr(tool, "approval_reason", None)
         if hook is not None:
             try:
@@ -757,6 +795,27 @@ class GatedToolbox:
             return None
         text = " ".join(why.split()) if isinstance(why, str) else ""
         return clip(text, 400) if text and text.isprintable() else "refusal check failed"
+
+    def __limits(self, long_running: LongRunning) -> dict[str, Any] | None:
+        """The limits the engagement's rate maps to for a remote tool, or None
+        when its rate mapping fails or returns something unusable."""
+        try:
+            return remote.check_limits(long_running.rate_mapping(self.__intensity))
+        except Exception:
+            return None
+
+    def __remote_refusal(self, tool: Tool) -> str | None:
+        """Why a long-running tool is refused at this engagement's rate, or None."""
+        long_running = self.__remote.get(tool.name)
+        if long_running is None:
+            return None
+        max_rps = self.__intensity.max_rps
+        if max_rps < long_running.rate_floor:
+            return (f"{RATE_BELOW_FLOOR}: {tool.name} runs at max_rps {long_running.rate_floor} or more, and "
+                    f"the engagement sets max_rps {max_rps}")
+        if self.__limits(long_running) is None:
+            return f"rate_mapping_failed: {tool.name}'s limits could not be set from max_rps {max_rps}"
+        return None
 
     def __invocation_risk(self, tool: Tool, params: dict[str, Any]) -> Risk:
         hook = getattr(tool, "risk_for", None)
@@ -799,6 +858,17 @@ class GatedToolbox:
             if which == WINDOW_END:
                 return None  # the gate denies it: outside the authorized window
             return f"{DEADLINE_PASSED}: the {which} ({deadline.isoformat()}) has passed"
+        long_running = self.__remote.get(tool.name)
+        if long_running is not None:
+            # The watchdog stops the scan at the deadline less the stop lead: the scan
+            # needs its minimum run time before that.
+            needed = long_running.min_run_seconds + long_running.stop_lead_seconds
+            to_deadline = left + DEADLINE_STOP_LEAD_S
+            if to_deadline < needed:
+                return clip(f"{WINDOW_TOO_SHORT}: {tool.name} needs {long_running.min_run_seconds}s to run plus "
+                            f"its {long_running.stop_lead_seconds}s stop lead ({needed}s) and "
+                            f"{max(0, int(to_deadline))}s are left (deadline: the {which}, "
+                            f"{deadline.isoformat()})", 500)
         hook = getattr(tool, "window_refusal", None)
         if hook is None:
             return None
@@ -836,6 +906,7 @@ class GatedToolbox:
             return ("deny: action is destructive and the engagement does not permit destructive actions",
                     tool, risk, ())
         refusal = (self.__tool_refusal(tool, action.parameters)
+                   or self.__remote_refusal(tool)
                    or self.__window_refusal(tool, action.parameters, not_after))
         if refusal:  # before the gate: no rate slot, no approval prompt
             return f"deny: {refusal}", tool, risk, ()
@@ -969,21 +1040,57 @@ class GatedToolbox:
             # The same pin as the check before the gate, so the same ports or services.
             run_kwargs, why = self.__run_inputs_at(tool, action.target, scan_target)
             if run_kwargs is None:
-                reason = f"deny: {why}"
-                try:
-                    sink(decision.target, False, reason)
-                except Exception:
-                    reason = "deny: audit logging failed"
-                return ExecutionResult(
-                    action, Outcome.DENIED,
-                    GateDecision(decision.target, False, reason, STAGE_TOOL, decision.resolved_ips),
-                    executed=False, risk=risk,
-                )
+                return self.__deny_after_gate(action, sink, decision, f"deny: {why}", risk)
             open_ports = run_kwargs.get("open_ports")
             http_services = run_kwargs.get("http_services")
             inputs = (f"open_tcp_ports={','.join(map(str, open_ports))}" if open_ports
                       else f"http_services={_services_text(http_services, scan_target)}" if http_services
                       else "")
+
+            # A long-running remote tool: its handle, and its exact target list against the pin.
+            remote_run: remote.RemoteRun | None = None
+            long_running = self.__remote.get(tool.name)
+            if long_running is not None:
+                limits = self.__limits(long_running) or {}
+                handle: remote.RemoteHandle | None = None
+                why = None
+                try:
+                    handle = long_running.handle_factory(tool, remote.RemoteRequest(
+                        scan_target, hostname, dict(action.parameters), dict(limits), deadline))
+                    if not isinstance(handle, remote.RemoteHandle):
+                        raise TypeError("the handle factory did not return a RemoteHandle")
+                    listed = remote.planned_targets(handle)
+                    pinned = remote.canonical((scan_target,))
+                    if listed != pinned:
+                        why = (f"{remote.REMOTE_TARGETS_MISMATCH}: {tool.name} would submit {', '.join(listed)}, "
+                               f"and the gate pinned {', '.join(pinned)}")
+                except Exception as exc:
+                    why = (f"{remote.REMOTE_HANDLE_FAILED}: {tool.name}'s remote handle or target list "
+                           f"failed ({remote.error_text(exc)})")
+                if why is not None:
+                    if handle is not None:
+                        try:
+                            handle.close()
+                        except Exception:
+                            pass
+                    return self.__deny_after_gate(action, sink, decision, f"deny: {clip(why, 400)}", risk)
+                assert handle is not None
+                remote_run = remote.RemoteRun(
+                    plugin=tool.name, handle=handle, pinned=pinned, limits=limits, deadline=deadline,
+                    deadline_of=which, stop_lead_seconds=long_running.stop_lead_seconds,
+                    poll_interval_s=long_running.poll_interval_s,
+                    credentials=[{"name": n, "ref": self.__credential_refs[n][0],
+                                  "source": self.__credential_refs[n][1]}
+                                 for n in long_running.credential_names if n in self.__credential_refs],
+                    clock=self.__gate.now, sleep=self.__sleep,
+                    max_result_rows=long_running.max_result_rows,
+                    max_result_bytes=long_running.max_result_bytes,
+                    record=lambda event, parameters, reason: self.__log.record(
+                        event, target=action.target, tool=action.tool,
+                        parameters={"iteration": iteration, "params": self.redact(action), **parameters},
+                        reason=reason),
+                )
+                inputs = f"limits={remote.limits_text(limits)}"
 
             phase = "tool"
             if self.__activity is not None:
@@ -997,22 +1104,40 @@ class GatedToolbox:
                 except Exception:
                     pass  # the console never stops an action
             started = self.__gate.now()
+            remote_detail = ""
             with interrupt.deadline_guard(budget) as guard:  # the hard backstop
-                try:
-                    produced = tool.run(scan_target, dict(action.parameters), hostname=hostname,
-                                        deadline=self.__tool_deadline(budget), **run_kwargs)
-                except Exception as exc:
-                    produced = ToolOutput(
-                        {"status": "error", "error": {"code": "tool_exception",
-                                                      "message": f"{type(exc).__name__}: {exc}"}},
-                        raw=f"tool error: {type(exc).__name__}: {exc}", status="error",
-                    )
-            interrupt.checkpoint()  # stopped while it ran: its output is discarded
+                if remote_run is not None:
+                    # A stop keeps the partial results: drive returns them, and the run
+                    # loop's next check ends the run after this action is recorded.
+                    try:
+                        ended = remote.drive(remote_run, guard)
+                        produced = ToolOutput(ended.findings, raw=ended.raw, status=ended.status)
+                        remote_detail = (f" remote_task={ended.task_id or 'none'}"
+                                         + (" partial" if ended.partial else ""))
+                    except Exception as exc:
+                        message = remote.error_text(exc)
+                        produced = ToolOutput(
+                            {"status": "error", "error": {"code": "tool_exception", "message": message}},
+                            raw=f"tool error: {message}", status="error",
+                        )
+                else:
+                    try:
+                        produced = tool.run(scan_target, dict(action.parameters), hostname=hostname,
+                                            deadline=self.__tool_deadline(budget), **run_kwargs)
+                    except Exception as exc:
+                        produced = ToolOutput(
+                            {"status": "error", "error": {"code": "tool_exception",
+                                                          "message": f"{type(exc).__name__}: {exc}"}},
+                            raw=f"tool error: {type(exc).__name__}: {exc}", status="error",
+                        )
+            if remote_run is None:
+                interrupt.checkpoint()  # stopped while it ran: its output is discarded
         except interrupt.RunInterrupted as stop:
             self.__record_interrupted(action, iteration, phase, stop)
             raise
 
-        if guard.fired or (isinstance(produced, ToolOutput) and produced.status == DEADLINE_REACHED):
+        if remote_run is None and (guard.fired or (isinstance(produced, ToolOutput)
+                                                   and produced.status == DEADLINE_REACHED)):
             produced = self.__deadline_output(action, iteration, produced, deadline, which, started)
         outcome, status = Outcome.EXECUTED, "ok"
         raw: object
@@ -1040,6 +1165,7 @@ class GatedToolbox:
                        f"sha256={sanitized.sha256} raw_sha256={sha256_of(raw)}"
                        + (f" scanned_ip={scan_target}" if hostname else "")
                        + (f" {inputs}" if inputs else "")
+                       + remote_detail
                        + (f" {_audit_facts(tool)}" if _audit_facts(tool) else "")
                        + f" deadline={deadline.isoformat()} seconds_left={max(0, int(budget))}"
                        + _coverage_detail(findings)
@@ -1049,6 +1175,20 @@ class GatedToolbox:
             recorded = False
         return ExecutionResult(action, outcome, decision, True, raw, sanitized, status,
                                recorded, findings, risk)
+
+    @staticmethod
+    def __deny_after_gate(action: ToolAction, sink, decision: GateDecision, reason: str,
+                          risk: Risk) -> ExecutionResult:
+        """An action the gate allowed, refused before its tool runs: audited and denied."""
+        try:
+            sink(decision.target, False, reason)
+        except Exception:
+            reason = "deny: audit logging failed"
+        return ExecutionResult(
+            action, Outcome.DENIED,
+            GateDecision(decision.target, False, reason, STAGE_TOOL, decision.resolved_ips),
+            executed=False, risk=risk,
+        )
 
     @staticmethod
     def __tool_deadline(budget: float) -> datetime:

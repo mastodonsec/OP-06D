@@ -134,6 +134,11 @@ runs. No tool sends traffic at or after `end`.
   `deadline_reached` audit entry, then `action_executed`, and its partial output
   is not used. The report lists it in Assessment coverage and Limitations, and
   the Executive Summary counts it as incomplete coverage.
+- **Long-running remote tools.** A remote tool stops its own remote task once
+  the deadline less its stop lead is reached, with the deadline guard as the
+  backstop; it is refused as `window_too_short` with less than its minimum run
+  time plus its stop lead left, and it keeps the partial results it read, labelled partial. See
+  [long-running-tools.md](long-running-tools.md).
 - **Audit.** Every executed action's `action_executed` detail carries
   `deadline=<time> seconds_left=<n>`.
 
@@ -205,9 +210,14 @@ uv run --extra dev pytest tests/test_gate.py
 - **One action = one request.** The gate counts each approved action once. A
   tool such as nmap sends many packets per action, so tools must also be given
   `max_rps` (the nmap, httpx, ffuf and nuclei wrappers do). Otherwise the cap limits how often scans start, not
-  packets per second. A `cost` parameter could be added if needed.
+  packets per second. A `cost` parameter could be added if needed. A
+  long-running remote tool with no packets-per-second cap gets its own limits
+  mapped from `max_rps`, is refused below its rate floor
+  (`rate_below_floor`), and always asks for operator approval
+  ([long-running-tools.md](long-running-tools.md)).
 - Gate state is in memory: restarting the process resets the rate history.
 - The hard stop at the deadline reaches tool processes started through the
-  shared runner (`op06d.tools.run_subprocess`). A tool that sends traffic any
-  other way must stop itself by the `deadline` it is given.
+  shared runner (`op06d.tools.run_subprocess`) and long-running remote tasks
+  (through their remote handle). A tool that sends traffic any other way must
+  stop itself by the `deadline` it is given.
 - Single process; no cross-process rate sharing.

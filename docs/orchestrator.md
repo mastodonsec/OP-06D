@@ -50,7 +50,10 @@ toolbox keeps its tools in a private (name-mangled) attribute and its public API
 is exactly `describe()` (names and metadata, no callables), `redact()`
 (parameters as written to the audit log), `preview()` and `execute()`.
 `execute()` always calls `Gate.check` before `tool.run`. There is no accessor
-that returns a tool.
+that returns a tool. A long-running remote tool is fixed-plan only, so it never
+reaches this loop; in a fixed-plan run the same `execute()` drives its remote
+handle at the run step instead of `tool.run`
+([long-running-tools.md](long-running-tools.md)).
 
 `preview(action)` answers what `execute` would decide for the action before its
 tool runs, by the same checks in the same order (the table below, then the

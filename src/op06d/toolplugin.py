@@ -20,7 +20,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence
 
 if TYPE_CHECKING:  # annotations only: nothing here imports a tool at run time
-    from op06d.engagement import Engagement
+    from op06d.engagement import Credential, Engagement, Intensity
+    from op06d.remote import RecoveryRequest, RemoteHandle, RemoteRequest
     from op06d.tools import Tool
 
 # How a fixed-plan step picks its targets from the scope.
@@ -44,9 +45,16 @@ class BuildContext:
     template_dir: str | None = None
     templates_pin: str = ""
     options: Mapping[str, Mapping[str, Any]] = field(default_factory=lambda: _EMPTY)
+    # The engagement's tool_credentials this plugin declares (LongRunning.credential_names),
+    # by name. build_tools fills it per plugin, so a plugin never gets another's credential.
+    credentials: Mapping[str, "Credential"] = field(default_factory=lambda: _EMPTY)
 
     def options_for(self, name: str) -> dict[str, Any]:
         return dict(self.options.get(name) or {})
+
+    def credential(self, name: str) -> "Credential | None":
+        """The credential the engagement gives under ``name``, or None."""
+        return self.credentials.get(name)
 
 
 @dataclass(frozen=True)
@@ -63,6 +71,75 @@ class PlanStep:
     reason: str
     range_reason: str | None = None
     grouped_verb: str = "scanned"
+
+
+@dataclass(frozen=True)
+class LongRunning:
+    """What a long-running remote tool adds to its plugin: a separate service
+    driven over an API (a vulnerability manager), whose scans take hours. The
+    toolbox drives it (``op06d.remote``); docs/long-running-tools.md describes
+    every field.
+
+    ``handle_factory(tool, request)`` builds the ``op06d.remote.RemoteHandle``
+    for one action from the plugin's tool and the ``RemoteRequest`` (the
+    pinned address, the parameters, the mapped limits, the deadline); it
+    makes no network call. ``min_run_seconds``: the least time a scan needs.
+    ``stop_lead_seconds``: how long before the deadline the toolbox asks the
+    remote task to stop; at least ``op06d.remote.MIN_STOP_LEAD_S``. With less
+    than ``min_run_seconds + stop_lead_seconds`` left before the deadline the
+    action is refused as ``window_too_short``.
+    ``rate_mapping(intensity)``: a pure function from the engagement's
+    intensity to the tool's own limits (``{"max_hosts": 1, "max_checks": 4}``).
+    ``rate_floor``: the lowest ``max_rps`` it runs at; below it the action is
+    refused as ``rate_below_floor``. ``has_packet_rate_cap``: False when the
+    tool cannot be held to a packets-per-second rate; then every action asks
+    for operator approval. ``credential_names``: the ``tool_credentials``
+    names it accepts. ``recovery_stop(request)``: stops a remote task a
+    run left behind (``op06d runs --close``) and says how it ended.
+    ``poll_interval_s``: seconds between status polls. ``max_result_rows`` and
+    ``max_result_bytes``: the results kept per action, at most (and by
+    default) ``op06d.remote.MAX_RESULT_ROWS`` and ``MAX_RESULT_BYTES``."""
+
+    handle_factory: Callable[[Any, "RemoteRequest"], "RemoteHandle"]
+    min_run_seconds: int
+    stop_lead_seconds: int
+    rate_mapping: Callable[["Intensity"], Mapping[str, Any]]
+    rate_floor: int
+    recovery_stop: Callable[["RecoveryRequest"], str]
+    has_packet_rate_cap: bool = False
+    credential_names: tuple[str, ...] = ()
+    poll_interval_s: float = 30.0
+    max_result_rows: int | None = None
+    max_result_bytes: int | None = None
+
+    def __post_init__(self) -> None:
+        from op06d.remote import MAX_RESULT_BYTES, MAX_RESULT_ROWS, MIN_STOP_LEAD_S
+
+        object.__setattr__(self, "credential_names", tuple(self.credential_names))
+        for key, cap in (("max_result_rows", MAX_RESULT_ROWS), ("max_result_bytes", MAX_RESULT_BYTES)):
+            value = getattr(self, key)
+            if value is None:
+                object.__setattr__(self, key, cap)
+            elif isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= cap:
+                raise ValueError(f"long-running {key} must be an integer from 1 to {cap}, got {value!r}")
+        for key in ("min_run_seconds", "stop_lead_seconds", "rate_floor"):
+            value = getattr(self, key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"long-running {key} must be a positive integer, got {value!r}")
+        if self.stop_lead_seconds < MIN_STOP_LEAD_S:
+            raise ValueError(f"long-running stop_lead_seconds must be at least {MIN_STOP_LEAD_S} (the deadline "
+                             f"stop lead plus the terminate grace), got {self.stop_lead_seconds}")
+        if isinstance(self.poll_interval_s, bool) or not self.poll_interval_s > 0:
+            raise ValueError(f"long-running poll_interval_s must be positive, got {self.poll_interval_s!r}")
+        for name in self.credential_names:
+            if not isinstance(name, str) or not name.isidentifier():
+                raise ValueError(f"credential name {name!r} must be an identifier")
+        for key in ("handle_factory", "rate_mapping", "recovery_stop"):
+            if not callable(getattr(self, key)):
+                raise ValueError(f"long-running {key} must be callable")
+
+
+RATE_BELOW_FLOOR = "rate_below_floor"  # refusal code: max_rps under a long-running tool's floor
 
 
 Normalizer = Callable[..., tuple[list[Any], list[Any]]]
@@ -113,7 +190,10 @@ class ToolPlugin:
     refused as an unknown tool); ``performs`` (items of the report's
     not-performed list, ``op06d.report.NOT_PERFORMED``, that a completed
     action of the tool covers: the report leaves them out of a run in which
-    one completed)."""
+    one completed); ``long_running`` (a ``LongRunning``: the tool is a remote
+    service the toolbox drives through a remote handle; it must be
+    ``fixed_plan_only``, and its ``rate_below_floor`` refusal is listed under
+    ``<name>_not_run`` unless ``refusal_limitations`` names another kind)."""
 
     name: str
     plan_order: int
@@ -143,12 +223,20 @@ class ToolPlugin:
     decline_examples: str | None = None
     fixed_plan_only: bool = False
     performs: tuple[str, ...] = ()
+    long_running: LongRunning | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.isidentifier():
             raise ValueError(f"plugin name {self.name!r} must be a non-empty identifier")
         object.__setattr__(self, "status_causes", MappingProxyType(dict(self.status_causes)))
-        object.__setattr__(self, "refusal_limitations", MappingProxyType(dict(self.refusal_limitations)))
+        refusals = dict(self.refusal_limitations)
+        if self.long_running is not None:
+            if not isinstance(self.long_running, LongRunning):
+                raise ValueError(f"plugin {self.name}: long_running must be a LongRunning")
+            if not self.fixed_plan_only:
+                raise ValueError(f"plugin {self.name}: a long-running plugin must be fixed_plan_only")
+            refusals.setdefault(RATE_BELOW_FLOOR, f"{self.name}_not_run")
+        object.__setattr__(self, "refusal_limitations", MappingProxyType(refusals))
         for key in ("plan_steps", "toolchain_keys", "version_keys", "severity_rule_keys", "performs"):
             object.__setattr__(self, key, tuple(getattr(self, key)))
         for step in self.plan_steps:
@@ -236,6 +324,11 @@ class Registry:
     def version_keys(self) -> tuple[str, ...]:
         """Each plugin's own version key: the first of its version keys."""
         return tuple(p.version_keys[0] for p in self._plugins if p.version_keys)
+
+    def credential_names(self) -> dict[str, str]:
+        """Every ``tool_credentials`` name a plugin declares, and that plugin's name."""
+        return {c: p.name for p in self._plugins if p.long_running is not None
+                for c in p.long_running.credential_names}
 
     def severity_sources(self) -> dict[str, ToolPlugin]:
         return {p.severity_source: p for p in self._plugins

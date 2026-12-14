@@ -1036,6 +1036,10 @@ def host_in_scope(scope: object) -> HostInScope:
     return check
 
 
+# The tag (and ``evidence["partial"]``) on every finding of a remote scan stopped before it finished.
+PARTIAL_TAG = "partial"
+
+
 def normalize_execution_result(
     result: object, *, engagement: str, severity_mapping: SeverityMapping | None,
     observed_at: str | None = None, scope: object | None = None,
@@ -1082,7 +1086,22 @@ def normalize_execution_result(
     normalized = normalize(tool, findings_dict if findings_dict is not None else {}, provenance=provenance,
                            in_scope=host_in_scope(scope) if scope is not None else None,
                            severity_mapping=severity_mapping)
+    if findings_dict is not None and findings_dict.get("partial") is True:
+        # A long-running remote tool stopped before it finished keeps what it had read
+        # (op06d.remote): every finding from it says so, whatever its normalizer wrote.
+        normalized = normalized.model_copy(update={"findings": [
+            f.model_copy(update={"tags": f.tags if PARTIAL_TAG in f.tags else [*f.tags, PARTIAL_TAG],
+                                 "evidence": {**f.evidence, "partial": True}})
+            for f in normalized.findings]})
     plugin = active_registry().get(tool)
+    notes = findings_dict.get("limitations") if findings_dict is not None else None
+    if plugin is not None and plugin.long_running is not None and isinstance(notes, list):
+        # What op06d.remote itself records about the scan (results past the caps, a stop
+        # the service did not confirm), as Limitations entries next to the normalizer's.
+        normalized = normalized.model_copy(update={"issues": [*normalized.issues, *(
+            tool_issue(n["kind"], n["detail"], {"task_id": (findings_dict.get("remote_task") or {}).get("task_id")})
+            for n in notes if isinstance(n, dict) and isinstance(n.get("kind"), str)
+            and isinstance(n.get("detail"), str))]})
     kind = plugin.stderr_issue_kind if plugin is not None else None
     stderr = raw_output.get("stderr") if kind and isinstance(raw_output, dict) else None
     if isinstance(stderr, str):

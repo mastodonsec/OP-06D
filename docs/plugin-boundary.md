@@ -93,6 +93,7 @@ A `ToolPlugin` carries everything the core needs to know about its tool:
 | `decline_examples` | the LLM planner's instruction after a declined action |
 | `fixed_plan_only` | the LLM planner: a plugin with it set runs only from its fixed-plan steps. `build_tools(planner="llm")` leaves its tool out, so the model's tool list, `describe()` and system prompt never name it, and an action the model makes up for it is refused as `deny: unknown tool`. A plugin with it set must declare `plan_steps`. ffuf sets it. |
 | `performs` | the report's "Not performed" list: an item named here is dropped from that list when an action of the tool completed ok in the run (ffuf: `web content and directory discovery`) |
+| `long_running` | a `LongRunning`: the tool is a remote service the toolbox drives through the plugin's remote handle, with a watchdog before the deadline, a rate mapping and floor, operator approval when it has no packets-per-second cap, recovery after a crash and its own credentials. A plugin with it set must set `fixed_plan_only`. [long-running-tools.md](long-running-tools.md) describes it. No shipped plugin sets it. |
 
 Correlations across tools stay in the core: the rating of an nmap port as
 HTTP without TLS (`apply_nmap_severity_rules`) reads every plugin's
@@ -182,7 +183,8 @@ the tests list by name as tool modules; each plugin module imports its own.
 ## Processes and the network
 
 A plugin starts processes and uses the network only from `run`, or from a
-private helper that only `run` reaches.
+private helper that only `run` reaches. A long-running plugin also uses the
+network in its remote handle and its recovery stop (below).
 
 - **Processes.** A plugin starts a process through `tools.run_subprocess`
   (argv list, no shell, a scrubbed environment from `tools.tool_environment`,
@@ -208,6 +210,16 @@ private helper that only `run` reaches.
   correctness only, never something to connect to.
 - A private helper reached from `run` and also from a hook, a public method or
   module-level code is not a `run` helper, and the same use there fails.
+- **Long-running remote tools.** In a plugin module, the methods of a class
+  derived from `op06d.remote.RemoteHandle` and the function a `LongRunning(...)`
+  declaration names as `recovery_stop` may use the network as `run` does
+  (importing the client inside them, never at module level). The toolbox calls
+  the handle only after the gate, and `op06d runs --close` calls the recovery
+  stop only after the operator confirms. Nothing else in the module may name
+  the handle class or the recovery stop: not a hook, a normalizer, a public
+  method or module-level code. The one exception is the `LongRunning(...)`
+  declaration, which names them (`handle_factory=`, `recovery_stop=`). A
+  handle class or recovery stop outside a plugin module gets no exception.
 - No method or function in a tool module may call the tool's own `run`; only
   the toolbox calls it.
 
@@ -258,7 +270,8 @@ comment on why each entry is there; a stale entry fails too.
 |---|---|
 | `check_layout` | a subpackage of `src/op06d` other than `plugins/` |
 | `check_process` | process creation outside `tools.run_subprocess`, by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
-| `check_network` | a network import or use outside a tool's `run` scopes and the `llm.py` and `resolve.py` functions |
+| `check_network` | a network import or use outside a tool's `run` scopes, a long-running plugin's remote handle and recovery stop, and the `llm.py` and `resolve.py` functions |
+| `check_remote_references` | a remote handle class or recovery stop named in a tool module outside the remote scopes, the `run` scopes and the `LongRunning(...)` declaration (a hook or normalizer that would reach the service) |
 | `check_tool_runner` | the process runner touched outside `run` scopes in a tool module, including in a hook; a method that reaches `run` |
 | `check_wrapper_references` | a plugin module imported outside `registry.py`'s module level and other plugin modules; a tool class named outside its own module; a plugin's `build` called outside `TOOL_CONSTRUCTORS`; `build_tools` called outside `default_tools` |
 | `check_registry_loader_slot` | more than one registry-loader entry, or a malformed one |
@@ -269,8 +282,12 @@ comment on why each entry is there; a stale entry fails too.
 | `test_container_image.py` | lab/ reachable from the image build |
 
 Each rule has a negative fixture in `tests/fixtures/chokepoint/` that breaks
-it, and `plugin_clean.py` is a minimal plugin whose `run` opens a socket and
-whose hooks are clean; it must pass every check. To run the checks:
+it, among them `plugin_remote_network_in_normalizer.py` (a remote plugin's
+normalizer opens a socket) and `plugin_remote_handle_from_hook.py` (tool hooks
+call the remote handle and the recovery stop). Two positive fixtures must pass
+every check: `plugin_clean.py`, a minimal plugin whose `run` opens a socket and
+whose hooks are clean, and `plugin_remote_clean.py`, a long-running plugin
+whose remote handle and recovery stop open sockets. To run the checks:
 
 ```
 uv run --frozen --extra dev pytest -q tests/test_gate_chokepoint.py tests/test_chokepoint_boundary.py tests/test_container_image.py tests/test_registry.py

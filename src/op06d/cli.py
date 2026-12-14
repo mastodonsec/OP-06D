@@ -49,11 +49,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from op06d import children
+from op06d import children, remote
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
 from op06d.approval import ConsoleApprover, enable_line_editing, read_line
 from op06d.audit import (
     EVENT_PLANNER_CONFIG,
+    EVENT_REMOTE_TASKS_RECOVERED,
     EVENT_RUN_BRIEF,
     EVENT_RUN_FAILED,
     EVENT_RUN_INTERRUPTED,
@@ -64,7 +65,7 @@ from op06d.audit import (
     read_log,
 )
 from op06d.closing import ClosedRun, close_run
-from op06d.engagement import Engagement, EngagementError, load_engagement
+from op06d.engagement import Engagement, EngagementError, load_engagement, read_credential
 from op06d.evidence import (
     STATUS_COMPLETED,
     STATUS_CRASHED,
@@ -746,9 +747,12 @@ def run_engagement(
 
     # From here SIGINT and SIGTERM stop the run cleanly (op06d.interrupt); a second
     # one during the shutdown below exits at once. Every tool process started from
-    # here is recorded for the run until it exits (op06d.children).
+    # here is recorded for the run until it exits (op06d.children), and every
+    # remote task until its scan ends (op06d.remote).
     with stop.active(), children.recording(
         lambda **kw: store.record_child(run_id, **kw), store.clear_child,
+    ), remote.recording(
+        lambda **kw: store.record_remote_task(run_id, **kw), store.clear_remote_task,
     ):
         try:
             if settings is None:
@@ -1068,10 +1072,96 @@ def _audit_log_of(run_audit_path: str | None, db: Path) -> Path | None:
     return beside if beside.is_file() else recorded
 
 
+def _confirm_close(args: argparse.Namespace, prompt: str, *, input_fn: Callable[..., str] | None,
+                   stdin_isatty: bool | None, stdout_isatty: bool | None) -> tuple[str, str | None] | int:
+    """``(source, answer read)`` once the operator typed ``close`` (or gave
+    --yes); otherwise the exit code, with the reason printed."""
+    if args.yes:
+        return "--yes", None
+    tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
+    tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
+    if not (tty_in and tty_out):
+        print("error: closing a run asks for confirmation on a terminal; add --yes to close it "
+              "without asking. Nothing was changed.", file=sys.stderr)
+        return 2
+    line_editing = input_fn is None and enable_line_editing()
+    reader = input_fn or input
+    if line_editing:
+        read = read_line(lambda: reader(prompt), CLOSE_TIMEOUT_S)
+    else:
+        print(prompt, end="", flush=True)
+        read = read_line(reader, CLOSE_TIMEOUT_S)
+    if read is None or read.strip().lower() != CLOSE_ANSWER:
+        print(f"decision: not closed; nothing was changed{say_answer(read)}")
+        return EXIT_CODE_EXITED
+    return "prompt", read
+
+
+def _recover_remote(tasks: list) -> list[dict]:
+    """Ask each recorded remote task to stop; print and return the outcomes.
+    The record of a task that stopped is cleared; one that did not stays, so
+    ``op06d runs --close`` can ask again."""
+    recovered = remote.recover(tasks, read_credential=read_credential)
+    for entry in recovered:
+        print(f"remote task {entry['plugin']} {entry['task_id']}: "
+              + (entry["stopped"] if entry["stopped"] != "no" else f"not stopped: {entry['why']}"))
+    return recovered
+
+
+def _clear_stopped(store: EvidenceStore, tasks: list, recovered: list[dict]) -> None:
+    for task, entry in zip(tasks, recovered):
+        if entry.get("stopped") != "no":
+            store.clear_remote_task(task.remote_pk)
+
+
+def _close_remote_tasks(args: argparse.Namespace, store: EvidenceStore, run, tasks: list, log_path: Path, *,
+                        input_fn: Callable[..., str] | None, stdin_isatty: bool | None,
+                        stdout_isatty: bool | None) -> int:
+    """``op06d runs --close`` on a closed run that still has remote tasks
+    recorded (their stop was not confirmed): ask them to stop again, after the
+    same typed confirmation. The run's status and report stay as they are."""
+    print(f"run:        {run.run_id}")
+    print(f"engagement: {run.engagement}")
+    print(f"status:     {run.status}")
+    print(f"audit log:  {log_path}")
+    print(f"remote tasks still recorded (their stop was not confirmed): {len(tasks)}")
+    for task in tasks:
+        print(f"  {task.plugin} task {task.task_id} at {task.endpoint_ref} (started {task.started_at})")
+    print(f"Closing them asks each remote task to stop again. The run stays {run.status}.")
+    answer = _confirm_close(args, f"Type {CLOSE_ANSWER} and press Enter to ask the remote task(s) of run "
+                                  f"{run.run_id} to stop. Anything else leaves them as they are: ",
+                            input_fn=input_fn, stdin_isatty=stdin_isatty, stdout_isatty=stdout_isatty)
+    if isinstance(answer, int):
+        return answer
+    source, read = answer
+    print(f"decision: ask the remote task(s) of run {run.run_id} to stop (from {source}){say_answer(read)}")
+    recovered = _recover_remote(tasks)
+    stopped = sum(1 for e in recovered if e.get("stopped") != "no")
+    try:
+        AuditLog(log_path, run.engagement).record(
+            EVENT_REMOTE_TASKS_RECOVERED, tool="operator",
+            parameters={"run_id": run.run_id, "source": source,
+                        "answer_read": clip_answer(read) if read is not None else None,
+                        "run_status": run.status, "remote_tasks": recovered},
+            reason=f"op06d runs --close asked {len(recovered)} remote task(s) of run {run.run_id} to stop; "
+                   f"{stopped} stopped; the run stays {run.status}",
+        )
+        _clear_stopped(store, tasks, recovered)
+    except (AuditError, EvidenceError, sqlite3.Error, OSError) as exc:
+        print(f"error: the outcome could not be recorded: {_one_line(exc)}", file=sys.stderr)
+        return 1
+    left = len(recovered) - stopped
+    print(f"remote tasks stopped: {stopped}; still recorded: {left}"
+          + ("; stop those on the service itself, or run op06d runs --close again" if left else ""))
+    return 0 if not left else 1
+
+
 def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None = None,
                stdin_isatty: bool | None = None, stdout_isatty: bool | None = None) -> int:
     """``op06d runs --db <db> --close <run_id>``: close a run whose process died
-    without closing it, as ``crashed``, after the operator types ``close``."""
+    without closing it, as ``crashed``, after the operator types ``close``. On
+    a closed run that still has remote tasks recorded, ask those to stop again
+    (``_close_remote_tasks``)."""
     db = Path(args.db)
     run_id = args.close
     if not db.is_file():
@@ -1086,7 +1176,8 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
     if run is None:
         print(f"error: no run {run_id} in {db}", file=sys.stderr)
         return 2
-    if run.status != STATUS_RUNNING:
+    leftover = store.list_remote_tasks(run_id) if run.status != STATUS_RUNNING else []
+    if run.status != STATUS_RUNNING and not leftover:
         print(f"error: run {run_id} is {run.status}, not {STATUS_RUNNING}", file=sys.stderr)
         return 2
     log_path = _audit_log_of(run.audit_log_path, db)
@@ -1099,8 +1190,12 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
         print(f"error: the audit log of run {run_id} does not verify ({scrub_text(str(exc))}); "
               "nothing was changed", file=sys.stderr)
         return 2
+    if leftover:
+        return _close_remote_tasks(args, store, run, leftover, log_path, input_fn=input_fn,
+                                   stdin_isatty=stdin_isatty, stdout_isatty=stdout_isatty)
     actions = store.list_actions(run_id)
     recorded = store.list_children(run_id)
+    remote_tasks = store.list_remote_tasks(run_id)
     print(f"run:        {run.run_id}")
     print(f"engagement: {run.engagement}")
     print(f"started:    {run.started_at}")
@@ -1108,32 +1203,21 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
     print(f"audit log:  {log_path}")
     print(f"actions stored: {len(actions)}")
     print(f"tool processes recorded as running: {len(recorded)}")
-    print(f"Closing it stops those tool processes that are still alive, closes the run as "
-          f"{STATUS_CRASHED} and writes its report. Check first that no op06d process "
+    if remote_tasks:
+        print(f"remote tasks recorded as running: {len(remote_tasks)}")
+        for task in remote_tasks:
+            print(f"  {task.plugin} task {task.task_id} at {task.endpoint_ref} (started {task.started_at})")
+    print(f"Closing it stops those tool processes that are still alive, "
+          + ("asks each remote task to stop, " if remote_tasks else "")
+          + f"closes the run as {STATUS_CRASHED} and writes its report. Check first that no op06d process "
           "(no op06d container: docker ps) is still using this evidence store.")
 
-    if args.yes:
-        source, read = "--yes", None
-    else:
-        tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
-        tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
-        if not (tty_in and tty_out):
-            print("error: closing a run asks for confirmation on a terminal; add --yes to close it "
-                  "without asking. Nothing was changed.", file=sys.stderr)
-            return 2
-        prompt = f"Type {CLOSE_ANSWER} and press Enter to close run {run_id} as {STATUS_CRASHED}. " \
-                 "Anything else leaves it as it is: "
-        line_editing = input_fn is None and enable_line_editing()
-        reader = input_fn or input
-        if line_editing:
-            read = read_line(lambda: reader(prompt), CLOSE_TIMEOUT_S)
-        else:
-            print(prompt, end="", flush=True)
-            read = read_line(reader, CLOSE_TIMEOUT_S)
-        source = "prompt"
-        if read is None or read.strip().lower() != CLOSE_ANSWER:
-            print(f"decision: not closed; nothing was changed{say_answer(read)}")
-            return EXIT_CODE_EXITED
+    answer = _confirm_close(args, f"Type {CLOSE_ANSWER} and press Enter to close run {run_id} as "
+                                  f"{STATUS_CRASHED}. Anything else leaves it as it is: ",
+                            input_fn=input_fn, stdin_isatty=stdin_isatty, stdout_isatty=stdout_isatty)
+    if isinstance(answer, int):
+        return answer
+    source, read = answer
     print(f"decision: close run {run_id} as {STATUS_CRASHED} (from {source}){say_answer(read)}")
 
     stopped: list[dict] = []
@@ -1148,6 +1232,8 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
         stopped.append(entry)
         print(f"tool process {child.tool} pid {child.pid}: "
               + (entry["stopped"] if same else f"not signalled ({why})"))
+    recovered = _recover_remote(remote_tasks)
+    remote_record = {"remote_tasks": recovered} if recovered else {}
     at = datetime.now(timezone.utc).isoformat()
     try:
         # What the run recorded before its process died (a first stop, an internal
@@ -1159,16 +1245,17 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
             EVENT_RUN_RECOVERED, tool="operator",
             parameters={"run_id": run_id, "source": source,
                         "answer_read": clip_answer(read) if read is not None else None,
-                        "children": stopped, **earlier},
+                        "children": stopped, **remote_record, **earlier},
             reason=f"run {run_id} closed as {STATUS_CRASHED} by op06d runs --close: its process "
                    "stopped without closing it",
         )
         store.record_interruption(run_id, {"recovered": True, "at": at, "source": source,
-                                           "children": stopped, **earlier})
+                                           "children": stopped, **remote_record, **earlier})
         severity_mapping = load_severity_mapping(DEFAULT_SEVERITY_MAPPING_PATH)
         closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping, status=STATUS_CRASHED,
                            out_dir=Path(args.out) if args.out else db.parent)
         store.clear_children(run_id)
+        _clear_stopped(store, remote_tasks, recovered)
     except (AuditError, EvidenceError, SeverityMappingError, sqlite3.Error, OSError) as exc:
         print(f"error: run {run_id} could not be closed: {_one_line(exc)}", file=sys.stderr)
         return 1
