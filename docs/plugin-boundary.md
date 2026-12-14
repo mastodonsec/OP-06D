@@ -42,7 +42,7 @@ A tool has two parts:
 ## The registry
 
 [`src/op06d/registry.py`](../src/op06d/registry.py) holds the pinned tuple
-`SHIPPED_PLUGINS`, which is `nmap.PLUGIN`, `httpx.PLUGIN`, `ffuf.PLUGIN` and `nuclei.PLUGIN`, imported
+`SHIPPED_PLUGINS`, which is `nmap.PLUGIN`, `httpx.PLUGIN`, `ffuf.PLUGIN`, `nuclei.PLUGIN` and `openvas.PLUGIN`, imported
 statically from `op06d.plugins`. `REGISTRY` is built from that tuple once, at
 import:
 
@@ -65,7 +65,8 @@ name. A test that needs another set of plugins replaces
 `registry.build_tools(engagement, ...)` is the only function that builds
 tools. It calls each plugin's `build` in plugin order and returns the tools,
 leaving out a plugin whose `build` returns None (nuclei without a pinned
-template directory). Its `planner` argument is `"fixed"` (the default) or
+template directory) and an opt-in plugin the engagement does not enable
+(below). Its `planner` argument is `"fixed"` (the default) or
 `"llm"`; for `"llm"` it also leaves out every plugin with `fixed_plan_only`
 set (below). `tools.default_tools` only delegates to it, and `op06d plan` and
 `op06d run` pass the run's planner. The tools go to `GatedToolbox` and live
@@ -78,7 +79,7 @@ A `ToolPlugin` carries everything the core needs to know about its tool:
 | Field | Used by |
 |---|---|
 | `name` | the action's `tool`, and the key every other lookup uses |
-| `plan_order` | the order of the plugins: their steps in the fixed plan, their tools in the toolbox, their lines in the report and the toolchain record (nmap 10, httpx 15, ffuf 18, nuclei 20) |
+| `plan_order` | the order of the plugins: their steps in the fixed plan, their tools in the toolbox, their lines in the report and the toolchain record (nmap 10, httpx 15, ffuf 18, nuclei 20, openvas 30) |
 | `build` | `registry.build_tools`: constructs the tool class from a `BuildContext` (the engagement, the run's template directory and pin, and per-plugin keyword options) |
 | `normalize` | `normalize.normalize`: turns the tool's findings into stored findings and issues |
 | `label`, `coverage_text` | the report: what one action is called, and what one completed action assessed |
@@ -88,12 +89,16 @@ A `ToolPlugin` carries everything the core needs to know about its tool:
 | `url_coverage`, `finding_view`, `references`, `references_label` | how the report shows the tool's coverage and findings |
 | `toolchain_keys`, `version_lines` | the image's toolchain file and `op06d --version` |
 | `version_keys`, `version_display` | the tool versions a run records and the report's Methodology line |
+| `run_versions(coverages)` | versions a remote service reported during the run, from the coverage of the tool's executed actions; the report adds them to the Methodology's tools list (with `version_display`) and to Assessment Activity's tool versions line. openvas sets it (`openvas_gmp`, `openvas_nvt_feed`). |
 | `severity_source`, `severity_rule_keys`, `severity_rule` | the severity mapping: a rule whose `source_tool` names the plugin, and the keys only its rules may use |
 | `http_observation` | the cleartext-HTTP rules: what one of the tool's findings shows of an HTTP response on its port (scheme, status, `Location`, login panel). nuclei and httpx declare it. |
 | `decline_examples` | the LLM planner's instruction after a declined action |
 | `fixed_plan_only` | the LLM planner: a plugin with it set runs only from its fixed-plan steps. `build_tools(planner="llm")` leaves its tool out, so the model's tool list, `describe()` and system prompt never name it, and an action the model makes up for it is refused as `deny: unknown tool`. A plugin with it set must declare `plan_steps`. ffuf sets it. |
 | `performs` | the report's "Not performed" list: an item named here is dropped from that list when an action of the tool completed ok in the run (ffuf: `web content and directory discovery`) |
-| `long_running` | a `LongRunning`: the tool is a remote service the toolbox drives through the plugin's remote handle, with a watchdog before the deadline, a rate mapping and floor, operator approval when it has no packets-per-second cap, recovery after a crash and its own credentials. A plugin with it set must set `fixed_plan_only`. [long-running-tools.md](long-running-tools.md) describes it. No shipped plugin sets it. |
+| `long_running` | a `LongRunning`: the tool is a remote service the toolbox drives through the plugin's remote handle, with a watchdog before the deadline, a rate mapping and floor, operator approval when it has no packets-per-second cap, recovery after a crash and its own credentials. A plugin with it set must set `fixed_plan_only`. [long-running-tools.md](long-running-tools.md) describes it. openvas sets it. |
+| `check_options` | the engagement file's `tool_options.<name>`: called with the entry and the `tool_credentials` names when the file is loaded; returns the checked options or raises `ValueError`, and the load fails with `tool_options.<name>: <message>`. `Engagement.tool_options_for(name)` returns what it returned. A plugin without it takes no options, and `tool_options` naming it is refused. openvas sets it. |
+| `opt_in` | the plugin runs only when the engagement enables it: `build_tools` leaves it out, the fixed planner plans none of its steps and the plan line does not name it unless `tool_options` names the plugin. Without that, the plan, its `plan_sha256` and its counts are what they would be without the plugin. It needs `check_options`. openvas sets it. |
+| `methodology(coverages, findings)` | the report's Methodology: lines under the tool's own heading, from the coverage of each of its completed actions and its findings (openvas: the scan config, the feed versions, the load settings and the data notices) |
 
 Correlations across tools stay in the core: the rating of an nmap port as
 HTTP without TLS (`apply_nmap_severity_rules`) reads every plugin's
@@ -278,7 +283,7 @@ comment on why each entry is there; a stale entry fails too.
 | `check_registry_binding` | `REGISTRY` bound anywhere but once at `registry.py`'s module level, `active_registry` anywhere but once at `toolplugin.py`'s, or either rebound on another object (`op06d.registry.REGISTRY = ...`, `setattr`, `vars()[...]`) |
 | `check_tools_module`, `check_toolbox_use`, `check_raw_tool_use` | a tool invoked from anywhere but `GatedToolbox.execute`, or the toolbox used beyond its public surface |
 | `test_chokepoint_boundary.py` | a tool module imported by anything but its plugin module, or a plugin module imported by anything but `registry.py` (and other plugin modules) |
-| `test_registry.py` | a shipped plugin list other than nmap, httpx, ffuf and nuclei, a registry that can be changed after it is built, or a core module that must change for a new plugin (a test-only plugin must reach the toolbox, the plan, normalization, the report and the toolchain record) |
+| `test_registry.py` | a shipped plugin list other than nmap, httpx, ffuf, nuclei and openvas, a registry that can be changed after it is built, or a core module that must change for a new plugin (a test-only plugin must reach the toolbox, the plan, normalization, the report and the toolchain record) |
 | `test_container_image.py` | lab/ reachable from the image build |
 
 Each rule has a negative fixture in `tests/fixtures/chokepoint/` that breaks

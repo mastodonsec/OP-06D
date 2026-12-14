@@ -1,0 +1,29 @@
+# Example engagement with OpenVAS (Greenbone) enabled. tool_options.openvas
+# turns the openvas plugin on: the fixed plan adds one OpenVAS scan per
+# in-scope address, after nuclei, on the open TCP ports nmap found, and each
+# one asks the operator for approval. docs/openvas-tool.md describes it.
+engagement: acme-saas-external-2026-11
+authorization:
+  client: "Acme Corp"
+  signed_scope_ref: "SOW-2026-114"
+  authorized_by: "jane.doe@acme.com"
+  window: ["2026-11-10T02:00Z", "2026-11-10T06:00Z"]
+scope:
+  in_scope:
+    - app.acme.com
+    - 203.0.113.0/28
+  out_of_scope:
+    - "*.stripe.com"
+    - billing.acme.com
+intensity:
+  max_rps: 25             # OpenVAS: max_hosts=1, max_checks=2
+  destructive: false
+tool_credentials:
+  openvas:
+    ref: gvmd-admin                          # shown in the audit log and the report
+    source: file:/run/secrets/gmp-password   # the GMP password, mode 0600
+tool_options:
+  openvas:
+    gmp_socket: /run/gvmd/gvmd.sock          # gvmd's Unix socket, mounted into the container
+    credential: openvas
+objective: "External attack surface recon with an OpenVAS vulnerability scan"

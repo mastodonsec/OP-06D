@@ -17,8 +17,9 @@ authorization window, it stops when the operator stops the run, it is stopped
 after a crash, it is fully audited, and it touches only the address the gate
 pinned.
 
-No plugin OP-06D ships is long-running. The fake remote tool in the tests uses
-every hook below and is the reference for a new one.
+The openvas plugin ([openvas-tool.md](openvas-tool.md)) is the long-running
+plugin OP-06D ships. The fake remote tool in the tests uses every hook below
+and is the reference for a new one.
 
 Read [plugin-boundary.md](plugin-boundary.md) first: a remote tool is a plugin
 like any other, with the extra fields and rules below.
@@ -29,7 +30,7 @@ A remote tool's `ToolPlugin` sets `long_running` to a `LongRunning`:
 
 | Field | Meaning |
 |---|---|
-| `handle_factory(tool, request)` | builds the plugin's `RemoteHandle` (below) for one action, from the plugin's tool object and a `RemoteRequest`: `target` (the address the gate pinned), `hostname` (the original hostname, for display or SNI only), `parameters`, `limits` (the rate mapping's result) and `deadline`. It makes no network call. |
+| `handle_factory(tool, request)` | builds the plugin's `RemoteHandle` (below) for one action, from the plugin's tool object and a `RemoteRequest`: `target` (the address the gate pinned), `hostname` (the original hostname, for display or SNI only), `parameters`, `limits` (the rate mapping's result), `deadline` and `open_ports` (for a tool with `open_ports_from_run`: the open TCP ports this run's port scans found on the address, sorted). It makes no network call. |
 | `min_run_seconds` | the least time a scan needs before its watchdog stops it. With less than `min_run_seconds + stop_lead_seconds` left before the deadline, the action is refused as `window_too_short`. |
 | `stop_lead_seconds` | how long before the deadline the toolbox asks the remote task to stop, and how long it then waits for the stop to be confirmed. At least `op06d.remote.MIN_STOP_LEAD_S` (6 seconds: the toolbox's deadline lead `DEADLINE_STOP_LEAD_S` plus the terminate grace `TERMINATE_GRACE_S`), so the stop and its kill escalation are both asked for before the deadline guard fires. `LongRunning` refuses a lower value, 0 included. |
 | `rate_mapping(intensity)` | a pure function from the engagement's `intensity` to the tool's own limits, for example `{"max_hosts": 1, "max_checks": 4}`: identifier keys, integer, string or boolean values. |
@@ -62,9 +63,19 @@ calls:
 | `stop_remote()` | asks the service to stop the task |
 | `kill_remote()` | the escalation when a stop is not confirmed within the terminate grace (default: `stop_remote` again) |
 | `close()` | releases the connection (default: nothing) |
+| `cleanup()` | removes what the plugin created on the service for this action, once it is stored, and returns a short text of what it removed (default: nothing, and `""`) |
 
-It also sets `endpoint_ref` (where the service is, with no secret in it) and
-`config_name` (the scan configuration). The tool class itself has no `run`
+It also sets `endpoint_ref` (where the service is, with no secret in it),
+`config_name` (the scan configuration) and, optionally, `facts`: a mapping of
+what the scan ran with, such as the service's data versions and the
+configuration's id. Its top-level keys are identifiers, its values strings,
+numbers, booleans, lists and mappings up to three levels deep, at most 16 KB
+as JSON; anything else is dropped. The facts go into `scan_started` and the
+action's coverage, where the plugin's report hooks read them.
+
+`create` raises `op06d.remote.NotReady` when the service cannot take a scan
+yet. Its message is recorded as it is, without the exception's type, so it
+can tell the operator what to wait for. The tool class itself has no `run`
 the toolbox calls: the toolbox drives the handle.
 
 `RemoteHandle` implements `poll`, `terminate` and `kill`, the
@@ -99,6 +110,11 @@ A remote tool's action goes through `GatedToolbox.execute` like every other:
    keeps those for the pinned address up to the result caps, writes
    `scan_finished` or `scan_stopped`, then `action_executed`, and clears the
    recovery record unless a stop was not confirmed (below).
+10. After `action_executed` is written and the findings are stored, the
+    toolbox calls `cleanup` on a worker thread (at most 60 seconds) and writes
+    `scan_cleanup` with what it removed, or the error. It does not call it for
+    a stop the service did not confirm: that task may still be running, and
+    recovery needs it.
 
 `op06d plan` and the run brief show the same refusals and approval reasons as
 the run, from the same checks.
@@ -176,6 +192,21 @@ A scan that was also stopped keeps its stop status (`deadline_reached`,
 `<tool>_results_truncated` entry saying how many results were read and how
 many were kept, and `scan_finished` gives `results_read`.
 
+### Errors
+
+When the remote API fails, the error text (the exception's type and message,
+or a `NotReady` message as it is) is scrubbed of every registered secret, cut
+to 300 characters, and kept in:
+
+* the action's output, as `error.message`;
+* its coverage, as `error`, next to `started` (whether the remote task was
+  started), stored with the action in the evidence store;
+* the raw evidence, as `error`;
+* the `action_executed` audit entry (above).
+
+The plugin's normalizer reads the error and `started` from the action's output
+to list it under the report's Limitations.
+
 ### Results for other addresses
 
 Results whose `host` is not the pinned address are dropped, and the action's
@@ -215,22 +246,28 @@ stopped is cleared; the record of one that did not stays, so a later
 
 ## Audit events
 
-All are written before the action's `action_executed` entry, in the same hash
-chain as every other entry:
+These are written before the action's `action_executed` entry, in the same
+hash chain as every other entry:
 
 | Event | Parameters |
 |---|---|
-| `scan_started` | `task_id`, `config`, `endpoint`, `limits` (the rate mapping's result), `deadline`, `deadline_of`, `credentials` (references only) |
+| `scan_started` | `task_id`, `config`, `endpoint`, `limits` (the rate mapping's result), `deadline`, `deadline_of`, `credentials` (references only), and `facts` when the handle set any |
 | `scan_progress` | `task_id`, `state`, `percent` (null when the service gives none); written at the first poll, on every change of state or percent, and at least every 60 seconds |
-| `scan_stopped` | `task_id`, `by` (`operator`, `deadline` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `endpoint`, `deadline`, `deadline_of` |
-| `scan_finished` | `task_id`, `percent`, `results` kept, and `results_read` when a result cap was reached |
+| `scan_stopped` | `task_id`, `by` (`operator`, `deadline` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `endpoint`, `deadline`, `deadline_of`, and `facts` the handle added or changed after `scan_started` |
+| `scan_finished` | `task_id`, `percent`, `results` kept, `results_read` when a result cap was reached, and `facts` the handle added or changed after `scan_started` (such as result counts it read with the results) |
+
+`scan_cleanup` comes after the action's `action_executed` entry: `task_id`
+and `removed` (the handle's answer), or `error`. It is not written when
+`cleanup` removed nothing.
 
 `action_executed` adds `limits=<mapped limits>`, `remote_task=<id>` and, for a
-stopped scan or one past a result cap, `partial`.
+stopped scan or one past a result cap, `partial`. When the action has an error
+(the task could not be created or started, status polls failed, the results
+could not be read), its reason ends with `; error: <message>`.
 
 The activity stream shows `scan_started`, `scan_stopped` and `scan_finished`
 as lines, a `warning` line for a stop that was not confirmed, and its `still running` heartbeat carries the last state and
-percent, for example `[2/4] vulnscan still running (42m; 37% Running)`.
+percent, for example `[5/5] openvas still running (42m; 37% Running)`.
 
 ## Credentials
 

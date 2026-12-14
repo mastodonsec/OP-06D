@@ -120,6 +120,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import ipaddress
 import json
 import os
@@ -332,6 +333,9 @@ class ExecutionResult:
     recorded: bool = True  # False if the execution record could not be written
     findings: object = None  # structured, unsanitized: for normalization only
     risk: Risk | None = None  # the invocation's risk
+    # Called once the action and its findings are stored: a long-running remote
+    # tool's cleanup on its service (op06d.remote.cleanup). Never raises.
+    after_store: Callable[[], None] | None = None
 
 
 PREVIEW_REFUSED = "refused"  # refused before the gate (validation, destructive, refusal_for)
@@ -527,6 +531,17 @@ def _coverage_detail(findings: object) -> str:
     loaded = summary.get("templates_loaded")
     shown = loaded if isinstance(loaded, int) and not isinstance(loaded, bool) else "unknown"
     return f" templates_loaded={shown}" + (" coverage_warning" if findings.get("coverage_warning") else "")
+
+
+def _remote_error_detail(findings: object) -> str:
+    """``; error: <message>``, the end of the audit entry of a remote action
+    that failed (the message is already scrubbed and bounded by
+    op06d.remote); empty otherwise."""
+    error = findings.get("error") if isinstance(findings, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str) or not message:
+        return ""
+    return f"; error: {clip(' '.join(message.split()), 400)}"
 
 
 def _ports_from_run(tool: object) -> str:
@@ -1056,7 +1071,8 @@ class GatedToolbox:
                 why = None
                 try:
                     handle = long_running.handle_factory(tool, remote.RemoteRequest(
-                        scan_target, hostname, dict(action.parameters), dict(limits), deadline))
+                        scan_target, hostname, dict(action.parameters), dict(limits), deadline,
+                        tuple(open_ports or ())))
                     if not isinstance(handle, remote.RemoteHandle):
                         raise TypeError("the handle factory did not return a RemoteHandle")
                     listed = remote.planned_targets(handle)
@@ -1090,7 +1106,7 @@ class GatedToolbox:
                         parameters={"iteration": iteration, "params": self.redact(action), **parameters},
                         reason=reason),
                 )
-                inputs = f"limits={remote.limits_text(limits)}"
+                inputs = " ".join(filter(None, (inputs, f"limits={remote.limits_text(limits)}")))
 
             phase = "tool"
             if self.__activity is not None:
@@ -1104,7 +1120,8 @@ class GatedToolbox:
                 except Exception:
                     pass  # the console never stops an action
             started = self.__gate.now()
-            remote_detail = ""
+            remote_detail = remote_error = ""
+            after_store: Callable[[], None] | None = None
             with interrupt.deadline_guard(budget) as guard:  # the hard backstop
                 if remote_run is not None:
                     # A stop keeps the partial results: drive returns them, and the run
@@ -1112,14 +1129,17 @@ class GatedToolbox:
                     try:
                         ended = remote.drive(remote_run, guard)
                         produced = ToolOutput(ended.findings, raw=ended.raw, status=ended.status)
+                        after_store = functools.partial(remote.cleanup, remote_run, ended)
                         remote_detail = (f" remote_task={ended.task_id or 'none'}"
                                          + (" partial" if ended.partial else ""))
+                        remote_error = _remote_error_detail(ended.findings)
                     except Exception as exc:
                         message = remote.error_text(exc)
                         produced = ToolOutput(
                             {"status": "error", "error": {"code": "tool_exception", "message": message}},
                             raw=f"tool error: {message}", status="error",
                         )
+                        remote_error = f"; error: {clip(message, 400)}"
                 else:
                     try:
                         produced = tool.run(scan_target, dict(action.parameters), hostname=hostname,
@@ -1169,12 +1189,13 @@ class GatedToolbox:
                        + (f" {_audit_facts(tool)}" if _audit_facts(tool) else "")
                        + f" deadline={deadline.isoformat()} seconds_left={max(0, int(budget))}"
                        + _coverage_detail(findings)
-                       + (" flagged" if sanitized.flagged else ""),
+                       + (" flagged" if sanitized.flagged else "")
+                       + remote_error,
             )
         except AuditError:
             recorded = False
         return ExecutionResult(action, outcome, decision, True, raw, sanitized, status,
-                               recorded, findings, risk)
+                               recorded, findings, risk, after_store)
 
     @staticmethod
     def __deny_after_gate(action: ToolAction, sink, decision: GateDecision, reason: str,

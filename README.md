@@ -35,7 +35,7 @@ To report a vulnerability in OP-06D itself, see [`SECURITY.md`](SECURITY.md).
 
 OP-06D's design principle is **own the orchestration, rent the attack content.** The
 LLM is a *planner* that decides what to do next; the actual work is done by established,
-community-maintained tools (nmap, httpx, ffuf, nuclei). The parts that are uniquely OP-06D's — and
+community-maintained tools (nmap, httpx, ffuf, nuclei, and optionally OpenVAS). The parts that are uniquely OP-06D's — and
 the parts that matter for safety — are the orchestration loop and the guardrail gate.
 
 The guarantee the tool is built around: **the model proposes, the gate disposes.** Nothing
@@ -221,6 +221,14 @@ antivirus note, and full verification including the SBOM and build provenance.
   template directory is read-only. What runs on a client network is exactly what was validated and signed,
   the report states which versions ran, and a compromised upstream can't reach a
   client network through OP-06D.
+- **Optional: OpenVAS (Greenbone).** OP-06D can run an OpenVAS vulnerability scan of
+  each in-scope address, after nuclei, on the open ports nmap found. Greenbone is not in
+  the image: it is Greenbone's own Community Edition stack (about 9 GB of images, plus
+  its feed data), which you run beside OP-06D; the image holds only the client
+  (python-gvm) that drives it over gvmd's Unix socket. It runs only when the engagement
+  file enables it (`tool_options.openvas`), and every OpenVAS scan asks for your
+  approval, because OpenVAS has no packets-per-second cap. See
+  [docs/openvas-tool.md](docs/openvas-tool.md).
 - **New tools and template updates arrive as new image releases.**
 - **The planner chooses among the included tools.** It never installs anything. The LLM
   planner is not offered ffuf, which runs only in the fixed plan.
@@ -413,6 +421,10 @@ the report, when httpx confirmed none; see [docs/ffuf-tool.md](docs/ffuf-tool.md
 and a nuclei default-tag scan per in-scope host or IP. Entries that resolve to the same
 address are scanned as one (see `name_and_ip` under
 [Engagement file](#engagement-file)). nuclei uses the image's pinned template set.
+When the engagement file enables OpenVAS (`tool_options.openvas`), the plan adds an
+OpenVAS scan of each in-scope address on the open TCP ports nmap found there, after
+nuclei, and asks for approval before each one
+([docs/openvas-tool.md](docs/openvas-tool.md)); otherwise OpenVAS is not in the plan.
 
 While it runs, it prints a live activity stream: one time-stamped line per event, built
 from the audit log as each entry is written (gate decisions, approvals, each action's
@@ -732,7 +744,9 @@ It has two jobs:
 
 Run it once after installing, before your first authorized engagement, to confirm your
 setup works and to see real output. Start with the quick start,
-[`lab/README.md`](lab/README.md). The lab runbook, [`lab/RUNBOOK.md`](lab/RUNBOOK.md), is
+[`lab/README.md`](lab/README.md). Its optional OpenVAS walkthrough attaches Greenbone's
+scanner to the lab and scans DVWA through the gate:
+[`lab/README.md`, OpenVAS](lab/README.md#9-optional-openvas-greenbone). The lab runbook, [`lab/RUNBOOK.md`](lab/RUNBOOK.md), is
 the step-by-step procedure for proving a setup; the
 [operator runbook](docs/operator-runbook.md) is the procedure for a live engagement.
 
@@ -760,10 +774,12 @@ src/op06d/
   nuclei_tool.py         nuclei wrapper (curated templates, no out-of-band, no redirects, write-method backstop)
   nuclei_write_method_exclusions.json  bundled write-method template ids for the pinned template set
   orchestrator.py        the plan-act-observe loop and its run limits
-  plugins/               one module per tool (nmap, httpx, ffuf, nuclei): what the rest of OP-06D knows about it, and its only constructor
+  plugins/               one module per tool (nmap, httpx, ffuf, nuclei, openvas): what the rest of OP-06D knows about it, and its only constructor
   plugins/httpx.py       the httpx plugin and wrapper (HTTP(S) probe of the open ports nmap found; no redirects)
   plugins/ffuf.py        the ffuf plugin and wrapper (GET path discovery on the HTTP(S) services httpx confirmed; fixed plan only)
   plugins/ffuf_wordlists/  ffuf's bundled wordlist: three unedited SecLists files, pinned by commit and sha256
+  plugins/openvas.py     the openvas plugin (OpenVAS scans driven over GMP on gvmd's socket; opt-in, fixed plan only)
+  plugins/openvas_families.json  the families of the OP-06D active scan config (never brute force, default accounts or DoS)
   redaction.py           secret scrubbing for the audit log, evidence store and CLI errors
   remote.py              long-running remote tools: the remote handle, its stop workers, the scan driver and crash recovery
   registry.py            the pinned tuple of shipped tool plugins (frozen) and build_tools, which builds every tool
@@ -780,6 +796,7 @@ src/op06d/
 examples/
   demo_gate.py           the scope-check demo above
   engagement.yaml        example engagement file
+  engagement-openvas.yaml  example engagement file with OpenVAS enabled
 scripts/
   check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only, tini entrypoint
   check_repo_hygiene.py  repository hygiene guard (ticket keys, history and status wording in Markdown)
@@ -802,6 +819,7 @@ lab/                     isolated Docker lab for live validation:
                          - model-relay.md: the opt-in model relay for --planner llm runs
                          - benchmark.md: the opt-in planner model benchmark
                          - targets: OWASP Juice Shop and DVWA, plus an nginx redirector
+                         - greenbone/: the opt-in OpenVAS overlays on Greenbone's compose file and its isolation probe
                          - scanner: the image's `lab` stage (same image plus test tools)
                          - isolation gate: check_isolation.py (Windows, Linux, macOS)
                          - validation_harness.py: one-command run of the RUNBOOK checks
@@ -822,7 +840,8 @@ run as a network service** must be made available under the same license. If you
 run a modified OP-06D as a service for others, you must offer them its source.
 
 The image also bundles nmap (Nmap Public Source License), nuclei and nuclei-templates
-(MIT), under their own licences.
+(MIT), and python-gvm (GPL-3.0-or-later) for OpenVAS, under their own licences. OpenVAS
+reports carry the Greenbone Community Feed's ODbL notice.
 
 Copyright (c) 2026 Thomas Pavan / Mastodon Security.
 

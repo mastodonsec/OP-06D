@@ -41,6 +41,11 @@ report's Limitations. ``op06d runs --close`` asks the plugin's
 ``recovery_stop`` to stop every task still recorded (``recover``), for a
 crashed run and for a closed one. docs/long-running-tools.md describes it for
 tool authors.
+
+Cleanup. Once the action and its findings are stored, the toolbox's
+``after_store`` calls the handle's ``cleanup`` (``cleanup``): the plugin
+removes what it created on the service. A task whose stop was not confirmed
+is left for recovery.
 """
 
 from __future__ import annotations
@@ -54,10 +59,12 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from op06d import interrupt
 from op06d.audit import (
+    EVENT_SCAN_CLEANUP,
     EVENT_SCAN_FINISHED,
     EVENT_SCAN_PROGRESS,
     EVENT_SCAN_STARTED,
@@ -69,12 +76,15 @@ from op06d.redaction import scrub, scrub_text
 __all__ = [
     "RemoteHandle", "RemoteStatus", "RemoteRequest", "RemoteRun", "RemoteOutcome", "RecoveryRequest",
     "drive", "planned_targets", "canonical", "check_limits", "limits_text", "error_text", "recording", "recover",
+    "check_facts", "cleanup", "NotReady",
 ]
 
 PROGRESS_EVERY_S = 60.0  # a scan_progress entry at least this often, and on every status change
 STATUS_ERRORS_TO_STOP = 3  # consecutive failed status polls before the scan is stopped as an error
 RECOVERY_TIMEOUT_S = 60.0  # how long op06d runs --close waits for one recovery stop
 MAX_LIMITS = 16
+MAX_FACTS_BYTES = 16_000  # a handle's facts, as JSON, at most this many bytes
+CLEANUP_TIMEOUT_S = 60.0  # how long after_store waits for a handle's cleanup
 MAX_RESULT_ROWS = 1_000  # results kept per action; a plugin may set a lower cap (LongRunning)
 MAX_RESULT_BYTES = 5_000_000  # bytes of results kept per action (as JSON); a plugin may set a lower cap
 # The least stop lead: the toolbox's deadline lead plus the terminate grace, so the
@@ -111,13 +121,16 @@ class RemoteRequest:
     """What ``LongRunning.handle_factory`` gets for one action: the address
     the gate pinned (the only one it may scan), the original hostname when the
     target was one (for display or SNI, never to connect to), the action's
-    parameters, the limits the engagement's rate maps to, and the deadline."""
+    parameters, the limits the engagement's rate maps to, the deadline, and
+    for a tool with ``open_ports_from_run`` the open TCP ports this run's port
+    scans found on the address (sorted)."""
 
     target: str
     hostname: str | None
     parameters: Mapping[str, Any]
     limits: Mapping[str, Any]
     deadline: datetime
+    open_ports: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -216,13 +229,22 @@ class RemoteHandle:
     * ``kill_remote()``: the escalation after the terminate grace (default:
       ``stop_remote`` again).
     * ``close()``: release the connection (default: nothing).
+    * ``cleanup()``: remove what the plugin created on the service, called
+      after the action is stored, and only when the task finished, its stop
+      was confirmed or it never started; returns a short text of what it
+      removed (default: nothing).
 
-    and sets ``endpoint_ref`` (where the service is, no secret) and
-    ``config_name`` (the scan configuration). ``poll``, ``terminate`` and
-    ``kill`` belong to OP-06D and cannot be overridden."""
+    and sets ``endpoint_ref`` (where the service is, no secret),
+    ``config_name`` (the scan configuration) and, optionally, ``facts``: a
+    mapping of what the plugin wants recorded about the scan (its
+    configuration's id and hash, the service's data versions), read after
+    ``create`` for the ``scan_started`` entry and again after ``results``
+    for the coverage (``check_facts``). ``poll``, ``terminate`` and ``kill``
+    belong to OP-06D and cannot be overridden."""
 
     endpoint_ref: str = ""
     config_name: str = ""
+    facts: Mapping[str, Any] = MappingProxyType({})
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -255,6 +277,9 @@ class RemoteHandle:
     def close(self) -> None:
         return None
 
+    def cleanup(self) -> str:
+        return ""
+
     # -- op06d.interrupt.Process: flags only, the workers make the calls ------------
     def poll(self) -> int | None:
         state = _state_of(self)
@@ -284,9 +309,16 @@ def _attach(handle: RemoteHandle) -> _StopState:
     return state
 
 
+class NotReady(RuntimeError):
+    """Raised by ``RemoteHandle.create`` when the service cannot take a scan
+    yet. Its message is recorded as it is, without the exception's type, so
+    it can tell the operator what to wait for."""
+
+
 def error_text(exc: BaseException) -> str:
     """An exception from the remote API as it may be recorded: scrubbed of every registered secret."""
-    return scrub_text(" ".join(f"{type(exc).__name__}: {exc}".split()))[:300]
+    text = str(exc) if isinstance(exc, NotReady) else f"{type(exc).__name__}: {exc}"
+    return scrub_text(" ".join(text.split()))[:300]
 
 
 def _text(value: object, limit: int = 200) -> str:
@@ -333,6 +365,43 @@ def check_limits(value: object) -> dict[str, Any]:
             raise ValueError(f"limit {key} must be an integer, a string or a boolean")
         out[key] = v
     return out
+
+
+def _fact_value(value: object, depth: int) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return _text(value, 500)
+    if depth >= 3:
+        raise ValueError("facts nest too deep")
+    if isinstance(value, Mapping):
+        out = {}
+        for k, v in value.items():
+            if not isinstance(k, str) or not k or len(k) > 64 or not k.isprintable():
+                raise ValueError("fact names must be short printable strings")
+            out[k] = _fact_value(v, depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_fact_value(v, depth + 1) for v in value]
+    raise ValueError(f"a fact of type {type(value).__name__}")
+
+
+def check_facts(value: object) -> dict[str, Any]:
+    """A handle's ``facts`` as they may be recorded: identifier keys, values
+    that are strings (scrubbed, printable), numbers, booleans, None, lists
+    or mappings of those (three levels at most), and ``MAX_FACTS_BYTES`` as
+    JSON at most. Anything else gives ``{}``."""
+    try:
+        if not isinstance(value, Mapping):
+            return {}
+        out = {}
+        for key in sorted(value):
+            if not isinstance(key, str) or not key.isidentifier():
+                return {}
+            out[key] = _fact_value(value[key], 0)
+        return out if len(json.dumps(out, sort_keys=True)) <= MAX_FACTS_BYTES else {}
+    except (ValueError, TypeError, RecursionError):
+        return {}
 
 
 def limits_text(limits: Mapping[str, Any]) -> str:
@@ -422,6 +491,7 @@ def drive(run: RemoteRun, guard: interrupt.DeadlineGuard) -> RemoteOutcome:
     last: RemoteStatus | None = None
     states: list[dict[str, Any]] = []
     started = announced = False
+    start_facts: dict[str, Any] = {}
     keep_record = True  # cleared only once the scan finished, its stop was confirmed or it never started
 
     def record(event: str, parameters: dict[str, Any], reason: str) -> None:
@@ -454,12 +524,14 @@ def drive(run: RemoteRun, guard: interrupt.DeadlineGuard) -> RemoteOutcome:
                     except Exception as exc:
                         error = f"the remote task could not be recorded for recovery ({type(exc).__name__})"
                         raise _Failed() from None
+                facts = start_facts = check_facts(getattr(handle, "facts", None))
                 try:
                     run.record(EVENT_SCAN_STARTED, {
                         "task_id": task_id, "config": _text(handle.config_name),
                         "endpoint": _text(handle.endpoint_ref), "limits": dict(run.limits),
                         "deadline": run.deadline.isoformat(), "deadline_of": run.deadline_of,
                         "credentials": [c.get("ref") for c in run.credentials],
+                        **({"facts": facts} if facts else {}),
                     }, f"remote task {task_id} created; starting it (limits {limits_text(run.limits)}, "
                        f"deadline {run.deadline.isoformat()})")
                 except AuditError:
@@ -494,7 +566,8 @@ def drive(run: RemoteRun, guard: interrupt.DeadlineGuard) -> RemoteOutcome:
                 except Exception:
                     pass
         # The results are read while the connection is still open; the record is cleared after.
-        ended = _outcome(run, handle, state, task_id, started, announced, stopped_by, error, last, states, record)
+        ended = _outcome(run, handle, state, task_id, started, announced, stopped_by, error, last, states, record,
+                         start_facts)
         keep_record = ended.stop_unconfirmed
         return ended
     finally:
@@ -587,9 +660,13 @@ def _cap(rows: Sequence[Any], max_rows: int, max_bytes: int) -> tuple[list[Any],
     return kept, None
 
 
+_UNSET = object()
+
+
 def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: str | None, started: bool,
              announced: bool, stopped_by: str | None, error: str | None, last: RemoteStatus | None,
-             states: list[dict[str, Any]], record: Callable[[str, dict[str, Any], str], None]) -> RemoteOutcome:
+             states: list[dict[str, Any]], record: Callable[[str, dict[str, Any], str], None],
+             start_facts: Mapping[str, Any] | None = None) -> RemoteOutcome:
     rows: list[Any] = []
     read_error: str | None = None
     if started:
@@ -635,10 +712,18 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
     if dropped:
         status = STATUS_OFF_TARGET
 
+    message = error or read_error
     coverage: dict[str, Any] = {
         "hosts": list(run.pinned), "config": _text(handle.config_name), "limits": dict(run.limits),
-        "percent": percent, "results": len(kept), "partial": partial,
+        "percent": percent, "results": len(kept), "partial": partial, "started": started,
     }
+    if message:
+        coverage["error"] = message  # kept with the action's coverage in the evidence store
+    facts = check_facts(getattr(handle, "facts", None))
+    if facts:
+        coverage["facts"] = facts
+    # What the handle learnt after scan_started (such as result counts), for scan_stopped / scan_finished.
+    later = {k: v for k, v in facts.items() if (start_facts or {}).get(k, _UNSET) != v}
     if stopped:
         coverage["stopped_by"] = stopped_by
         if stopped_by == BY_DEADLINE:
@@ -667,7 +752,6 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
             "op06d runs --close with this run's id asks it to stop again.")})
     if limitations:
         findings["limitations"] = limitations
-    message = error or read_error
     if status != "ok":
         findings["error"] = {"code": status, "message": message or {
             STATUS_DEADLINE: f"stopped before the {run.deadline_of} ({run.deadline.isoformat()}); partial results kept",
@@ -688,12 +772,14 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
                 "by": stopped_by, "percent": percent, "results": len(kept), "partial": True,
                 "remote_stop": remote_stop, "endpoint": endpoint, "deadline": run.deadline.isoformat(),
                 "deadline_of": run.deadline_of, **({"error": message} if message else {}),
+                **({"facts": later} if later else {}),
             }, f"stopped by {stopped_by}" + (f" at {percent}%" if percent is not None else "")
                + f"; remote stop {remote_stop}; {len(kept)} partial result(s) kept"
                + ("; the remote scan may still be running; stop it on the service" if unconfirmed else ""))
         else:
             record(EVENT_SCAN_FINISHED, {"percent": percent, "results": len(kept),
-                                         **({"results_read": len(on_target)} if cap else {})},
+                                         **({"results_read": len(on_target)} if cap else {}),
+                                         **({"facts": later} if later else {})},
                    f"finished; {len(kept)} result(s)"
                    + (f" kept of {len(on_target)} read ({limits_note})" if cap else ""))
     elif announced:
@@ -701,6 +787,41 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
                                     "remote_stop": "not started", **({"error": message} if message else {})},
                f"not started: {message or 'stopped before it started'}")
     return RemoteOutcome(findings, raw, status, task_id, partial, unconfirmed)
+
+
+# -- cleanup, after the action is stored -------------------------------------------------
+
+def cleanup(run: RemoteRun, ended: RemoteOutcome, timeout: float = CLEANUP_TIMEOUT_S) -> None:
+    """Ask the handle to remove what its plugin created on the service, and
+    audit what it said (``scan_cleanup``). Not for a task whose stop was not
+    confirmed: it may still be running, and recovery needs it. Never raises."""
+    if ended.stop_unconfirmed:
+        return
+    box: dict[str, Any] = {}
+
+    def call() -> None:
+        try:
+            box["answer"] = run.handle.cleanup()
+        except Exception as exc:
+            box["error"] = error_text(exc)
+
+    worker = threading.Thread(target=call, name="op06d-remote-cleanup", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        box = {"error": f"no answer from {_text(run.handle.endpoint_ref)} within {int(timeout)}s"}
+    if "error" in box:
+        parameters: dict[str, Any] = {"task_id": ended.task_id, "error": box["error"]}
+        reason = f"cleanup failed: {box['error']}"
+    else:
+        removed = _text(box.get("answer"), 300)
+        if not removed:
+            return
+        parameters, reason = {"task_id": ended.task_id, "removed": removed}, f"removed {removed}"
+    try:
+        run.record(EVENT_SCAN_CLEANUP, parameters, reason)
+    except Exception:
+        pass
 
 
 # -- recovery: op06d runs --close ------------------------------------------------------

@@ -31,6 +31,8 @@ dev = ["pytest>=7"]
 report-pdf = ["weasyprint"]
 # The hosted (Anthropic) provider for the LLM planner (op06d run --planner llm)
 llm-anthropic = ["anthropic>=2.8"]
+# The openvas plugin's GMP client (python-gvm, GPL-3.0-or-later), pinned exactly.
+openvas = ["python-gvm==27.11.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -42,7 +44,8 @@ where = ["src"]
 # op06d run refuses to start (severity mapping).
 op06d = ["nuclei_write_method_exclusions.json", "nuclei_false_positives.json", "severity_mapping.json"]
 # The ffuf plugin's bundled wordlist (unedited SecLists files, sha256-pinned) and its licence.
-"op06d.plugins" = ["ffuf_wordlists/*.txt", "ffuf_wordlists/SecLists-LICENSE"]
+# The openvas plugin's versioned scan-config family list.
+"op06d.plugins" = ["ffuf_wordlists/*.txt", "ffuf_wordlists/SecLists-LICENSE", "openvas_families.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

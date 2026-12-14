@@ -1,0 +1,44 @@
+# OP-06D lab engagement for OpenVAS (Greenbone). Scoped ONLY to DVWA.
+#
+# Target (see lab/docker-compose.yml):
+#   dvwa.lab / 172.31.77.11   (HTTP on 80)
+# Juice Shop (172.31.77.10) is OUT of scope: OpenVAS exhausts its memory and
+# crashes it. The OP-06D scanner (172.31.77.20) and Greenbone's ospd-openvas
+# (172.31.77.30) are OUT of scope.
+#
+# tool_options.openvas enables the openvas plugin: without it the plan is the
+# same as lab/engagement.yaml's. gvmd's socket is mounted into the scanner by
+# lab/greenbone/scanner-gvmd-socket.yaml. The GMP password of gvmd's admin user
+# is read from /captures/gmp-password (lab/captures/gmp-password on the host,
+# mode 0600); lab/README.md, "OpenVAS (optional)", sets it.
+#
+# This file is a TEMPLATE, like lab/engagement.yaml: generate a run copy with a
+# window around "now" with
+#   python3 /lab/make_lab_engagement.py /captures/engagement-openvas.now.yaml --template /lab/engagement-openvas.yaml
+engagement: rc-lab-openvas-2026-12
+authorization:
+  client: "OP-06D lab (self-owned, isolated)"
+  signed_scope_ref: "LAB-INTERNAL-NOT-A-CLIENT"
+  authorized_by: "thomas@mastodonsec.com"
+  window: ["2026-11-05T00:00Z", "2026-11-10T00:00Z"]
+scope:
+  in_scope:
+    - dvwa.lab
+    - 172.31.77.11
+  out_of_scope:
+    - 172.31.77.10
+    - 172.31.77.20
+    - 172.31.77.30
+intensity:
+  # 25 maps to OpenVAS max_hosts=1, max_checks=2.
+  max_rps: 25
+  destructive: false
+tool_credentials:
+  openvas:
+    ref: gvmd-admin
+    source: file:/captures/gmp-password
+tool_options:
+  openvas:
+    gmp_socket: /run/gvmd/gvmd.sock
+    credential: openvas
+objective: "Lab validation: OpenVAS vulnerability scan of DVWA through the OP-06D gate"

@@ -180,6 +180,10 @@ class ToolPlugin:
     ``version_lines`` (its ``op06d --version`` lines from them);
     ``version_keys`` (the run's recorded tool versions it shows, the first
     being its own version) and ``version_display`` (its Methodology line);
+    ``run_versions`` (``coverages -> {key: version}``: versions a remote
+    service reported during the run, from the coverage of the tool's executed
+    actions; the report adds them to the run's tool versions and shows them
+    with ``version_display``);
     ``severity_source`` with ``severity_rule_keys`` and ``severity_rule``
     (its rules in the severity mapping); ``http_observation`` (what one of its
     findings shows of an HTTP response, for the run-level cleartext-HTTP
@@ -193,7 +197,15 @@ class ToolPlugin:
     one completed); ``long_running`` (a ``LongRunning``: the tool is a remote
     service the toolbox drives through a remote handle; it must be
     ``fixed_plan_only``, and its ``rate_below_floor`` refusal is listed under
-    ``<name>_not_run`` unless ``refusal_limitations`` names another kind)."""
+    ``<name>_not_run`` unless ``refusal_limitations`` names another kind);
+    ``check_options`` (``(options, credential names) -> options``: checks the
+    engagement file's ``tool_options.<name>`` entry, given the names under
+    ``tool_credentials``, and raises ``ValueError`` for a bad one; a plugin
+    without it accepts no entry) and ``opt_in`` (the tool is built and
+    planned only for an engagement whose ``tool_options`` names it; it needs
+    ``check_options``); ``methodology`` (``(coverages, findings) -> lines``:
+    the report's Methodology lines for the tool, from the coverage facts of
+    its executed actions and its stored findings)."""
 
     name: str
     plan_order: int
@@ -216,6 +228,7 @@ class ToolPlugin:
     version_keys: tuple[str, ...] = ()
     version_display: Callable[[Mapping[str, Any]], str] | None = None
     version_lines: Callable[[Mapping[str, str]], list[str]] | None = None
+    run_versions: Callable[[list[Mapping[str, Any]]], Mapping[str, str]] | None = None
     severity_source: str | None = None
     severity_rule_keys: tuple[str, ...] = ()
     severity_rule: Callable[[dict, str, dict], Any] | None = None
@@ -224,10 +237,15 @@ class ToolPlugin:
     fixed_plan_only: bool = False
     performs: tuple[str, ...] = ()
     long_running: LongRunning | None = None
+    check_options: Callable[[Mapping[str, Any], frozenset[str]], Mapping[str, Any]] | None = None
+    opt_in: bool = False
+    methodology: Callable[[list[Mapping[str, Any]], list[Any]], list[str]] | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.isidentifier():
             raise ValueError(f"plugin name {self.name!r} must be a non-empty identifier")
+        if self.opt_in and self.check_options is None:
+            raise ValueError(f"plugin {self.name}: an opt-in plugin needs check_options")
         object.__setattr__(self, "status_causes", MappingProxyType(dict(self.status_causes)))
         refusals = dict(self.refusal_limitations)
         if self.long_running is not None:
@@ -244,6 +262,11 @@ class ToolPlugin:
                 raise ValueError(f"plugin {self.name}: plan step per={step.per!r}")
         if self.fixed_plan_only and not self.plan_steps:
             raise ValueError(f"plugin {self.name}: fixed_plan_only needs a fixed-plan step")
+
+    def enabled_for(self, engagement: "Engagement") -> bool:
+        """Whether this engagement builds and plans the tool: always, unless the
+        plugin is opt-in and the engagement's ``tool_options`` does not name it."""
+        return not self.opt_in or engagement.tool_options_for(self.name) is not None
 
 
 class Registry:

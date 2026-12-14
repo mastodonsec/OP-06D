@@ -16,7 +16,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any, Mapping
 
-from op06d.plugins import ffuf, httpx, nmap, nuclei
+from op06d.plugins import ffuf, httpx, nmap, nuclei, openvas
 from op06d.toolplugin import BuildContext, Registry, ToolPlugin
 
 if TYPE_CHECKING:
@@ -28,6 +28,7 @@ SHIPPED_PLUGINS: tuple[ToolPlugin, ...] = (
     httpx.PLUGIN,
     ffuf.PLUGIN,
     nuclei.PLUGIN,
+    openvas.PLUGIN,
 )
 
 REGISTRY = Registry(SHIPPED_PLUGINS)
@@ -47,7 +48,8 @@ def build_tools(
     ``planner`` is the run's planner, "fixed" or "llm"; for "llm" a plugin
     marked ``fixed_plan_only`` is left out, so its tool is not in the
     toolbox the model's actions go to and is never offered to the model.
-    A long-running plugin's context carries the engagement credentials it
+    An opt-in plugin the engagement's ``tool_options`` does not name is left
+    out. A long-running plugin's context carries the engagement credentials it
     declares in ``credential_names``, and no other."""
     from op06d.toolplugin import active_registry
 
@@ -56,7 +58,7 @@ def build_tools(
     context = BuildContext(engagement, template_dir, templates_pin, dict(options or {}))
     tools: list[Tool] = []
     for plugin in active_registry().plugins:
-        if planner == "llm" and plugin.fixed_plan_only:
+        if (planner == "llm" and plugin.fixed_plan_only) or not plugin.enabled_for(engagement):
             continue
         own = context
         if plugin.long_running is not None and plugin.long_running.credential_names:

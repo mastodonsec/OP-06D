@@ -33,7 +33,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPORT = ["uv", "export", "--frozen", "--no-dev", "--no-emit-project",
-          "--extra", "llm-anthropic", "--extra", "report-pdf"]
+          "--extra", "llm-anthropic", "--extra", "report-pdf", "--extra", "openvas"]
 COMPILE = ["uv", "pip", "compile", "-", "--generate-hashes", "--python-version", "3.11"]
 SETUPTOOLS_PIN = re.compile(r"^setuptools==([0-9][0-9A-Za-z.]*) \\$", re.M)
 FIX = "uv run python scripts/update_docker_requirements.py"
@@ -50,14 +50,14 @@ class Target:
 def _export_header(what: str, extra: str, out: str, tail: str = "") -> str:
     return (f"# {what}\n"
             "# Generated from uv.lock, never edited by hand. Regenerate with:\n"
-            f"#   uv export --frozen --no-dev --no-emit-project --extra llm-anthropic --extra report-pdf{extra} -o {out}\n"
+            f"#   uv export --frozen --no-dev --no-emit-project --extra llm-anthropic --extra report-pdf --extra openvas{extra} -o {out}\n"
             "# tests/test_container_image.py checks every pin against uv.lock.\n" + tail)
 
 
 def targets(setuptools: str) -> list[Target]:
     return [
         Target("docker/requirements.txt",
-               _export_header("Runtime dependencies of the OP-06D image (op06d + llm-anthropic + report-pdf).",
+               _export_header("Runtime dependencies of the OP-06D image (op06d + llm-anthropic + report-pdf + openvas).",
                               "", "docker/requirements.txt"),
                EXPORT + ["--no-header"]),
         Target("docker/requirements-lab.txt",

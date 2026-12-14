@@ -192,8 +192,8 @@ def test_the_remote_handle_owns_poll_terminate_and_kill():
             type("Bad", (remote.RemoteHandle,), {name: lambda self: None})
 
 
-def test_no_shipped_plugin_is_long_running_and_the_fake_is_not_shipped():
-    assert all(p.long_running is None for p in SHIPPED_PLUGINS)
+def test_openvas_is_the_only_shipped_long_running_plugin_and_the_fake_is_not_shipped():
+    assert [p.name for p in SHIPPED_PLUGINS if p.long_running is not None] == ["openvas"]
     assert fake.PLUGIN not in SHIPPED_PLUGINS and fake.NAME not in op06d.registry.REGISTRY.names
 
 
@@ -897,15 +897,15 @@ def _creds_yaml(entry: object, name: str = fake.NAME) -> str:
     return yaml.safe_dump(data)
 
 
-def test_with_todays_plugins_every_credential_is_refused():
-    with pytest.raises(EngagementError, match="no plugin accepts a credential named 'openvas' "
-                                              r"\(accepted: none: no plugin in this build takes a credential\)"):
-        parse_engagement(_creds_yaml({"ref": "gmp", "source": f"env:{ENV}"}, name="openvas"))
+def test_with_todays_plugins_only_the_openvas_credential_is_accepted():
+    with pytest.raises(EngagementError, match=r"no plugin accepts a credential named 'nessus' \(accepted: openvas\)"):
+        parse_engagement(_creds_yaml({"ref": "gmp", "source": f"env:{ENV}"}, name="nessus"))
+    parse_engagement(_creds_yaml({"ref": "gmp", "source": f"env:{ENV}"}, name="openvas"))
 
 
 def test_a_credential_name_no_plugin_declares_is_refused(with_fake):
-    with pytest.raises(EngagementError, match="accepted: fakescan"):
-        parse_engagement(_creds_yaml({"ref": "gmp", "source": f"env:{ENV}"}, name="openvas"))
+    with pytest.raises(EngagementError, match="accepted: fakescan, openvas"):
+        parse_engagement(_creds_yaml({"ref": "gmp", "source": f"env:{ENV}"}, name="nessus"))
 
 
 @pytest.mark.parametrize("entry", [
@@ -981,7 +981,7 @@ def test_a_credential_reaches_only_its_plugin_through_the_build_context(monkeypa
             return None
         return build
 
-    other = ToolPlugin(name="other", plan_order=30, build=spy("other"), normalize=fake.normalize,
+    other = ToolPlugin(name="other", plan_order=31, build=spy("other"), normalize=fake.normalize,
                        label=lambda p: "other", coverage_text=lambda c: "")
     mine = dataclasses.replace(fake.PLUGIN, build=spy(fake.NAME))
     monkeypatch.setattr(op06d.registry, "REGISTRY", Registry((*SHIPPED_PLUGINS, mine, other)))

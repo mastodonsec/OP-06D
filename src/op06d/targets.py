@@ -16,6 +16,10 @@ plugin's ``plan_steps`` (``op06d.registry``), in plugin order:
   hostname reaches the named virtual host); ``both`` runs it on each hostname
   and on the IP (its default virtual host). Ranges are not scanned.
 
+An opt-in plugin (``ToolPlugin.opt_in``) is planned only for an engagement
+whose ``tool_options`` names it; otherwise neither its actions nor its name
+appear in the plan, its notices or its stored address groups.
+
 Addresses come from ``Gate.preview``: the gate's own resolve-once pin, so the
 plan and enforcement see the same address. An entry the gate would refuse
 (window closed, out of scope) is planned as itself and refused at the gate as
@@ -64,6 +68,7 @@ class AddressGroup:
     covering_range: str | None
     entry_targets: tuple[str, ...]  # the entries PER_ENTRY steps run against
     skipped_ips: tuple[str, ...]  # listed IPs PER_ENTRY steps do not scan (name_and_ip: once)
+    opted_in: frozenset[str] = frozenset()  # the opt-in plugins this engagement enables
 
     def notice(self) -> str:
         names = _join(self.entries)
@@ -76,10 +81,11 @@ class AddressGroup:
         registry = active_registry()
         parts = [(f"{p.name} scans it as part of {self.covering_range}"
                   if self.covering_range and _scans_ranges(p) else f"{p.name} scans it once")
-                 for p in _step_plugins(registry, PER_ADDRESS) if _scans_ranges(p) or "/" not in self.address]
+                 for p in _step_plugins(registry, PER_ADDRESS, self.opted_in)
+                 if _scans_ranges(p) or "/" not in self.address]
         if self.entry_targets:
             n = len(self.entry_targets)
-            for p in _step_plugins(registry, PER_ENTRY):
+            for p in _step_plugins(registry, PER_ENTRY, self.opted_in):
                 if len(self.entries) > 1 and n == len(self.entries):
                     text = f"{p.name} scans {'both' if n == 2 else f'all {n}'} ({n} {p.name} runs for this address)"
                 else:
@@ -100,9 +106,9 @@ class AddressGroup:
         registry = active_registry()
         out: dict[str, Any] = {"address": self.address, "entries": list(self.entries)}
         out.update({f"{p.name}_target": self.address_target if _scans_ranges(p) else self._entry_target()
-                    for p in _step_plugins(registry, PER_ADDRESS)})
+                    for p in _step_plugins(registry, PER_ADDRESS, self.opted_in)})
         out["covering_range"] = self.covering_range
-        out.update({f"{p.name}_targets": list(self.entry_targets) for p in _step_plugins(registry, PER_ENTRY)})
+        out.update({f"{p.name}_targets": list(self.entry_targets) for p in _step_plugins(registry, PER_ENTRY, self.opted_in)})
         out["skipped_ips"] = list(self.skipped_ips)
         return out
 
@@ -112,9 +118,10 @@ def _scans_ranges(plugin: ToolPlugin) -> bool:
     return any(s.per == PER_ADDRESS and s.range_reason is not None for s in plugin.plan_steps)
 
 
-def _step_plugins(registry: Registry, per: str) -> list[ToolPlugin]:
-    """The plugins with a plan step of kind ``per``, in plugin order."""
-    return list(dict.fromkeys(p for p, _ in registry.with_steps(per)))
+def _step_plugins(registry: Registry, per: str, opted_in: frozenset[str]) -> list[ToolPlugin]:
+    """The plugins with a plan step of kind ``per``, in plugin order; an opt-in
+    plugin only when it is in ``opted_in``."""
+    return list(dict.fromkeys(p for p, _ in registry.with_steps(per) if not p.opt_in or p.name in opted_in))
 
 
 @dataclass(frozen=True)
@@ -122,11 +129,13 @@ class TargetPlan:
     mode: str
     actions: tuple[ToolAction, ...]
     groups: tuple[AddressGroup, ...]  # only groups that changed what is scanned
+    opted_in: frozenset[str] = frozenset()  # the opt-in plugins this engagement enables
 
     def plan_line(self) -> str:
         """``plan: 2 nmap + 2 nuclei``: actions per plugin with plan steps, in plugin order."""
         counts = [f"{sum(a.tool == p.name for a in self.actions)} {p.name}"
-                  for p in active_registry().plugins if p.plan_steps]
+                  for p in active_registry().plugins
+                  if p.plan_steps and (not p.opt_in or p.name in self.opted_in)]
         return f"plan: {' + '.join(counts)}"
 
     def as_dict(self) -> dict[str, Any]:
@@ -138,6 +147,11 @@ def _action(plugin: ToolPlugin, step: PlanStep, entry: str) -> ToolAction:
     return ToolAction(plugin.name, entry, dict(step.parameters), reason=reason)
 
 
+def opted_in_for(engagement: Engagement) -> frozenset[str]:
+    """The opt-in plugins ``engagement`` enables (its ``tool_options`` names them)."""
+    return frozenset(p.name for p in active_registry() if p.opt_in and p.enabled_for(engagement))
+
+
 def plan_targets(engagement: Engagement, preview: Preview | None = None) -> TargetPlan:
     """Plan the registered plugins' steps for ``engagement.scope.in_scope``.
     Without ``preview`` nothing is resolved, so nothing is grouped: each step
@@ -145,6 +159,8 @@ def plan_targets(engagement: Engagement, preview: Preview | None = None) -> Targ
     range. A ``*.`` wildcard is a scope pattern, not a host, so it is not
     scanned; a PER_ENTRY step cannot target a range."""
     mode = engagement.intensity.name_and_ip
+    registry = active_registry()
+    opted_in = opted_in_for(engagement)
     look: Preview = preview or (lambda target: None)
     entries = list(dict.fromkeys(engagement.scope.in_scope))
 
@@ -161,7 +177,7 @@ def plan_targets(engagement: Engagement, preview: Preview | None = None) -> Targ
     for entry, net in ranges:
         outer = covering(net, exclude=entry)
         if outer:
-            nested[entry] = AddressGroup(entry, (entry,), None, outer, (), ())
+            nested[entry] = AddressGroup(entry, (entry,), None, outer, (), (), opted_in)
 
     by_address: dict[str, list[str]] = {}
     for entry in entries:
@@ -183,13 +199,14 @@ def plan_targets(engagement: Engagement, preview: Preview | None = None) -> Targ
             per_entry, skipped = tuple(members), ()
         else:
             per_entry, skipped = hosts, ips
-        group = AddressGroup(address, tuple(members), None if outer else members[0], outer, per_entry, skipped)
+        group = AddressGroup(address, tuple(members), None if outer else members[0], outer, per_entry, skipped,
+                             opted_in)
         for e in members:
             member[e] = group
         if len(members) > 1 or outer:
             groups.append(group)
 
-    steps = [(p, s) for p in active_registry().plugins for s in p.plan_steps]
+    steps = [(p, s) for p in registry.plugins if not p.opt_in or p.name in opted_in for s in p.plan_steps]
     actions: list[ToolAction] = []
     for entry in entries:
         if entry.startswith("*."):
@@ -210,4 +227,4 @@ def plan_targets(engagement: Engagement, preview: Preview | None = None) -> Targ
                 actions.append(_action(plugin, step, entry))
 
     ordered = sorted([*nested.values(), *groups], key=lambda g: entries.index(g.entries[0]))
-    return TargetPlan(mode, tuple(actions), tuple(ordered))
+    return TargetPlan(mode, tuple(actions), tuple(ordered), opted_in)

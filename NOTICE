@@ -42,6 +42,17 @@ Python dependencies (pydantic, PyYAML, and others) are distributed under their
 own licenses. These components are used as separate programs or libraries under
 their own terms; their licenses are not altered by OP-06D's license.
 
+The optional OpenVAS plugin uses python-gvm (https://github.com/greenbone/python-gvm),
+Copyright Greenbone AG, licensed under the GNU General Public License v3.0 or
+later; section 13 of the GNU AGPL v3 permits combining it with OP-06D. OP-06D
+talks to Greenbone Community Edition (https://greenbone.github.io/docs/), which
+is not included and runs as its own services under its own licenses. Reports of
+OpenVAS scans contain information from the Greenbone Community Feed, made
+available under the Open Database License (ODbL) v1.0
+(https://opendatacommons.org/licenses/odbl/1-0/); its CERT-Bund advisories are
+from the Federal Office for Information Security (BSI), Germany, and its
+DFN-CERT advisories from DFN-CERT Services GmbH.
+
 OP-06D includes, unmodified, three wordlist files from SecLists
 (https://github.com/danielmiessler/SecLists), in
 src/op06d/plugins/ffuf_wordlists/: Discovery/Web-Content/common.txt,

@@ -239,12 +239,14 @@ def _render_scope(scope: ScopeSection) -> str:
 
 def _render_methodology(m: MethodologySection) -> str:
     tools = "".join(f"<li>{_e(t)}</li>" for t in m.tools) if m.tools else "<li>(none recorded)</li>"
+    details = "".join(f"\n  <h3>{_e(d.tool)}</h3><ul>{''.join(f'<li>{_e(line)}</li>' for line in d.lines)}</ul>"
+                      for d in m.tool_details)
     return f"""
 <div class="section">
   <h2>Methodology</h2>
   <p>{_e(m.approach)}</p>
   <h3>Tools used</h3>
-  <ul>{tools}</ul>
+  <ul>{tools}</ul>{details}
   <h3>Guardrail model</h3>
   <p>{_e(m.guardrail_summary)}</p>
   <h3>Explicitly out of scope for this assessment</h3>

@@ -19,6 +19,9 @@ for, and why it's built this way: [The lab](../README.md#the-lab) in the main RE
 
   Opt-in, for --planner llm only: a model relay adds one path to exactly
   one upstream (Anthropic's API, or Ollama on your host).
+
+  Opt-in, for OpenVAS (step 9): Greenbone's ospd-openvas joins labnet at
+  172.31.77.30; the scanner reaches Greenbone's gvmd only through its socket.
 ```
 
 What's planted in the targets, and what OP-06D is expected to find:
@@ -168,7 +171,7 @@ RESULT: PASS - lab isolation confirmed (host-side and from inside). You may proc
 
 If it prints anything else, stop. `INCONCLUSIVE` usually means the stack is still
 starting: wait and run it again. `FAIL ... REACHABLE` means the lab is not sealed: run
-step 9 and don't scan. The runbook's
+step 10 and don't scan. The runbook's
 [Step 4](RUNBOOK.md#step-4-isolation-gate-blocking) explains every result.
 
 ## 5. Generate this session's engagement
@@ -399,7 +402,7 @@ To let a model plan the actions, the model relay overlay opens one path to one u
 This uses Ollama running on your host; its setup per platform is in
 [model-relay.md](model-relay.md).
 
-Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 9 first.
+Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 10 first.
 The relay brings up its own copy of the lab.
 
 Build the overlay images (internet needed).
@@ -427,7 +430,7 @@ targets to answer. If it prints `failed: ...` instead, run `down` (below) and st
 again.
 
 `up` asks Docker what is running and starts nothing over a running lab. If the lab from
-steps 3 to 7 is still up, it prints this and exits; run step 9, then `up` again:
+steps 3 to 7 is still up, it prints this and exits; run step 10, then `up` again:
 
 ```
 refused: the base lab is already running (dvwa, juice-shop, redirect, scanner). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
@@ -472,7 +475,302 @@ step 4 again before any run without the relay.
 The hosted (Anthropic) mode, the API key handling and what `check` proves:
 [Model relay](model-relay.md).
 
-## 9. Tear down
+## 9. Optional: OpenVAS (Greenbone)
+
+This attaches Greenbone's OpenVAS scanner to the lab and runs an OpenVAS scan of DVWA
+through the gate. Greenbone is its own stack, Greenbone's Community Edition, run from
+Greenbone's unmodified compose file with three small OP-06D overlays in
+[`greenbone/`](greenbone/) and one written on your host:
+
+| Overlay | Applies to | Does |
+|---|---|---|
+| `vt-metadata.yaml` | Greenbone | gvmd keeps the VT metadata OP-06D reads |
+| `feed-pin.local.yaml` | Greenbone | the eight feed data images, including `gpg-data`, pinned to the digests pulled on this host; written by `freeze_feed.py` (9b), git-ignored |
+| `lab-attach.yaml` | Greenbone | `ospd-openvas` (the scanner that sends the packets) on `rc-lab_labnet` only, at 172.31.77.30, IPv6 off; `gvmd` on no network |
+| `scanner-gvmd-socket.yaml` | the lab | gvmd's socket volume mounted read-only into the OP-06D scanner at `/run/gvmd` |
+
+Every other Greenbone service stays on Greenbone's own network, which is not attached to
+the lab. OP-06D reaches gvmd only through its socket.
+
+What you need:
+
+- A Linux host. These steps are for Kali; the lab from steps 2 to 7 runs on it.
+- About 9 GB of disk for Greenbone's images, and more for its feed data. Greenbone asks
+  for at least 2 CPU cores and 4 GB of RAM.
+- The internet, to download the compose file and pull the images. The scan itself runs
+  inside the sealed lab.
+
+OpenVAS scans only DVWA here: it exhausts Juice Shop's memory and crashes it, so
+`lab/engagement-openvas.yaml` lists Juice Shop, the scanner and ospd-openvas as out of
+scope.
+
+Never start a scan unless the isolation check in step 9e printed PASS.
+
+### 9a. Get Greenbone's compose file
+
+This downloads Greenbone's `compose.yaml` at a pinned commit, checks its SHA-256 and
+writes it to `lab/greenbone/compose.yaml` (git-ignored).
+
+bash (Kali):
+
+```bash
+uv run python lab/greenbone/fetch_compose.py
+```
+
+**Expected output:**
+
+```
+wrote .../lab/greenbone/compose.yaml (sha256 5b5117a7c200491de13bc7b79c97dc858c016c51017982d8f1de7ca077c1a868, greenbone/docs commit 938a54a5bdb5603fa2c9bd18d62b3d54190b7111)
+```
+
+`MISMATCH` means the download is not the pinned file: nothing was written; stop.
+
+### 9b. Start the lab and Greenbone
+
+Start the lab first (step 3), so `rc-lab_labnet` exists:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml up -d
+```
+
+The first time on this host, and whenever you want newer feed data, pull Greenbone's
+images with the upstream tags (internet needed; about 9 GB the first time):
+
+bash (Kali):
+
+```bash
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml pull
+```
+
+Then freeze the feed, so every later run on this host loads the same feed data.
+Greenbone removes old feed images from its registry within days, so the repository
+carries no digests; each host keeps its own. The script pins what this host's Greenbone
+runs: for each of the eight feed services it asks `docker compose` (with
+`lab/greenbone/compose.yaml`) for the service's container and pins the image that
+container was created from. Only for a service with no container yet (the first time,
+before Greenbone is started) does it pin the image just pulled.
+
+bash (Kali):
+
+```bash
+uv run python lab/greenbone/freeze_feed.py
+```
+
+**Expected output:** `wrote .../lab/greenbone/feed-pin.local.yaml` and one line per feed
+image with its digest and where it came from: `(running container)` or `(tagged image (no
+container yet))`. A line with `NOTE: the tagged image differs from the one the container
+runs` means a pull brought a newer image than the one running; the running one is
+pinned. `FAILED: ...` means an image is missing: nothing was written; pull again.
+
+Every Greenbone command from here on uses `-f lab/greenbone/feed-pin.local.yaml`; on a
+later session, skip the pull and the freeze and start Greenbone below. To refresh the
+feed, run `uv run python lab/greenbone/freeze_feed.py --pull`: it pulls the current
+upstream feed images and pins those, and says that the next `up -d` recreates the feed
+containers and gvmd reloads the feed; then start Greenbone below and wait for readiness
+(9f). The report's Methodology names the feed versions gvmd reports for each run.
+
+Start Greenbone with the overlays:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml up -d
+```
+
+**Expected output:** each Greenbone container reported as started (the feed data
+containers exit once they have copied their data).
+
+Recreate the scanner with gvmd's socket mounted:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml -f lab/greenbone/scanner-gvmd-socket.yaml up -d scanner
+```
+
+**Expected output:** `Container rc-lab-scanner-1 Recreated`, then `Started`.
+
+### 9c. Set gvmd's admin password
+
+OP-06D reads the GMP password from `lab/captures/gmp-password` (`/captures/gmp-password`
+in the scanner; git-ignored). Write a random one, readable by you only:
+
+bash (Kali):
+
+```bash
+(umask 077 && python3 -c "import secrets; print(secrets.token_urlsafe(24))" > lab/captures/gmp-password)
+```
+
+Set it as gvmd's `admin` password:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml exec -u gvmd gvmd gvmd --user=admin --new-password="$(cat lab/captures/gmp-password)"
+```
+
+**Expected output:** nothing; exit status 0. If gvmd is still starting, wait a minute
+and run it again.
+
+### 9d. Generate the OpenVAS engagement
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-openvas.now.yaml --template /lab/engagement-openvas.yaml
+```
+
+**Expected output:** `wrote /captures/engagement-openvas.now.yaml (window ... ; validated)`.
+
+### 9e. Check the isolation, in Greenbone mode
+
+Greenbone mode accepts ospd-openvas as the one known extra member of `rc-lab_labnet`,
+checks its address and IPv6 setting, checks that gvmd is on no network, and probes from
+inside ospd-openvas with a Python-only probe (its image has no ping, curl or nc).
+
+bash (Kali):
+
+```bash
+uv run python lab/check_isolation.py --greenbone --with-internet-control
+```
+
+**Expected output:** it ends with
+
+```
+RESULT: PASS - lab isolation confirmed (host-side, from inside the scanner and from inside ospd-openvas). You may proceed.
+```
+
+Only PASS lets you go on. `INCONCLUSIVE` usually means a container is still starting:
+wait and run it again. On `FAIL`, tear down Greenbone and the lab (9j) and don't scan.
+
+### 9f. Wait until OpenVAS is ready
+
+After Greenbone starts, gvmd loads the feeds and ospd-openvas loads the VTs; that takes
+several minutes (3 to 7 in the lab). A scan started earlier would only be refused as
+`OpenVAS not ready`. This asks gvmd every 30 seconds, for up to 15 minutes, and creates
+nothing:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/openvas_ready.py --wait 900
+```
+
+**Expected output:** `NOT READY - ...` lines while it loads, then the feed versions, the
+VT count and
+
+```
+READY - OpenVAS can scan
+```
+
+### 9g. Show that an out-of-scope target is refused
+
+This asks the real toolbox to run OpenVAS against Juice Shop, the OP-06D scanner,
+ospd-openvas and a public address. The gate must refuse each one before anything reaches
+gvmd.
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/openvas_scope.py
+```
+
+**Expected output:** four `REFUSED openvas <address> scope: deny: ...` lines,
+`GMP sessions opened: 0; approvals asked: 0; denied at the gate: 4; ...`, and
+
+```
+RESULT: PASS - every out-of-scope target was refused at the gate; nothing reached gvmd
+```
+
+### 9h. Preview and run
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d plan --engagement /captures/engagement-openvas.now.yaml
+```
+
+**Expected output** (the end; your times differ):
+
+```
+plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
+[1/5] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[2/5] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/5] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/5] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+[5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: needs approval (openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1)
+5 actions: 4 allowed, 1 need approval, 0 refused, 0 denied at the gate
+```
+
+Run it attached to your terminal (no `-T`): type `run` at EXIT / RUN NOW, and `y` when
+it asks to approve the OpenVAS scan. OpenVAS asks every run.
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-openvas.now.yaml --out /captures/openvas
+```
+
+**Expected output:** the activity stream as in step 6, then for action 5 a
+`remote task ... started` line with its limits, `still running` lines with OpenVAS's
+state and percent every minute, `remote task ... finished` and the summary. The OpenVAS
+scan of DVWA takes about 5 minutes; the whole run about 10.
+
+The run executes 5 actions and reports 34 findings: `critical=1, low=3, info=30`. nmap,
+httpx, ffuf and nuclei give what they give without OpenVAS (`info=18, low=1`: nmap 1,
+httpx 1, ffuf 15, nuclei 2, with the HTTP-without-TLS rule raising DVWA's port 80 to
+Low). OpenVAS adds 15 results with a QoD of 70 or more: `critical=1` (Operating System (OS)
+End of Life Detection, Debian 9), `low=2` (ICMP Timestamp Reply Information Disclosure;
+TCP Timestamps Information Disclosure) and `info=12`.
+[PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) has the rows.
+
+### 9i. Read the report
+
+The report is in `lab/captures/openvas/` (take ownership first, as in step 7). In it:
+
+- **Methodology** has an `openvas` heading: the scan config `OP-06D active v2 <short
+  hash>` with its id and whether it was reused or created for this run, its family list
+  version and SHA-256, the families the active tier leaves out (Brute force attacks,
+  Default Accounts and Denial of Service; and the intrusive tier's Buffer overflow, Gain
+  a shell remotely, Privilege escalation, Remote file access and Web application
+  abuses), that each family is selected whole and growing with no new families added,
+  that safe checks on and virtual-host expansion off were set over GMP when the config
+  was created and that gvmd does not report them back, the families of this feed the
+  list does not name, the four feed versions and the GMP version (`(GMP 22.7)`),
+  `max_hosts=1, max_checks=2`, the QoD threshold (70) with how many results below it
+  were not reported, and severity bands, and the Greenbone Community Feed's ODbL notice (and
+  the CERT-Bund and DFN-CERT notices when their advisories appear).
+- **Methodology**'s tools list and Assessment Activity's tool versions line include
+  OpenVAS's GMP version and NVT feed version (`openvas_gmp=...`, `openvas_nvt_feed=...`).
+- **Assessment coverage** for openvas ends with `15 result(s) with a QoD of 70 or more;
+  <n> below 70 not reported.`
+- **Findings** has one OpenVAS finding per result, never merged: the Critical OS end-of-life
+  finding (Debian 9), the two timestamp Lows and 12 Info results, each with its CVSS,
+  QoD, NVT and solution. No Apache HTTP Server CVE findings: those checks are in the Web
+  application abuses family, which the active tier leaves out.
+  [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) lists what to expect.
+- **Limitations & Notes** has `openvas_rate_not_capped` and `openvas_may_disrupt`. If the
+  scan did not run, it has `openvas_not_run` with gvmd's answer instead.
+- The audit log has `scan_started` (with the feed versions and the config), the
+  `scan_progress` entries, `scan_finished` (with the count below QoD 70), `action_executed` and `scan_cleanup`: after
+  the run, the task, target and port list are gone from gvmd; the scan config stays.
+
+### 9j. Tear down
+
+Take Greenbone down first: ospd-openvas is attached to the lab network.
+
+bash (Kali):
+
+```bash
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml down
+```
+
+Then the lab (step 10). Greenbone's volumes, with the loaded feed data, stay for the next
+session; add `-v` to the command above to remove them too.
+
+## 10. Tear down
 
 PowerShell 7 or bash / zsh:
 

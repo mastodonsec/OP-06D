@@ -56,7 +56,9 @@ gate) prints PASS in this session.** The lab contains two deliberately vulnerabl
 applications and a scanner; if the network were quietly routable, the scanner
 could reach real systems, which is exactly the harm this project exists to
 prevent. Isolation is *proven*, not assumed. Re-run Step 4 at the start of every
-session and after any change to `lab/docker-compose.yml` or Docker.
+session and after any change to `lab/docker-compose.yml` or Docker. With
+Greenbone attached (Step 13b), the gate is `check_isolation.py --greenbone`,
+and its PASS is required before any OpenVAS scan.
 
 ## Before you start
 
@@ -140,6 +142,9 @@ OP06D_LAB=1 uv run pytest -m lab --basetemp .pytest-tmp tests/integration/test_l
 | **nuclei** | **v3.11.1** | release zip per architecture, sha256 amd64 `ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6`, arm64 `8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07` (from the release's `nuclei_3.11.1_checksums.txt`) |
 | **nuclei-templates** | **v10.5.1** | tag tarball, sha256 `30fe1cfaced4635f886e4a2673641bba86998dceec28e468274524e789aa56eb` |
 | Python packages (inside the scanner) | OP-06D's dependencies (incl. anthropic 2.8.0, weasyprint 70.0), plus pytest in the lab stage | `docker/requirements.txt`, `docker/requirements-lab.txt` (hash-pinned, exported from `uv.lock`) |
+| Greenbone compose file (OpenVAS, Step 13b only) | greenbone/docs `src/_static/compose.yaml`, unmodified | commit `938a54a5bdb5603fa2c9bd18d62b3d54190b7111`, sha256 `5b5117a7c200491de13bc7b79c97dc858c016c51017982d8f1de7ca077c1a868`, checked by `lab/greenbone/fetch_compose.py` |
+| Greenbone feed data images (Step 13b only) | vulnerability-tests, notus-data, scap-data, cert-bund-data, dfn-cert-data, data-objects, report-formats, gpg-data | not pinned in the repository: each host freezes the digests it pulled into the git-ignored `lab/greenbone/feed-pin.local.yaml` with `lab/greenbone/freeze_feed.py` (lab/README.md, 9b); the feed versions gvmd reports go into each report's Methodology |
+| python-gvm (OpenVAS's GMP client) | 27.11.0 | the `openvas` extra in `pyproject.toml`, hash-pinned in `docker/requirements.txt` |
 | Model relay image (model-relay overlay only) | alpine 3.24.4, HAProxy 3.4.7, iptables 1.8.13, socat 1.8.1.3 | digest in `lab/relay/Dockerfile`; package versions recorded in `/opt/relay-versions.txt` |
 
 The `latest` tag is not used anywhere. Step 5 records what is actually installed.
@@ -1007,7 +1012,40 @@ re-run. Anything else that differs (a different step kind, an
 missing or doubled `dns_pinned`) is a finding: **do not scan with OP-06D**
 until it is understood, and keep the full output.
 
+## Step 13b. OpenVAS through the gate (opt-in, Linux)
+
+**Purpose.** This step proves the openvas plugin against the lab: Greenbone's
+ospd-openvas on the lab network, gvmd on no network and reached only through
+its socket, the Greenbone-mode isolation gate, gvmd's readiness, the gate
+refusing out-of-scope OpenVAS targets, and one approved OpenVAS scan of DVWA
+with its report and cleanup. It needs a Linux host (Kali) with about 9 GB for
+Greenbone's images.
+
+**Run** the steps of [lab/README.md, step 9](README.md#9-optional-openvas-greenbone)
+in order: 9a to 9d bring Greenbone up with the overlays and set gvmd's
+password (9b pulls with the upstream tags and freezes the feed on this host the
+first time, then every Greenbone command uses `feed-pin.local.yaml`); 9e is the isolation gate (`--greenbone`, PASS only); 9f waits for
+readiness; 9g shows the out-of-scope refusal; 9h runs
+`lab/engagement-openvas.yaml`; 9i reads the report; 9j tears Greenbone down.
+
+**How to read it.** 9e ends with `RESULT: PASS`; 9f ends with
+`READY - OpenVAS can scan`; 9g ends with `RESULT: PASS` and shows four gate
+refusals with no GMP session opened; the run completes with the OpenVAS action
+approved, and its report and audit log hold what 9i lists, including the scan
+config's full name (`OP-06D active v2 <short hash>`) and id. If the OpenVAS
+action fails, the report's `openvas_not_run` entry and the `action_executed`
+audit entry carry gvmd's answer. What OpenVAS should
+find on DVWA: [PLANTED_VULNS.md, 3c](PLANTED_VULNS.md#3c-openvas-opt-in).
+
+**What to do.** Anything else is a finding: keep the output, tear Greenbone
+down, and do not scan with OpenVAS until it is understood. Never start the run
+in 9h unless 9e printed PASS in this session.
+
 ## Step 14. Tear down
+
+If Greenbone is up (Step 13b), take it down first, as in
+[lab/README.md, 9j](README.md#9j-tear-down): ospd-openvas is attached to the
+lab network.
 
 PowerShell 7 or bash / zsh:
 

@@ -106,9 +106,13 @@ RUN python3 -m venv /opt/op06d \
       -r /tmp/req/build-requirements.txt
 COPY pyproject.toml LICENSE /src/
 COPY src /src/src
+# The httpx Python library (a dependency of python-gvm, for the openvas plugin)
+# installs an `httpx` console script; /opt/op06d/bin is first on PATH, so it is
+# removed to keep `httpx` meaning the ProjectDiscovery binary.
 RUN /opt/build/bin/pip wheel --no-cache-dir --no-deps --no-build-isolation -w /tmp/wheel /src \
  && /opt/op06d/bin/pip install --no-cache-dir --no-deps /tmp/wheel/op06d-*.whl \
- && /opt/op06d/bin/pip check
+ && /opt/op06d/bin/pip check \
+ && rm -f /opt/op06d/bin/httpx
 
 # --- product: what users pull and run ----------------------------------------
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS product
