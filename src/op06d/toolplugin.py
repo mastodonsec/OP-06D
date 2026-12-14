@@ -180,6 +180,10 @@ class ToolPlugin:
     ``version_lines`` (its ``op06d --version`` lines from them);
     ``version_keys`` (the run's recorded tool versions it shows, the first
     being its own version) and ``version_display`` (its Methodology line);
+    ``run_versions`` (``coverages -> {key: version}``: versions a remote
+    service reported during the run, from the coverage of the tool's executed
+    actions; the report adds them to the run's tool versions and shows them
+    with ``version_display``);
     ``severity_source`` with ``severity_rule_keys`` and ``severity_rule``
     (its rules in the severity mapping); ``http_observation`` (what one of its
     findings shows of an HTTP response, for the run-level cleartext-HTTP
@@ -224,6 +228,7 @@ class ToolPlugin:
     version_keys: tuple[str, ...] = ()
     version_display: Callable[[Mapping[str, Any]], str] | None = None
     version_lines: Callable[[Mapping[str, str]], list[str]] | None = None
+    run_versions: Callable[[list[Mapping[str, Any]]], Mapping[str, str]] | None = None
     severity_source: str | None = None
     severity_rule_keys: tuple[str, ...] = ()
     severity_rule: Callable[[dict, str, dict], Any] | None = None

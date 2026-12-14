@@ -544,9 +544,13 @@ bash (Kali):
 docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml pull
 ```
 
-Then freeze the feed: pin the eight feed data images to the digests just pulled, so every
-later run on this host loads the same feed data. Greenbone removes old feed images from
-its registry within days, so the repository carries no digests; each host keeps its own.
+Then freeze the feed, so every later run on this host loads the same feed data.
+Greenbone removes old feed images from its registry within days, so the repository
+carries no digests; each host keeps its own. The script pins what this host's Greenbone
+runs: for each of the eight feed services it asks `docker compose` (with
+`lab/greenbone/compose.yaml`) for the service's container and pins the image that
+container was created from. Only for a service with no container yet (the first time,
+before Greenbone is started) does it pin the image just pulled.
 
 bash (Kali):
 
@@ -555,13 +559,17 @@ uv run python lab/greenbone/freeze_feed.py
 ```
 
 **Expected output:** `wrote .../lab/greenbone/feed-pin.local.yaml` and one line per feed
-image with its digest. `MISSING on this host: ...` means an image was not pulled: nothing
-was written; run the pull again. Every Greenbone command from here on uses
-`-f lab/greenbone/feed-pin.local.yaml`; on a later session, skip the pull and the freeze
-and start Greenbone below. To refresh the feed later, pull and freeze again (or run
-`freeze_feed.py --pull`, which pulls the current upstream feed images itself), then
-start Greenbone again. The report's Methodology names the feed versions gvmd reports for
-each run.
+image with its digest and where it came from: `(running container)` or `(tagged image (no
+container yet))`. A line with `NOTE: the tagged image differs from the one the container
+runs` means a pull brought a newer image than the one running; the running one is
+pinned. `FAILED: ...` means an image is missing: nothing was written; pull again.
+
+Every Greenbone command from here on uses `-f lab/greenbone/feed-pin.local.yaml`; on a
+later session, skip the pull and the freeze and start Greenbone below. To refresh the
+feed, run `uv run python lab/greenbone/freeze_feed.py --pull`: it pulls the current
+upstream feed images and pins those, and says that the next `up -d` recreates the feed
+containers and gvmd reloads the feed; then start Greenbone below and wait for readiness
+(9f). The report's Methodology names the feed versions gvmd reports for each run.
 
 Start Greenbone with the overlays:
 
@@ -708,7 +716,15 @@ docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /ca
 **Expected output:** the activity stream as in step 6, then for action 5 a
 `remote task ... started` line with its limits, `still running` lines with OpenVAS's
 state and percent every minute, `remote task ... finished` and the summary. The OpenVAS
-scan of DVWA takes about 6 minutes; the whole run about 10.
+scan of DVWA takes about 5 minutes; the whole run about 10.
+
+The run executes 5 actions and reports 34 findings: `high=1, low=3, info=30`. nmap,
+httpx, ffuf and nuclei give what they give without OpenVAS (`info=18, low=1`: nmap 1,
+httpx 1, ffuf 15, nuclei 2, with the HTTP-without-TLS rule raising DVWA's port 80 to
+Low). OpenVAS adds 15 results with a QoD of 70 or more: `high=1` (Operating System (OS)
+End of Life Detection, Debian 9), `low=2` (ICMP Timestamp Reply Information Disclosure;
+TCP Timestamps Information Disclosure) and `info=12`.
+[PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) has the rows.
 
 ### 9i. Read the report
 
@@ -722,16 +738,23 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   abuses), that each family is selected whole and growing with no new families added,
   that safe checks on and virtual-host expansion off were set over GMP when the config
   was created and that gvmd does not report them back, the families of this feed the
-  list does not name, the four feed versions, `max_hosts=1, max_checks=2`, the QoD
-  threshold (70) and severity bands, and the Greenbone Community Feed's ODbL notice (and
+  list does not name, the four feed versions and the GMP version (`(GMP 22.7)`),
+  `max_hosts=1, max_checks=2`, the QoD threshold (70) with how many results below it
+  were not reported, and severity bands, and the Greenbone Community Feed's ODbL notice (and
   the CERT-Bund and DFN-CERT notices when their advisories appear).
-- **Findings** has one OpenVAS finding per result, never merged. DVWA's outdated Apache
-  2.4.25 gives many overlapping High findings, each with its CVEs, CVSS, QoD, NVT and
-  solution. [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) lists what to expect.
+- **Methodology**'s tools list and Assessment Activity's tool versions line include
+  OpenVAS's GMP version and NVT feed version (`openvas_gmp=...`, `openvas_nvt_feed=...`).
+- **Assessment coverage** for openvas ends with `15 result(s) with a QoD of 70 or more;
+  <n> below 70 not reported.`
+- **Findings** has one OpenVAS finding per result, never merged: the High OS end-of-life
+  finding (Debian 9), the two timestamp Lows and 12 Info results, each with its CVSS,
+  QoD, NVT and solution. No Apache HTTP Server CVE findings: those checks are in the Web
+  application abuses family, which the active tier leaves out.
+  [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) lists what to expect.
 - **Limitations & Notes** has `openvas_rate_not_capped` and `openvas_may_disrupt`. If the
   scan did not run, it has `openvas_not_run` with gvmd's answer instead.
 - The audit log has `scan_started` (with the feed versions and the config), the
-  `scan_progress` entries, `scan_finished`, `action_executed` and `scan_cleanup`: after
+  `scan_progress` entries, `scan_finished` (with the count below QoD 70), `action_executed` and `scan_cleanup`: after
   the run, the task, target and port list are gone from gvmd; the scan config stays.
 
 ### 9j. Tear down

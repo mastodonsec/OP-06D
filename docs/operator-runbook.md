@@ -1483,12 +1483,13 @@ target and tool:
   (with the LLM planner, `Stopped at the run's wall-clock limit ...` when that came first).
 
 - openvas: the address, the TCP ports it scanned, the scan config's full name with its
-  id and families SHA-256, the alive test, `max_hosts` and `max_checks`, and how many
-  results with a QoD of 70 or more it kept. Methodology has an `openvas` heading with
-  the config's name and id, the left-out families, that safe checks and virtual-host
-  expansion were set when the config was created (gvmd does not report them back), the
-  feed versions, the load settings, the severity bands and the Greenbone Community Feed
-  notices.
+  id and families SHA-256, the alive test, `max_hosts` and `max_checks`, how many
+  results with a QoD of 70 or more it kept, and how many below 70 it did not report (or
+  `not counted`). Methodology has an `openvas` heading with the config's name and id,
+  the left-out families, that safe checks and virtual-host expansion were set when the
+  config was created (gvmd does not report them back), the feed versions and the GMP
+  version, the load settings, the severity bands and the Greenbone Community Feed
+  notices. The tool versions add `OpenVAS (GMP <version>, NVT feed <version>)`.
 
 It then lists what OP-06D does not perform: exploitation, authenticated testing,
 application-logic testing, TLS/SSL configuration review and UDP scanning; and web

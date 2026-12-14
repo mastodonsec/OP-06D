@@ -37,7 +37,11 @@ run's port scans found there (``open_ports_from_run``):
   mapping. After the action is stored, ``cleanup`` deletes the task, the
   target and the port list; the config stays.
 * **Results.** Results with a QoD of 70 or more (Greenbone's default filter),
-  one finding each, rated by Greenbone's CVSS score in Greenbone's bands.
+  one finding each, rated by Greenbone's CVSS score in Greenbone's bands. The
+  results below 70 are counted (one more ``get_results``, one row) and the
+  count is reported, or ``not counted`` when that call fails.
+* **Versions.** gvmd's ``get_version`` answers the GMP protocol version; it
+  and the NVT feed version go into the report's tool versions.
 
 Every GMP call is a method of ``OpenvasHandle`` or ``recovery_stop``: the
 only places a long-running plugin may use the network
@@ -88,6 +92,7 @@ ALIVE_TEST = "Consider Alive"
 # Set on a new config over GMP; gvmd does not report scanner preferences back.
 SCANNER_PREFERENCES = {"safe_checks": "yes", "expand_vhosts": "no"}
 MIN_QOD = 70  # Greenbone's default result filter
+NOT_COUNTED = "not counted"  # results below MIN_QOD, when gvmd's count could not be read
 GMP_TIMEOUT_S = 60
 RESULTS_PAGE = 500
 CLEANUP_WAIT_S = 30.0
@@ -520,7 +525,8 @@ class OpenvasHandle(RemoteHandle):
         self.facts = {"feeds": feeds, "config": config, "ports": list(self._ports), "alive_test": ALIVE_TEST,
                       "min_qod": MIN_QOD, "limits": dict(self._limits)}
         try:
-            self.facts["gvmd"] = _text(_xml(gmp.get_version(), "get_version").find("version"), 40)
+            # get_version answers the GMP protocol version gvmd speaks, not gvmd's own version.
+            self.facts["gmp"] = _text(_xml(gmp.get_version(), "get_version").find("version"), 40)
         except Exception:
             pass
         label = f"OP-06D {targets[0]} {uuid.uuid4().hex[:12]}"
@@ -649,7 +655,23 @@ class OpenvasHandle(RemoteHandle):
             first += RESULTS_PAGE
         if total is not None and total >= 0:
             self.facts["results_total"] = total
+        self.facts["results_below_qod"] = self._count_below_qod(gmp, total if total is not None and total >= 0
+                                                                else len(rows))
         return rows[:MAX_RESULT_ROWS + 1]
+
+    def _count_below_qod(self, gmp: Any, kept: int) -> int | str:
+        """How many of the task's results have a QoD below ``MIN_QOD``: the
+        filtered count of one ``get_results`` with ``min_qod=0`` (one row, no
+        details) less ``kept``; ``NOT_COUNTED`` when that call fails."""
+        try:
+            page = _xml(gmp.get_results(
+                task_id=self.task_id, details=False,
+                filter_string=f"task_id={self.task_id} min_qod=0 apply_overrides=0 rows=1 first=1"),
+                "get_results")
+            every = _int(_text(page.find("result_count/filtered")), -1)
+        except Exception:
+            return NOT_COUNTED
+        return max(0, every - kept) if every >= 0 else NOT_COUNTED
 
     def stop_remote(self) -> None:
         if self.task_id is None:
@@ -811,10 +833,20 @@ def coverage_text(c: Mapping[str, Any] | None) -> str:
             f"{c.get('config') or CONFIG_PREFIX}")
     if config.get("id"):
         text += f" (id {config['id']}, families sha256 {config.get('families_sha256')})"
+    qod = facts.get("min_qod", MIN_QOD)
     text += (f", alive test {facts.get('alive_test') or ALIVE_TEST}, max_hosts={limits.get('max_hosts')}, "
              f"max_checks={limits.get('max_checks')}: {c.get('results', 0)} result(s) with a QoD of "
-             f"{facts.get('min_qod', MIN_QOD)} or more.")
+             f"{qod} or more{_below_text(facts.get('results_below_qod'), qod)}.")
     return text
+
+
+def _below_text(below: object, qod: object) -> str:
+    """``; N below 70 not reported``, ``; below 70 not counted``, or "" when the scan read no results."""
+    if isinstance(below, int) and not isinstance(below, bool):
+        return f"; {below} below {qod} not reported"
+    if below == NOT_COUNTED:
+        return f"; below {qod} {NOT_COUNTED}"
+    return ""
 
 
 def methodology(coverages: list[Mapping[str, Any]], findings: list[Any]) -> list[str]:
@@ -850,12 +882,18 @@ def methodology(coverages: list[Mapping[str, Any]], findings: list[Any]) -> list
     feeds = facts.get("feeds") if isinstance(facts.get("feeds"), dict) else {}
     if feeds:
         lines.append("Feed versions: " + ", ".join(f"{k} {feeds.get(k) or 'not reported'}" for k in FEED_TYPES)
-                     + (f" (gvmd {facts['gvmd']})" if facts.get("gvmd") else "") + ".")
+                     + (f" (GMP {facts['gmp']})" if facts.get("gmp") else "") + ".")
     limits = facts.get("limits") if isinstance(facts.get("limits"), dict) else {}
     if limits:
         lines.append(f"Load settings: max_hosts={limits.get('max_hosts')}, max_checks={limits.get('max_checks')} "
                      "(from the engagement's max_rps); OpenVAS has no packets-per-second cap.")
-    lines.append(f"Results kept: QoD {facts.get('min_qod', MIN_QOD)} or more (Greenbone's default filter), one "
+    qod = facts.get("min_qod", MIN_QOD)
+    below = [c["facts"].get("results_below_qod") for c in coverages if isinstance(c.get("facts"), dict)
+             and "results_below_qod" in c["facts"]]
+    counted = [b for b in below if isinstance(b, int) and not isinstance(b, bool)]
+    below_text = ("" if not below else f" ({sum(counted)} result(s) below {qod} not reported)"
+                  if len(counted) == len(below) else f" (results below {qod}: {NOT_COUNTED})")
+    lines.append(f"Results kept: QoD {qod} or more (Greenbone's default filter){below_text}, one "
                  "finding each; severity from Greenbone's CVSS score in Greenbone's bands: High 7.0 and above, "
                  "Medium 4.0 to 6.9, Low above 0, Log as Info.")
     lines.append(ODBL_NOTICE + ".")
@@ -864,6 +902,25 @@ def methodology(coverages: list[Mapping[str, Any]], findings: list[Any]) -> list
     if any(f.evidence.get("dfn_cert") for f in findings):
         lines.append(DFN_CERT_NOTICE + ".")
     return lines
+
+
+def run_versions(coverages: list[Mapping[str, Any]]) -> dict[str, str]:
+    """What gvmd reported during the run, for the report's tool versions: the
+    GMP version it speaks and the NVT feed version (the first action's)."""
+    for c in coverages:
+        facts = c.get("facts") if isinstance(c.get("facts"), dict) else {}
+        feeds = facts.get("feeds") if isinstance(facts.get("feeds"), dict) else {}
+        out = {k: str(v) for k, v in (("openvas_gmp", facts.get("gmp")), ("openvas_nvt_feed", feeds.get("NVT")))
+               if v}
+        if out:
+            return out
+    return {}
+
+
+def version_display(v: Mapping[str, Any]) -> str:
+    parts = [f"GMP {v['openvas_gmp']}" if v.get("openvas_gmp") else "",
+             f"NVT feed {v['openvas_nvt_feed']}" if v.get("openvas_nvt_feed") else ""]
+    return "OpenVAS (" + ", ".join(p for p in parts if p) + ")"
 
 
 _SHOWN_AS_DETAILS = ("cvss", "cvss_vector", "qod", "qod_type", "oid", "family", "solution", "solution_type")
@@ -915,4 +972,6 @@ PLUGIN = ToolPlugin(
     check_options=check_options,
     opt_in=True,
     methodology=methodology,
+    version_display=version_display,
+    run_versions=run_versions,
 )

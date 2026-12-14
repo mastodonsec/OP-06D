@@ -31,7 +31,7 @@ from op06d.plugins import openvas
 
 SECRET = "s3cret-gvmd-admin-password"
 SOCKET = "/run/gvmd/gvmd.sock"
-GVMD_VERSION = "22.7"
+GMP_VERSION = "22.7"  # what get_version answers: the GMP protocol version
 FEEDS = {"NVT": "202612130605", "SCAP": "202612130233", "CERT": "202612130154", "GVMD_DATA": "202612110958"}
 
 
@@ -186,7 +186,7 @@ class FakeGmp:
 
     def get_version(self) -> str:
         self._rec("get_version")
-        return (f'<get_version_response status="200" status_text="OK"><version>{GVMD_VERSION}</version>'
+        return (f'<get_version_response status="200" status_text="OK"><version>{GMP_VERSION}</version>'
                 "</get_version_response>")
 
     def get_feeds(self) -> str:

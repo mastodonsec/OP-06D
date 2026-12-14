@@ -255,61 +255,129 @@ FEED_IMAGES = {"vulnerability-tests", "notus-data", "scap-data", "cert-bund-data
                "report-formats", "gpg-data"}
 
 
-class FakeDockerImages:
-    """``docker pull`` and ``docker image inspect`` for the feed freeze, with no docker."""
+class FeedDocker:
+    """The docker commands the feed freeze uses, with no docker: images (id ->
+    repo digests), tags (feed name -> image id), compose containers (service
+    -> container ids) and the image each container runs."""
 
-    def __init__(self, pulled: dict[str, str], upstream: dict[str, str] | None = None) -> None:
-        self.pulled, self.upstream, self.calls = dict(pulled), dict(upstream or {}), []
+    def __init__(self, *, tagged: dict[str, str] | None = None, running: dict[str, str] | None = None,
+                 upstream: dict[str, str] | None = None) -> None:
+        # each value is a digest; its image id is derived from it
+        self.images: dict[str, list[str]] = {}
+        self.tags: dict[str, str] = {}
+        self.containers: dict[str, list[str]] = {}
+        self.container_image: dict[str, str] = {}
+        self.upstream = dict(upstream or {})
+        self.calls: list[list[str]] = []
+        for name, digest in (tagged or {}).items():
+            self.tags[name] = self._image(name, digest)
+        for name, digest in (running or {}).items():
+            container = f"c-{name}"
+            self.containers[name] = [container]
+            self.container_image[container] = self._image(name, digest)
+
+    def _image(self, name: str, digest: str) -> str:
+        image_id = "sha256:" + hashlib.sha256(digest.encode()).hexdigest()
+        self.images[image_id] = [f"{freeze_feed.repo(name)}@{digest}", f"mirror.example/{name}@sha256:{'0' * 64}"]
+        return image_id
 
     def __call__(self, args):
-        self.calls.append(list(args))
-        name = args[-1].rsplit("/", 1)[1]
+        args = list(args)
+        self.calls.append(args)
+        ok = lambda out="": subprocess.CompletedProcess(args, 0, out, "")  # noqa: E731
+        fail = lambda err: subprocess.CompletedProcess(args, 1, "", err)  # noqa: E731
         if args[0] == "pull":
+            name = args[1].rsplit("/", 1)[1]
             if name not in self.upstream:
-                return subprocess.CompletedProcess(args, 1, "", "manifest unknown")
-            self.pulled[name] = self.upstream[name]
-            return subprocess.CompletedProcess(args, 0, "", "")
-        if name not in self.pulled:
-            return subprocess.CompletedProcess(args, 1, "[]", f"Error: No such image: {args[-1]}")
-        refs = [f"{freeze_feed.repo(name)}@{self.pulled[name]}", f"mirror.example/{name}@sha256:{'0' * 64}"]
-        return subprocess.CompletedProcess(args, 0, json.dumps(refs), "")
+                return fail("manifest unknown")
+            self.tags[name] = self._image(name, self.upstream[name])
+            return ok()
+        if args[0] == "compose":
+            assert args[1] == "-f" and args[3:7] == ["ps", "--all", "--quiet", args[6]]
+            return ok("\n".join(self.containers.get(args[6], [])) + "\n")
+        if args[:2] == ["container", "inspect"]:
+            return ok(self.container_image[args[-1]] + "\n")
+        if args[:2] == ["image", "inspect"]:
+            ref = args[-1]
+            image_id = self.tags.get(ref.rsplit("/", 1)[1]) if ref.startswith(freeze_feed.REGISTRY) else ref
+            if image_id not in self.images:
+                return fail(f"Error: No such image: {ref}")
+            return ok(f"{image_id} {json.dumps(self.images[image_id])}\n")
+        raise AssertionError(f"unexpected docker call {args}")
 
 
 def _digest(name: str, salt: str = "") -> str:
     return "sha256:" + hashlib.sha256((name + salt).encode()).hexdigest()
 
 
-def test_freeze_pins_every_feed_image_to_the_digest_pulled_on_this_host(tmp_path):
-    images = FakeDockerImages({n: _digest(n) for n in FEED_IMAGES})
+def _freeze(tmp_path, docker, argv=()):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text("services: {}\n", encoding="utf-8")
     out = tmp_path / "feed-pin.local.yaml"
-    assert freeze_feed.main([], run=images, out=out) == 0
-    services = yaml.safe_load(out.read_text(encoding="utf-8"))["services"]
-    assert set(services) == FEED_IMAGES == set(freeze_feed.FEED_IMAGES)
-    for name, svc in services.items():
-        assert svc == {"image": f"registry.community.greenbone.net/community/{name}@{_digest(name)}"}
-    assert not [c for c in images.calls if c[0] == "pull"]
+    code = freeze_feed.main(list(argv), run=docker, out=out, compose=compose)
+    pinned = ({n: s["image"].rsplit("@", 1)[1] for n, s in yaml.safe_load(out.read_text(encoding="utf-8"))
+               ["services"].items()} if out.exists() else None)
+    return code, pinned
 
 
-def test_freeze_writes_nothing_when_an_image_is_not_on_this_host(tmp_path, capsys):
-    images = FakeDockerImages({n: _digest(n) for n in FEED_IMAGES if n != "gpg-data"})
+def test_freeze_pins_the_images_the_running_feed_containers_use(tmp_path, capsys):
+    running = {n: _digest(n) for n in FEED_IMAGES}
+    docker = FeedDocker(tagged=running, running=running)
+    code, pinned = _freeze(tmp_path, docker)
+    assert code == 0 and pinned == running and set(pinned) == set(freeze_feed.FEED_IMAGES)
+    compose_calls = [c for c in docker.calls if c[0] == "compose"]
+    assert [c[-1] for c in compose_calls] == list(freeze_feed.FEED_IMAGES)
+    assert all(c[2].endswith("compose.yaml") for c in compose_calls)
+    assert "(running container)" in capsys.readouterr().out
+    assert not [c for c in docker.calls if c[0] == "pull"]
+
+
+def test_freeze_with_no_containers_pins_the_tagged_images(tmp_path, capsys):
+    tagged = {n: _digest(n) for n in FEED_IMAGES}
+    code, pinned = _freeze(tmp_path, FeedDocker(tagged=tagged))
+    assert code == 0 and pinned == tagged
+    assert capsys.readouterr().out.count("(tagged image (no container yet))") == len(FEED_IMAGES)
+
+
+def test_freeze_pins_the_running_image_when_the_tag_has_moved_and_says_so(tmp_path, capsys):
+    running = {n: _digest(n) for n in FEED_IMAGES}
+    tagged = {**running, "dfn-cert-data": _digest("dfn-cert-data", "newer")}
+    code, pinned = _freeze(tmp_path, FeedDocker(tagged=tagged, running=running))
+    assert code == 0 and pinned == running
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "NOTE" in ln]
+    assert len(lines) == 1 and lines[0].strip().startswith("dfn-cert-data ")
+    assert "the tagged image differs from the one the container runs; the running one is pinned" in lines[0]
+
+
+def test_freeze_mixes_running_and_tagged_per_service(tmp_path):
+    running = {n: _digest(n) for n in FEED_IMAGES if n != "gpg-data"}
+    tagged = {n: _digest(n, "tag") for n in FEED_IMAGES}
+    code, pinned = _freeze(tmp_path, FeedDocker(tagged=tagged, running=running))
+    assert code == 0 and pinned == {**running, "gpg-data": tagged["gpg-data"]}
+
+
+def test_freeze_with_pull_pins_the_current_upstream_images_and_says_up_recreates(tmp_path, capsys):
+    running = {n: _digest(n) for n in FEED_IMAGES}
+    upstream = {n: _digest(n, "new") for n in FEED_IMAGES}
+    docker = FeedDocker(tagged=running, running=running, upstream=upstream)
+    code, pinned = _freeze(tmp_path, docker, ["--pull"])
+    assert code == 0 and pinned == upstream
+    assert [c for c in docker.calls if c[0] == "pull"] == [["pull", freeze_feed.repo(n)] for n in freeze_feed.FEED_IMAGES]
+    assert "recreates the feed containers and gvmd reloads the feed" in capsys.readouterr().out
+
+
+def test_freeze_writes_nothing_when_an_image_is_missing_or_a_pull_fails(tmp_path, capsys):
+    tagged = {n: _digest(n) for n in FEED_IMAGES if n != "gpg-data"}
+    code, pinned = _freeze(tmp_path, FeedDocker(tagged=tagged))
+    assert code == 1 and pinned is None and "gpg-data" in capsys.readouterr().out
+    code, pinned = _freeze(tmp_path, FeedDocker(tagged=tagged, upstream={}), ["--pull"])
+    assert code == 1 and pinned is None
+
+
+def test_freeze_needs_the_compose_file(tmp_path, capsys):
     out = tmp_path / "feed-pin.local.yaml"
-    assert freeze_feed.main([], run=images, out=out) == 1
-    assert not out.exists() and "MISSING on this host: gpg-data" in capsys.readouterr().out
-
-
-def test_freeze_with_pull_takes_the_current_upstream_images(tmp_path):
-    images = FakeDockerImages({n: _digest(n) for n in FEED_IMAGES}, upstream={n: _digest(n, "new") for n in FEED_IMAGES})
-    out = tmp_path / "feed-pin.local.yaml"
-    assert freeze_feed.main(["--pull"], run=images, out=out) == 0
-    assert [c for c in images.calls if c[0] == "pull"] == [["pull", freeze_feed.repo(n)] for n in freeze_feed.FEED_IMAGES]
-    services = yaml.safe_load(out.read_text(encoding="utf-8"))["services"]
-    assert all(svc["image"].endswith(_digest(n, "new")) for n, svc in services.items())
-
-
-def test_freeze_with_a_failed_pull_writes_nothing(tmp_path):
-    images = FakeDockerImages({n: _digest(n) for n in FEED_IMAGES}, upstream={})
-    out = tmp_path / "feed-pin.local.yaml"
-    assert freeze_feed.main(["--pull"], run=images, out=out) == 1 and not out.exists()
+    assert freeze_feed.main([], run=FeedDocker(), out=out, compose=tmp_path / "missing.yaml") == 1
+    assert not out.exists() and "fetch_compose.py" in capsys.readouterr().out
 
 
 def test_the_repository_carries_no_feed_image_digests():

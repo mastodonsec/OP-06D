@@ -551,7 +551,7 @@ def test_scan_started_and_the_report_carry_the_config_name_id_families_and_hash(
     assert config["families"] and config["families_sha256"] and config["family_list_version"] == 2
     assert config["excluded"] == sorted(openvas.EXCLUDED_FAMILIES)
     assert config["intrusive"] == sorted(openvas.INTRUSIVE_FAMILIES)
-    assert facts["feeds"] == fake_gmp.FEEDS and facts["gvmd"] == fake_gmp.GVMD_VERSION
+    assert facts["feeds"] == fake_gmp.FEEDS and facts["gmp"] == fake_gmp.GMP_VERSION
     assert facts["ports"] == [22, 80] and facts["alive_test"] == "Consider Alive" and facts["min_qod"] == 70
     lines = openvas.methodology([result.findings["coverage"]], [])
     assert any(f"Scan config {_name()} (id {config['id']}" in ln and config["families_sha256"] in ln
@@ -692,9 +692,44 @@ def test_results_below_qod_70_are_dropped_even_if_gvmd_returns_them(gvmd, tmp_pa
     result = _box(tmp_path).scan()
     names = [r["name"] for r in result.findings["results"]]
     assert "A guess below the QoD threshold" not in names and len(names) == 4
-    [request] = gvmd.args("get_results")
+    [request, count] = gvmd.args("get_results")
     assert "min_qod=70" in request["filter_string"]
     assert f"task_id={next(iter(gvmd.tasks))} " in request["filter_string"]
+    assert "min_qod=0 " in count["filter_string"] and "rows=1 " in count["filter_string"]
+
+
+def test_results_below_qod_70_are_counted_in_coverage_methodology_and_scan_finished(gvmd, tmp_path):
+    b = _box(tmp_path)
+    result = b.scan()
+    # one row asked for, no details: nothing else is downloaded
+    [_, count] = gvmd.args("get_results")
+    assert count["details"] is False and "rows=1 first=1" in count["filter_string"]
+    facts = result.findings["coverage"]["facts"]
+    assert facts["results_below_qod"] == 1 and facts["results_total"] == 4
+    assert openvas.coverage_text(result.findings["coverage"]).endswith(
+        "4 result(s) with a QoD of 70 or more; 1 below 70 not reported.")
+    assert "Results kept: QoD 70 or more (Greenbone's default filter) (1 result(s) below 70 not reported), " \
+           "one finding each" in "\n".join(openvas.methodology([result.findings["coverage"]], []))
+    [finished] = [e for e in b.events() if e.event == "scan_finished"]
+    assert finished.parameters["facts"] == {"results_total": 4, "results_below_qod": 1}
+    [started] = [e for e in b.events() if e.event == "scan_started"]
+    assert "results_below_qod" not in started.parameters["facts"]
+
+
+def test_a_failed_qod_count_says_not_counted_and_the_scan_still_succeeds(gvmd, tmp_path, monkeypatch):
+    real = fake_gmp.FakeGmp.get_results
+
+    def flaky(self, *, filter_string=None, **kw):
+        if "min_qod=0 " in (filter_string or ""):
+            return fake_gmp._err("get_results_response", "503", "Service temporarily down")
+        return real(self, filter_string=filter_string, **kw)
+    monkeypatch.setattr(fake_gmp.FakeGmp, "get_results", flaky)
+    result = _box(tmp_path).scan()
+    assert result.status == "ok" and len(result.findings["results"]) == 4
+    assert result.findings["coverage"]["facts"]["results_below_qod"] == "not counted"
+    assert openvas.coverage_text(result.findings["coverage"]).endswith(
+        "4 result(s) with a QoD of 70 or more; below 70 not counted.")
+    assert "(results below 70: not counted)" in "\n".join(openvas.methodology([result.findings["coverage"]], []))
 
 
 def test_one_finding_per_result_with_greenbone_severity_cves_and_solution(gvmd, tmp_path):
@@ -845,7 +880,7 @@ def test_the_methodology_text(gvmd, tmp_path):
             "the config was created; gvmd does not report scanner preferences back") in text
     assert f"so not scanned: {fake_gmp.UNLISTED}." in text
     assert ("Feed versions: NVT 202612130605, SCAP 202612130233, CERT 202612130154, GVMD_DATA 202612110958 "
-            "(gvmd 22.7).") in text
+            "(GMP 22.7).") in text
     assert "Load settings: max_hosts=1, max_checks=2 (from the engagement's max_rps); OpenVAS has no " \
            "packets-per-second cap." in text
     assert "Results kept: QoD 70 or more" in text and "High 7.0 and above, Medium 4.0 to 6.9, Low above 0, " \
@@ -873,7 +908,8 @@ def test_the_coverage_line(gvmd, tmp_path):
     result = _box(tmp_path).scan()
     text = openvas.coverage_text(result.findings["coverage"])
     assert text.startswith(f"OpenVAS scan of {IP} on TCP port(s) 22, 80 with the scan config {_name()} (id ")
-    assert text.endswith("alive test Consider Alive, max_hosts=1, max_checks=2: 4 result(s) with a QoD of 70 or more.")
+    assert text.endswith("alive test Consider Alive, max_hosts=1, max_checks=2: 4 result(s) with a QoD of 70 or more; "
+                         "1 below 70 not reported.")
 
 
 # --- the credential ---------------------------------------------------------------------------
@@ -951,6 +987,10 @@ def test_a_whole_run_reports_the_scan_cleans_up_after_the_store_and_never_leaks(
     [html] = list((tmp_path / "out").glob("*.html"))
     text = html.read_text(encoding="utf-8")
     assert "<h3>openvas</h3>" in text and f"Scan config {_name()} (id config-" in text
+    # the GMP version and NVT feed version gvmd reported, in both version lists
+    assert f"openvas_gmp={fake_gmp.GMP_VERSION}" in text and f"openvas_nvt_feed={fake_gmp.FEEDS['NVT']}" in text
+    assert f"OpenVAS (GMP {fake_gmp.GMP_VERSION}, NVT feed {fake_gmp.FEEDS['NVT']})" in text
+    assert "(GMP 22.7)" in text and "gvmd 22.7" not in text
     assert "Open Database License (ODbL)" in text and "CERT-Bund advisories" in text
     assert "openvas_rate_not_capped" in text and "openvas_may_disrupt" in text
     assert "Apache HTTP Server &lt; 2.4.49 Multiple Vulnerabilities" in text
@@ -966,3 +1006,10 @@ def test_the_example_engagement_enables_openvas(tmp_path):
     eng = parse_engagement(yaml.safe_dump(data))
     assert eng.tool_options_for(openvas.NAME)["gmp_username"] == "admin"
     assert openvas.rate_mapping(eng.intensity) == {"max_hosts": 1, "max_checks": 2}
+
+
+def test_run_versions_come_from_the_first_coverage_with_facts():
+    assert openvas.run_versions([{"facts": {}}, {"facts": {"gmp": "22.7", "feeds": {"NVT": "202612140559"}}}]) == {
+        "openvas_gmp": "22.7", "openvas_nvt_feed": "202612140559"}
+    assert openvas.run_versions([{"results": 0}]) == {}
+    assert openvas.version_display({"openvas_gmp": "22.7"}) == "OpenVAS (GMP 22.7)"

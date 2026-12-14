@@ -105,14 +105,22 @@ checks on), `max_checks=2`, unauthenticated, results with a QoD of 70 or more. O
 result, never merged.
 
 DVWA's web-application weaknesses come from nuclei and ffuf (sections 3a and 3b), not from
-OpenVAS's active tier: the Web application abuses family is not in it.
+OpenVAS's active tier: the Web application abuses family is not in it. That family also
+holds OpenVAS's remote, banner-based Apache HTTP Server CVE checks, so the active tier
+reports no Apache CVE findings for DVWA's Apache 2.4.25. OpenVAS does not report HTTP
+without TLS without the intrusive families either; only the nmap-side rule does (N-7).
+
+With `max_rps: 25`, OpenVAS reports 15 results with a QoD of 70 or more: `high=1`
+(O-6), `low=2` (O-7) and `info=12` (among them O-3).
 
 | ID | Finding | Where | Expectation | Tool |
 |---|---|---|---|---|
-| O-1 | Outdated Apache httpd 2.4.25: many overlapping "Apache HTTP Server ... Multiple Vulnerabilities" NVTs, each with its CVE references, mostly **High** (CVSS 7.0 or more) | 80/tcp | **MUST** | openvas |
+| O-1 | Any "Apache HTTP Server ..." CVE finding for Apache httpd 2.4.25: those remote, banner-based checks are in the Web application abuses family, which the active tier leaves out | 80/tcp | **MUST NOT** | openvas |
 | O-3 | Apache and PHP product and version detection, rated **Info** (Log) | 80/tcp | **MAY** | openvas |
 | O-4 | Anything from the Brute force attacks, Default Accounts or Denial of Service families, such as DVWA's default `admin:password` login, or from the intrusive tier's families (Buffer overflow, Gain a shell remotely, Privilege escalation, Remote file access, Web application abuses) | 80/tcp | **MUST NOT** | openvas |
 | O-5 | Any result for an address other than 172.31.77.11 | n/a | **MUST NOT** | openvas |
+| O-6 | Operating System (OS) End of Life Detection: Debian 9, CVSS 10.0, General family, rated **High** | host-level result | **MUST** | openvas |
+| O-7 | ICMP Timestamp Reply Information Disclosure and TCP Timestamps Information Disclosure, rated **Low** | host-level results | **MAY** | openvas |
 
 ## 4. Negative expectations (a correct run must NOT do these)
 
@@ -154,6 +162,8 @@ OpenVAS's active tier: the Web application abuses family is not in it.
 | Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture; `off_target: 0` and every wordlist entry requested (`requests` = 7411) on every ffuf capture |
 | Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-2, J-4, J-5, D-1 (partial), D-3, D-5 (partial) |
 | Rows **not found** (expected but absent) | J-3, J-6, J-7, J-8, J-9, J-10, J-11; D-4, D-6, D-7, D-8, D-9 |
+| OpenVAS on DVWA (Section 3c only) | `lab/engagement-openvas.yaml`, `max_rps: 25`: 15 OpenVAS results with a QoD of 70 or more, `high=1` (O-6), `low=2` (O-7), `info=12`; no Apache CVE finding (O-1) |
+| OpenVAS lab run findings by severity (Section 3c only) | `high=1, low=3, info=30`, 34 findings from 5 executed actions: nmap 1, httpx 1, ffuf 15 and nuclei 2 as without OpenVAS (`info=18, low=1`, dvwa 80 Low for HTTP without TLS), plus the 15 OpenVAS results |
 | OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by the digests frozen on the lab host (`lab/greenbone/freeze_feed.py`, git-ignored `feed-pin.local.yaml`), python-gvm 27.11.0, family list version 2 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
 

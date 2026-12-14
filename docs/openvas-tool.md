@@ -164,6 +164,11 @@ detection only: a copy of Full and fast with:
   (`family_list_unavailable`). A family in the feed that the list does not
   name at all is not scanned either, and the report names it. A listed
   family the feed does not have is left out of the config.
+
+  Greenbone's remote, banner-based version checks for web servers (the
+  Apache HTTP Server CVE checks, for example) are in the Web application
+  abuses family, so the active tier does not report web-server version CVEs.
+  It also does not report HTTP without TLS; OP-06D's nmap-side rule does.
 - **Each family whole and growing**: every listed family is selected with all
   its VTs and growing, so new VTs the feed adds to a listed family are
   included, as in Full and fast. **No new families**: a family the feed adds
@@ -235,7 +240,9 @@ stop it again, through the same socket and credential. Its answers are
 ## Results and findings
 
 - Results are read with a QoD (quality of detection) of 70 or more,
-  Greenbone's default filter. Lower ones are dropped.
+  Greenbone's default filter. Lower ones are not reported; after the scan,
+  one more `get_results` (QoD 0 and up, one row, no details) counts them. If
+  that count fails, they are "not counted" and the action carries on.
 - One finding per result, never merged: the same NVT on two ports is two
   findings, and one outdated server can give many overlapping CVE findings.
 - Each finding has the NVT's name and OID, the host and port, Greenbone's CVSS
@@ -265,19 +272,29 @@ stop it again, through the same socket and credential. Its answers are
 - safe checks on and virtual-host expansion off, set over GMP when the config
   was created, and that gvmd does not report them back;
 - the families in this feed's Full and fast that the list does not name;
-- the feed versions gvmd reported (NVT, SCAP, CERT, GVMD_DATA) and gvmd's
-  version;
+- the feed versions gvmd reported (NVT, SCAP, CERT, GVMD_DATA) and the GMP
+  version gvmd speaks (`get_version` answers the protocol version, not
+  gvmd's own), as `(GMP 22.7)`;
 - the load settings (`max_hosts`, `max_checks`) and that there is no
   packets-per-second cap;
-- the QoD threshold and the severity bands;
+- the QoD threshold, how many results below it were not reported, and the
+  severity bands;
 - the Greenbone Community Feed's ODbL notice, and the CERT-Bund and DFN-CERT
   notices when a finding carries their advisories.
 
 **Assessment coverage**, per action:
 
 ```
-172.31.77.11, openvas: OpenVAS scan of 172.31.77.11 on TCP port(s) 80 with the scan config OP-06D active v2 <hash8> (id <config id>, families sha256 <hash>), alive test Consider Alive, max_hosts=1, max_checks=2: <n> result(s) with a QoD of 70 or more.
+172.31.77.11, openvas: OpenVAS scan of 172.31.77.11 on TCP port(s) 80 with the scan config OP-06D active v2 <hash8> (id <config id>, families sha256 <hash>), alive test Consider Alive, max_hosts=1, max_checks=2: <n> result(s) with a QoD of 70 or more; <m> below 70 not reported.
 ```
+
+The end reads `; below 70 not counted` when gvmd's count could not be read.
+The action's coverage record keeps the count as `results_below_qod`.
+
+**Tool versions**: the Methodology's tools list shows
+`OpenVAS (GMP <version>, NVT feed <version>)` and Assessment Activity's tool
+versions line `openvas_gmp=<version>, openvas_nvt_feed=<version>`, from what
+gvmd reported during the run.
 
 **Findings**: each with its CVSS, CVSS vector, QoD, NVT, solution, CVEs and
 references.
@@ -299,9 +316,11 @@ not complete, with its partial results marked.
 ## Audit log
 
 The long-running events ([long-running-tools.md](long-running-tools.md#audit-events)):
-`scan_started` (with `facts`: the feed versions, gvmd's version, the config,
+`scan_started` (with `facts`: the feed versions, the GMP version, the config,
 the ports, the alive test, the QoD threshold and the limits), `scan_progress`,
-`scan_stopped` or `scan_finished`, then `action_executed`, then
+`scan_stopped` or `scan_finished` (with `facts`: `results_total`, the
+results with a QoD of 70 or more, and `results_below_qod`, the number below,
+or `not counted`), then `action_executed`, then
 `scan_cleanup`. The GMP password never appears in the audit log, the evidence
 store, the report, the activity stream or an error: the log records the
 credential's `ref` only, and the endpoint as `gmp:<user>@unix:<socket path>`.

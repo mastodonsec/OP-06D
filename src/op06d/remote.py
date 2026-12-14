@@ -491,6 +491,7 @@ def drive(run: RemoteRun, guard: interrupt.DeadlineGuard) -> RemoteOutcome:
     last: RemoteStatus | None = None
     states: list[dict[str, Any]] = []
     started = announced = False
+    start_facts: dict[str, Any] = {}
     keep_record = True  # cleared only once the scan finished, its stop was confirmed or it never started
 
     def record(event: str, parameters: dict[str, Any], reason: str) -> None:
@@ -523,7 +524,7 @@ def drive(run: RemoteRun, guard: interrupt.DeadlineGuard) -> RemoteOutcome:
                     except Exception as exc:
                         error = f"the remote task could not be recorded for recovery ({type(exc).__name__})"
                         raise _Failed() from None
-                facts = check_facts(getattr(handle, "facts", None))
+                facts = start_facts = check_facts(getattr(handle, "facts", None))
                 try:
                     run.record(EVENT_SCAN_STARTED, {
                         "task_id": task_id, "config": _text(handle.config_name),
@@ -565,7 +566,8 @@ def drive(run: RemoteRun, guard: interrupt.DeadlineGuard) -> RemoteOutcome:
                 except Exception:
                     pass
         # The results are read while the connection is still open; the record is cleared after.
-        ended = _outcome(run, handle, state, task_id, started, announced, stopped_by, error, last, states, record)
+        ended = _outcome(run, handle, state, task_id, started, announced, stopped_by, error, last, states, record,
+                         start_facts)
         keep_record = ended.stop_unconfirmed
         return ended
     finally:
@@ -658,9 +660,13 @@ def _cap(rows: Sequence[Any], max_rows: int, max_bytes: int) -> tuple[list[Any],
     return kept, None
 
 
+_UNSET = object()
+
+
 def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: str | None, started: bool,
              announced: bool, stopped_by: str | None, error: str | None, last: RemoteStatus | None,
-             states: list[dict[str, Any]], record: Callable[[str, dict[str, Any], str], None]) -> RemoteOutcome:
+             states: list[dict[str, Any]], record: Callable[[str, dict[str, Any], str], None],
+             start_facts: Mapping[str, Any] | None = None) -> RemoteOutcome:
     rows: list[Any] = []
     read_error: str | None = None
     if started:
@@ -716,6 +722,8 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
     facts = check_facts(getattr(handle, "facts", None))
     if facts:
         coverage["facts"] = facts
+    # What the handle learnt after scan_started (such as result counts), for scan_stopped / scan_finished.
+    later = {k: v for k, v in facts.items() if (start_facts or {}).get(k, _UNSET) != v}
     if stopped:
         coverage["stopped_by"] = stopped_by
         if stopped_by == BY_DEADLINE:
@@ -764,12 +772,14 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
                 "by": stopped_by, "percent": percent, "results": len(kept), "partial": True,
                 "remote_stop": remote_stop, "endpoint": endpoint, "deadline": run.deadline.isoformat(),
                 "deadline_of": run.deadline_of, **({"error": message} if message else {}),
+                **({"facts": later} if later else {}),
             }, f"stopped by {stopped_by}" + (f" at {percent}%" if percent is not None else "")
                + f"; remote stop {remote_stop}; {len(kept)} partial result(s) kept"
                + ("; the remote scan may still be running; stop it on the service" if unconfirmed else ""))
         else:
             record(EVENT_SCAN_FINISHED, {"percent": percent, "results": len(kept),
-                                         **({"results_read": len(on_target)} if cap else {})},
+                                         **({"results_read": len(on_target)} if cap else {}),
+                                         **({"facts": later} if later else {})},
                    f"finished; {len(kept)} result(s)"
                    + (f" kept of {len(on_target)} read ({limits_note})" if cap else ""))
     elif announced:

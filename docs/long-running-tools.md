@@ -253,8 +253,8 @@ hash chain as every other entry:
 |---|---|
 | `scan_started` | `task_id`, `config`, `endpoint`, `limits` (the rate mapping's result), `deadline`, `deadline_of`, `credentials` (references only), and `facts` when the handle set any |
 | `scan_progress` | `task_id`, `state`, `percent` (null when the service gives none); written at the first poll, on every change of state or percent, and at least every 60 seconds |
-| `scan_stopped` | `task_id`, `by` (`operator`, `deadline` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `endpoint`, `deadline`, `deadline_of` |
-| `scan_finished` | `task_id`, `percent`, `results` kept, and `results_read` when a result cap was reached |
+| `scan_stopped` | `task_id`, `by` (`operator`, `deadline` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `endpoint`, `deadline`, `deadline_of`, and `facts` the handle added or changed after `scan_started` |
+| `scan_finished` | `task_id`, `percent`, `results` kept, `results_read` when a result cap was reached, and `facts` the handle added or changed after `scan_started` (such as result counts it read with the results) |
 
 `scan_cleanup` comes after the action's `action_executed` entry: `task_id`
 and `removed` (the handle's answer), or `error`. It is not written when

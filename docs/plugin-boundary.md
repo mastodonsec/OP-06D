@@ -89,6 +89,7 @@ A `ToolPlugin` carries everything the core needs to know about its tool:
 | `url_coverage`, `finding_view`, `references`, `references_label` | how the report shows the tool's coverage and findings |
 | `toolchain_keys`, `version_lines` | the image's toolchain file and `op06d --version` |
 | `version_keys`, `version_display` | the tool versions a run records and the report's Methodology line |
+| `run_versions(coverages)` | versions a remote service reported during the run, from the coverage of the tool's executed actions; the report adds them to the Methodology's tools list (with `version_display`) and to Assessment Activity's tool versions line. openvas sets it (`openvas_gmp`, `openvas_nvt_feed`). |
 | `severity_source`, `severity_rule_keys`, `severity_rule` | the severity mapping: a rule whose `source_tool` names the plugin, and the keys only its rules may use |
 | `http_observation` | the cleartext-HTTP rules: what one of the tool's findings shows of an HTTP response on its port (scheme, status, `Location`, login panel). nuclei and httpx declare it. |
 | `decline_examples` | the LLM planner's instruction after a declined action |

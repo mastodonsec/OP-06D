@@ -61,7 +61,7 @@ references are shown and its line under Tools used.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -341,16 +341,47 @@ def _report_date(run) -> str:
     return stamp[:10] if isinstance(stamp, str) and len(stamp) >= 10 else str(stamp)
 
 
-def _tool_display(tool_versions: dict[str, Any], lost: frozenset[str] = frozenset()) -> list[str]:
+def _run_versions(run: ReconstructedRun) -> dict[str, dict[str, str]]:
+    """Per plugin with ``run_versions``: the versions its service reported in
+    this run, from the coverage of its executed actions (keys the run already
+    recorded are left out)."""
+    out: dict[str, dict[str, str]] = {}
+    for p in active_registry().plugins:
+        if p.run_versions is None:
+            continue
+        coverages = [dict(a.coverage) for a in sorted(run.actions, key=_action_sort_key)
+                     if a.tool == p.name and a.executed and isinstance(a.coverage, dict)]
+        if not coverages:
+            continue
+        try:
+            found = {str(k): str(v) for k, v in dict(p.run_versions(coverages)).items()
+                     if v and k not in (run.run.tool_versions or {})}
+        except Exception:
+            found = {}
+        if found:
+            out[p.name] = found
+    return out
+
+
+def _tool_display(tool_versions: dict[str, Any], lost: frozenset[str] = frozenset(),
+                  reported: Mapping[str, Mapping[str, str]] | None = None) -> list[str]:
     """``lost``: tools whose every executed action lost its results; each is
-    marked as not having completed. Each plugin with a recorded version shows
-    its own line, in plugin order; any other recorded key follows."""
+    marked as not having completed. ``reported``: per plugin, the versions its
+    service reported in this run (``_run_versions``). Each plugin with a
+    recorded or reported version shows its own line, in plugin order; any
+    other recorded key follows."""
     def mark(tool: str) -> str:
         return f" (did not complete; {_SEE_LIMITATIONS})" if tool in lost else ""
 
+    reported = reported or {}
     items: list[str] = []
     shown: set[str] = set()
     for p in active_registry().plugins:
+        if p.name in reported:
+            versions = {**tool_versions, **reported[p.name]}
+            text = p.version_display(versions) if p.version_display else \
+                ", ".join(f"{k} {v}" for k, v in sorted(reported[p.name].items()))
+            items.append(f"{text}{mark(p.name)}")
         if not p.version_keys:
             continue
         shown.update(p.version_keys)
@@ -960,6 +991,7 @@ def build_report(run: ReconstructedRun) -> Report:
     """Pure transform: ``ReconstructedRun`` -> ``Report``. No Markdown, no
     rendering decisions, no wall-clock reads."""
     r = run.run
+    reported = _run_versions(run)  # versions a remote service reported during the run
 
     header = Header(
         engagement=r.engagement, client=r.client, report_date=_report_date(r),
@@ -1011,7 +1043,7 @@ def build_report(run: ReconstructedRun) -> Report:
             "or exposures, without attempting to exploit, authenticate against, or change the state "
             "of any system."
         ),
-        tools=_tool_display(r.tool_versions, _lost_tools(run)),
+        tools=_tool_display(r.tool_versions, _lost_tools(run), reported),
         guardrail_summary=(
             "Every action was proposed by an automated planner and then passed through a hard "
             "guardrail layer before anything ran: scope, the authorized time window, and a rate "
@@ -1058,7 +1090,7 @@ def build_report(run: ReconstructedRun) -> Report:
             )
             for a in sorted(run.actions, key=_action_sort_key)
         ],
-        tool_versions=r.tool_versions,
+        tool_versions={**r.tool_versions, **{k: v for found in reported.values() for k, v in found.items()}},
         audit_log_path=r.audit_log_path, audit_log_sha256=r.audit_log_sha256,
     )
 
