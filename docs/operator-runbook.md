@@ -1488,8 +1488,9 @@ target and tool:
   `not counted`). Methodology has an `openvas` heading with the config's name and id,
   the left-out families, that safe checks and virtual-host expansion were set when the
   config was created (gvmd does not report them back), the feed versions and the GMP
-  version, the load settings, the severity bands and the Greenbone Community Feed
-  notices. The tool versions add `OpenVAS (GMP <version>, NVT feed <version>)`.
+  version, the load settings, Greenbone's severity bands (Critical 9.0 to 10.0, High 7.0
+  to 8.9, Medium 4.0 to 6.9, Low 0.1 to 3.9, Log 0.0 as Info) and the Greenbone
+  Community Feed notices. The tool versions add `OpenVAS (GMP <version>, NVT feed <version>)`.
 
 It then lists what OP-06D does not perform: exploitation, authenticated testing,
 application-logic testing, TLS/SSL configuration review and UDP scanning; and web

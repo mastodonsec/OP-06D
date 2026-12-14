@@ -252,10 +252,11 @@ stop it again, through the same socket and credential. Its answers are
 
   | CVSS | Severity |
   |---|---|
-  | 7.0 and above | High |
+  | 9.0 to 10.0 | Critical |
+  | 7.0 to 8.9 | High |
   | 4.0 to 6.9 | Medium |
-  | above 0 | Low |
-  | 0 (Log) | Info |
+  | 0.1 to 3.9 | Low |
+  | 0.0 (Log) | Info |
 
 - At most 1,000 results per action are kept; past that the action is
   `results_truncated` and Limitations has `openvas_results_truncated`.

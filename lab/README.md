@@ -718,10 +718,10 @@ docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /ca
 state and percent every minute, `remote task ... finished` and the summary. The OpenVAS
 scan of DVWA takes about 5 minutes; the whole run about 10.
 
-The run executes 5 actions and reports 34 findings: `high=1, low=3, info=30`. nmap,
+The run executes 5 actions and reports 34 findings: `critical=1, low=3, info=30`. nmap,
 httpx, ffuf and nuclei give what they give without OpenVAS (`info=18, low=1`: nmap 1,
 httpx 1, ffuf 15, nuclei 2, with the HTTP-without-TLS rule raising DVWA's port 80 to
-Low). OpenVAS adds 15 results with a QoD of 70 or more: `high=1` (Operating System (OS)
+Low). OpenVAS adds 15 results with a QoD of 70 or more: `critical=1` (Operating System (OS)
 End of Life Detection, Debian 9), `low=2` (ICMP Timestamp Reply Information Disclosure;
 TCP Timestamps Information Disclosure) and `info=12`.
 [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) has the rows.
@@ -746,7 +746,7 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   OpenVAS's GMP version and NVT feed version (`openvas_gmp=...`, `openvas_nvt_feed=...`).
 - **Assessment coverage** for openvas ends with `15 result(s) with a QoD of 70 or more;
   <n> below 70 not reported.`
-- **Findings** has one OpenVAS finding per result, never merged: the High OS end-of-life
+- **Findings** has one OpenVAS finding per result, never merged: the Critical OS end-of-life
   finding (Debian 9), the two timestamp Lows and 12 Info results, each with its CVSS,
   QoD, NVT and solution. No Apache HTTP Server CVE findings: those checks are in the Web
   application abuses family, which the active tier leaves out.

@@ -744,7 +744,9 @@ def recovery_stop(request: RecoveryRequest) -> str:
 # --- normalization ---------------------------------------------------------------------------
 
 def severity_band(score: float) -> Severity:
-    """Greenbone's bands: High 7.0 and above, Medium 4.0 and above, Low above 0, Log (0) as Info."""
+    """Greenbone's bands: Critical 9.0-10.0, High 7.0-8.9, Medium 4.0-6.9, Low 0.1-3.9, Log (0.0) as Info."""
+    if score >= 9.0:
+        return Severity.CRITICAL
     if score >= 7.0:
         return Severity.HIGH
     if score >= 4.0:
@@ -894,8 +896,8 @@ def methodology(coverages: list[Mapping[str, Any]], findings: list[Any]) -> list
     below_text = ("" if not below else f" ({sum(counted)} result(s) below {qod} not reported)"
                   if len(counted) == len(below) else f" (results below {qod}: {NOT_COUNTED})")
     lines.append(f"Results kept: QoD {qod} or more (Greenbone's default filter){below_text}, one "
-                 "finding each; severity from Greenbone's CVSS score in Greenbone's bands: High 7.0 and above, "
-                 "Medium 4.0 to 6.9, Low above 0, Log as Info.")
+                 "finding each; severity from Greenbone's CVSS score in Greenbone's bands: Critical 9.0 to 10.0, "
+                 "High 7.0 to 8.9, Medium 4.0 to 6.9, Low 0.1 to 3.9, Log (0.0) as Info.")
     lines.append(ODBL_NOTICE + ".")
     if any(f.evidence.get("cert_bund") for f in findings):
         lines.append(CERT_BUND_NOTICE + ".")

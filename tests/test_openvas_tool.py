@@ -738,7 +738,7 @@ def test_one_finding_per_result_with_greenbone_severity_cves_and_solution(gvmd, 
     assert len(findings) == 4
     by_name = {f.title: f for f in findings}
     apache = by_name["Apache HTTP Server < 2.4.49 Multiple Vulnerabilities"]
-    assert apache.severity is Severity.HIGH and apache.cvss_score == 9.8
+    assert apache.severity is Severity.CRITICAL and apache.cvss_score == 9.8
     assert apache.cve == ["CVE-2021-39275", "CVE-2021-40438"]
     assert "CERT-Bund WID-SEC-2023-0123" in apache.references and "DFN-CERT DFN-CERT-2021-1883" in apache.references
     assert apache.evidence["oid"] == "1.3.6.1.4.1.25623.1.0.117491" and apache.evidence["qod"] == 80
@@ -759,7 +759,8 @@ def test_the_same_nvt_on_two_ports_is_two_findings(gvmd, tmp_path):
     assert len(findings) == 3  # never merged
 
 
-@pytest.mark.parametrize("score, band", [(10.0, Severity.HIGH), (7.0, Severity.HIGH), (6.9, Severity.MEDIUM),
+@pytest.mark.parametrize("score, band", [(10.0, Severity.CRITICAL), (9.0, Severity.CRITICAL),
+                                         (8.9, Severity.HIGH), (7.0, Severity.HIGH), (6.9, Severity.MEDIUM),
                                          (4.0, Severity.MEDIUM), (3.9, Severity.LOW), (0.1, Severity.LOW),
                                          (0.0, Severity.INFO)])
 def test_severity_bands(score, band):
@@ -883,8 +884,8 @@ def test_the_methodology_text(gvmd, tmp_path):
             "(GMP 22.7).") in text
     assert "Load settings: max_hosts=1, max_checks=2 (from the engagement's max_rps); OpenVAS has no " \
            "packets-per-second cap." in text
-    assert "Results kept: QoD 70 or more" in text and "High 7.0 and above, Medium 4.0 to 6.9, Low above 0, " \
-                                                      "Log as Info." in text
+    assert "Results kept: QoD 70 or more" in text and ("Critical 9.0 to 10.0, High 7.0 to 8.9, Medium 4.0 to 6.9, "
+                                                       "Low 0.1 to 3.9, Log (0.0) as Info.") in text
     assert openvas.ODBL_NOTICE in text and openvas.CERT_BUND_NOTICE in text and openvas.DFN_CERT_NOTICE in text
 
 
