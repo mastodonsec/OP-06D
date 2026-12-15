@@ -73,7 +73,7 @@ open TCP ports nmap found for that address in this run:
 
 ```
 plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
-[5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed; pre-approved by the engagement (authorized_by thomas@mastodonsec.com, LAB-INTERNAL-NOT-A-CLIENT): openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1
+[5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed; pre-approved by the engagement (authorized_by operator@example.com, LAB-INTERNAL-NOT-A-CLIENT): openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1
 ```
 
 - It scans exactly the address the gate pinned, never a name or a range. A
