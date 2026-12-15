@@ -11,6 +11,7 @@ import json
 import re
 import signal
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -161,13 +162,16 @@ def _never():
 
 
 def _run(tmp_path, *, tools=None, tty=True, answer=None, prompts=None, lines=None, **kw):
-    """A fixed-planner run of the lab engagement; ``answer`` is the prompt's input."""
+    """A fixed-planner run of the lab engagement; ``answer`` is the prompt's input: an
+    exception to raise, a function to call, or the line(s) typed, then Enter."""
+    typed = iter([answer] if isinstance(answer, str) else answer if isinstance(answer, list) else [])
+
     def read():
         if isinstance(answer, BaseException):
             raise answer
         if callable(answer):
             return answer()
-        return answer
+        return next(typed, "")
 
     return run_engagement(
         _lab(tmp_path), tmp_path / "out", tools=tools or _never(), resolver=_resolver,
@@ -214,16 +218,42 @@ def _assert_exited(summary, answer, source="prompt"):
 # --- EXIT is the default ------------------------------------------------------------------
 
 @pytest.mark.parametrize("typed, answer", [
-    ("exit", "exit"), ("", "empty"), ("  ", "empty"), ("yes", "other"), ("y", "other"),
-    ("run now", "other"), ("RUN NOW", "other"), ("runn", "other"),
+    ("exit", "exit"), (" EXIT ", "exit"), ("", "empty"), ("  ", "empty"),
 ])
-def test_anything_but_run_exits_and_nothing_runs(tmp_path, typed, answer):
+def test_exit_or_enter_exits_and_nothing_runs(tmp_path, typed, answer):
     prompts: list[str] = []
     summary = _run(tmp_path, answer=typed, prompts=prompts)
     entry = _assert_exited(summary, answer)
     assert entry.parameters["answer_read"] == typed.strip()
-    assert len(prompts) == 1 and prompts[0].startswith("EXIT / RUN NOW? Type run and press Enter to RUN NOW.")
+    assert entry.parameters["reasks"] == 0 and entry.parameters["typed_ahead_discarded"] is None
+    assert len(prompts) == 1 and prompts[0].startswith("EXIT / RUN NOW? Type run and press Enter to RUN NOW. "
+                                                       "exit, Enter, or no answer within 120s EXITs")
     assert prompts[0].endswith("[EXIT]: ")
+
+
+@pytest.mark.parametrize("typed", ["yes", "y", "run now", "RUN NOW", "runn", "go"])
+def test_any_other_answer_is_asked_again_and_enter_then_exits(tmp_path, typed):
+    prompts: list[str] = []
+    summary = _run(tmp_path, answer=[typed, ""], prompts=prompts)
+    entry = _assert_exited(summary, "empty")
+    assert entry.parameters["reasks"] == 1 and entry.parameters["answer_read"] == ""
+    assert prompts[1].startswith("not accepted (answer: ") and prompts[1].endswith(
+        "; type run to RUN NOW or exit (Enter EXITs). [EXIT]: ")
+
+
+def test_garbage_then_run_runs_only_after_the_re_ask(tmp_path):
+    calls: list = []
+    prompts: list[str] = []
+    summary = _run(tmp_path, tools=_recording(calls), answer=["runing now", "run"], prompts=prompts)
+    assert summary.status == "completed" and len(calls) == 8 and len(prompts) == 2
+    entry = _brief_entry(summary)
+    assert entry.parameters["answer"] == "run" and entry.parameters["reasks"] == 1
+
+
+def test_garbage_until_the_timeout_exits(tmp_path):
+    summary = _run(tmp_path, answer=lambda: time.sleep(0.05) or "maybe", approval_timeout=0.5)
+    entry = _assert_exited(summary, "timeout")
+    assert entry.parameters["reasks"] >= 1
 
 
 def test_eof_exits(tmp_path):
@@ -288,25 +318,28 @@ def test_ctrl_c_at_the_prompt_closes_the_run_as_interrupted_and_nothing_runs(tmp
     ("run\b", False), ("run\x7f", False), ("run\b\b\b", False), ("run\bx", False),
 ])
 def test_backspace_and_delete_are_applied_before_the_answer_is_read(typed, run_now):
-    answer = ask_run_now(timeout=1, input_fn=lambda: typed, prompt=lambda t: None)
+    lines = iter([typed])
+    answer = ask_run_now(timeout=5, input_fn=lambda: next(lines, ""), prompt=lambda t: None)
     assert answer.run_now is run_now
-    assert answer.answer == ("run" if run_now else ("empty" if typed in ("run\b\b\b",) else "other"))
+    assert answer.answer == ("run" if run_now else "empty")
+    assert answer.asked.reasks == (0 if run_now or typed == "run\b\b\b" else 1)
 
 
 def test_the_answer_as_read_is_said_back_and_recorded(tmp_path):
     lines: list[str] = []
-    summary = _run(tmp_path, answer="rnuxy", lines=lines)
-    entry = _assert_exited(summary, "other")
-    assert entry.parameters["answer_read"] == "rny"
-    assert lines[-1] == ('brief: EXIT: the operator answered something other than run; nothing was run '
-                         '(answer: "rny")')
+    summary = _run(tmp_path, answer="exiy\bt", lines=lines)
+    entry = _assert_exited(summary, "exit")
+    assert entry.parameters["answer_read"] == "exit"
+    assert lines[-1] == 'brief: EXIT: the operator answered exit; nothing was run (answer: "exit")'
     with EvidenceStore.open(summary.evidence_db_path) as store:
-        assert store.reconstruct_run(summary.run_id).interruption["answer_read"] == "rny"
+        interruption = store.reconstruct_run(summary.run_id).interruption
+    assert interruption["answer_read"] == "exit" and interruption["reasks"] == 0
 
 
 def test_a_long_or_unprintable_answer_is_clipped_and_cleaned(tmp_path):
-    summary = _run(tmp_path, answer="[31m" + "x" * 100 + "")
-    read = _brief_entry(summary).parameters["answer_read"]
+    long = "\x1b[31m" + "x" * 100 + "\x07"
+    summary = _run(tmp_path, answer=lambda: time.sleep(0.05) or long, approval_timeout=0.3)
+    read = _brief_entry(summary).parameters["answer_read"]  # the last answer before the timeout
     assert len(read) == 40 and read.endswith("...") and "" not in read and "" not in read
 
 
@@ -345,9 +378,10 @@ def test_a_corrected_answer_at_the_brief_runs_the_plan(tmp_path):
 
 
 def test_ask_run_now_accepts_only_run():
-    assert ask_run_now(timeout=1, input_fn=lambda: " Run ", prompt=lambda t: None).run_now
-    for typed in ("", "y", "yes", "exit", "go", "run it"):
-        assert not ask_run_now(timeout=1, input_fn=lambda: typed, prompt=lambda t: None).run_now
+    assert ask_run_now(timeout=5, input_fn=lambda: " Run ", prompt=lambda t: None).run_now
+    for typed in ("", "exit", "y", "yes", "go", "run it"):
+        lines = iter([typed])
+        assert not ask_run_now(timeout=5, input_fn=lambda: next(lines, ""), prompt=lambda t: None).run_now
 
 
 # --- RUN NOW ----------------------------------------------------------------------------------

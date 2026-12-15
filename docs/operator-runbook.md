@@ -638,7 +638,7 @@ the scope and the tools offered to the model, as `op06d plan` does. Nothing has 
 sent to the targets, and the model has not been called. Then it asks:
 
 ```
-EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]:
+EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]:
 ```
 
 Read the brief, check it against your preflight and the authorization, and type `run`
@@ -648,13 +648,15 @@ so the Up key does not bring back an earlier answer). Where line editing is not
 available (Windows), Backspace and Delete still correct the answer, even when the
 terminal shows them as `^H` or `^?`. The decision line repeats your answer as it was
 read, quoted and cut to 40 characters, for example
-`RUN NOW from prompt (answer: "run")`. EXIT is the default: Enter, any other answer, no answer within
-`--approval-timeout` seconds (120 by default), or no terminal on stdin or stdout ends
-the run with nothing sent to the targets and no model called. On EXIT:
+`RUN NOW from prompt (answer: "run")`. EXIT is the default: `exit`, Enter, no answer within
+`--approval-timeout` seconds (120 by default), EOF, or no terminal on stdin or stdout
+ends the run with nothing sent to the targets and no model called. Any other answer is
+said back with the answers the prompt accepts, and the prompt is asked again within
+the same timeout ([Answering the prompts](#answering-the-prompts)). On EXIT:
 
 - the audit log gets a `run_brief` entry with `"allowed":false`, why the run ended
-  and your answer as read (for example `EXIT: the operator answered something other
-  than run; nothing was run (answer: "rnux")`), and the plan the brief showed;
+  and your answer as read (for example `EXIT: the operator answered exit; nothing was
+  run (answer: "exit")`), and the plan the brief showed;
 - the run is closed in the evidence store with status `exited`, which `op06d runs` and
   the summary (`status: exited (EXIT at the run brief; nothing was run)`) show;
 - the report is written: its Executive Summary says the run was not started, and its
@@ -663,7 +665,8 @@ the run with nothing sent to the targets and no model called. On EXIT:
 
 RUN NOW is a `run_brief` entry with `"allowed":true`, where the answer came from
 (`prompt` or `--run-now`), the answer as read (`answer_read`, for an answer at the
-prompt) and the plan it covered: the action count, each previewed
+prompt), whether typed-ahead input was discarded and how many times the prompt was
+asked again (`typed_ahead_discarded`, `reasks`) and the plan it covered: the action count, each previewed
 action (tool, target, pinned addresses, parameters, decision) and the SHA-256 of that
 list (`plan_sha256`). The run then goes on as it would have; each action is still
 decided by the gate when it runs, and approvals are still asked for.
@@ -693,6 +696,35 @@ docker run --rm \
   ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
   run --engagement engagement.yaml --out /out --run-now
 ```
+
+### Answering the prompts
+
+The run brief, each approval and `op06d runs --close` ask the same way:
+
+- **Typed-ahead input is discarded.** When stdin is a terminal, whatever was typed
+  before the question appeared (while a tool was running, say), including an
+  unfinished line, is thrown away just before the prompt is printed. Only an answer
+  typed after the prompt appears counts, so a stray `y` or `run` typed earlier can
+  neither approve an action nor start a run.
+- **Only the prompt's answers are accepted**, trimmed and in any case: `run` or `exit`
+  at the run brief, `y`, `yes`, `n` or `no` at an approval, `close` at
+  `op06d runs --close`. Anything else is said back, for example
+  `not accepted (answer: "garbage"); answer y or n (Enter denies). Approve? [y/N]:`,
+  and the prompt is asked again. The timeout covers all the asking: it is not
+  restarted by a re-ask.
+- **Enter, EOF and the timeout keep their safe meaning**: EXIT at the run brief, decline
+  at an approval, not closed at `op06d runs --close`.
+- **Ctrl+C** at a prompt stops the run as it does anywhere else
+  ([Stopping a run](#stopping-a-run)).
+- **No terminal on stdin** (piped input): nothing is discarded, as there is no
+  terminal buffer; the answers are otherwise read the same way. `op06d run` and
+  `op06d runs --close` ask only on a terminal (use `--run-now` or `--yes` in
+  scripts), and without a terminal every action that needs approval is declined.
+
+The audit entry of each prompt (`run_brief`, `approval`, `run_recovered`,
+`remote_tasks_recovered`) records the answer as read (`answer_read`), whether
+typed-ahead input was discarded (`typed_ahead_discarded`: true or false; null when
+stdin was not a terminal) and how many times the prompt was asked again (`reasks`).
 
 ### What the console shows
 
@@ -725,7 +757,7 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
-EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
+EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
 07:15:28Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
 07:15:25Z  gate     [1/8] allowed nmap juice-shop.lab
 07:15:25Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
@@ -859,9 +891,11 @@ own refusal (nmap: `profile_too_slow`, a scan too slow for the engagement's
 these is refused without a prompt.
 
 An action can need approval for both reasons; all of them are shown. The prompt
-looks like this, with the action's values; only `y` or `yes` approves, and anything
-else, or no answer within `--approval-timeout` (120 s by default), declines. The answer
-is edited as at the run brief ([The run brief](#the-run-brief)):
+looks like this, with the action's values; only `y` or `yes` approves; `n`, `no`,
+Enter, EOF or no answer within `--approval-timeout` (120 s by default) declines. Any
+other answer is said back and the prompt is asked again within the same timeout. The
+answer is edited as at the run brief ([The run brief](#the-run-brief)), and input typed
+before the prompt appeared is discarded ([Answering the prompts](#answering-the-prompts)):
 
 ```
 --- OP-06D: operator approval required ---
@@ -872,7 +906,7 @@ parameters: <parameters>
 risk      : <risk>
 asked for : <why it needs approval, e.g. 65535 ports > 1000>
 reason    : <the planner's reason>
-Approve? [y/N] (times out after <seconds>s and denies):
+Approve? [y/N] (y or n; times out after <seconds>s and denies):
 ```
 
 A declined action is not run, and the run goes on with the next action: the fixed
@@ -897,7 +931,7 @@ parameters: {'profile': 'service'}
 risk      : ACTIVE_RECON
 asked for : 1000 ports > 100
 reason    : recon: service scan
-Approve? [y/N] (times out after 120s and denies):
+Approve? [y/N] (y or n; times out after 120s and denies):
 n
 05:14:51Z  approve  [1/8] declined nmap juice-shop.lab (needs approval: 1000 ports > 100) (answer: "n")
 ```
@@ -906,7 +940,7 @@ The answer is typed on the line after the prompt. The `approve` line that follow
 whether it was approved or declined and repeats your answer as it was read, after any
 Backspace or Delete, quoted and cut to 40 characters; it is also the `answer_read` of the
 `approval` entry in the audit log (null when nothing was answered, for example on a
-timeout). The report's Assessment Activity lists the action as `declined` with the gate reason
+timeout), beside `typed_ahead_discarded` and `reasks`. The report's Assessment Activity lists the action as `declined` with the gate reason
 `deny: operator approval not granted (needs approval: 1000 ports > 100)`; an
 approved one shows `...; operator approved (needs approval: ...)`. With the nmap scan
 of an address declined, that address's httpx action has no open ports to probe and is
@@ -988,10 +1022,10 @@ The events, in the order a run writes them:
 | `dns_pinned` | a hostname is resolved, once per hostname: `resolved_ips` |
 | `address_group` | fixed planner: one per `scope` line |
 | `planner_config` | LLM planner: provider, model and limits |
-| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`, prompt only) and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
+| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only) and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
 | `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
 | `gate_decision` | the gate decides an action: `allowed` and `reason` |
-| `approval` | you approve or decline an action; `parameters.answer_read` is your answer as read |
+| `approval` | you approve or decline an action; `parameters.answer_read` is your answer as read, `typed_ahead_discarded` whether input typed before the prompt was discarded, `reasks` how many times it was asked again |
 | `action_executed` | an allowed action has finished: `reason` starts with `ok` or the tool's error code |
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `action_interrupted` | a stop ended the action that was running or waiting for approval |
@@ -1306,9 +1340,10 @@ It first checks the run and its audit log, and changes nothing if either check f
 
 It then shows the run (run_id, engagement, start time, audit log, the number of
 actions stored and of tool processes recorded as running) and asks you to type
-`close`. The answer is edited as at the run brief. Only `close` closes the run;
-anything else, or no answer within 120 s, prints `decision: not closed; nothing was
-changed` with your answer, and exits with status 3. Without a terminal it asks
+`close`. The answer is edited as at the run brief, and input typed before the
+question appeared is discarded. Only `close` closes the run; Enter alone, EOF, or no
+answer within 120 s prints `decision: not closed; nothing was changed` with your
+answer, and exits with status 3. Any other answer is said back and asked again. Without a terminal it asks
 nothing: add `--yes` after `--close "$RUN"` to close without asking (for scripts; `-it`
 is then not needed). Without `--yes` and without a terminal it prints an error and
 exits with status 2.

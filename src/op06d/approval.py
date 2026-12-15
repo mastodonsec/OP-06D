@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The operator approval prompt.
+"""The operator's prompts: the approval prompt, and the timed, re-asking read
+that every prompt of ``op06d`` uses.
 
 ``ConsoleApprover`` implements ``op06d.tools.ApprovalHook`` for an
 interactive terminal session. It is used ONLY when a run is actually
@@ -8,28 +9,48 @@ interactive - the approver-selection logic in ``op06d.cli`` falls back to
 run, so an intrusive action can never auto-approve itself just because no
 one happened to be watching.
 
-**Cross-platform timeout.** ``select()`` on stdin does not work on Windows,
-so this reads the operator's line on a daemon thread and waits for it with
-``Thread.join`` (in short slices) instead of trying to poll the file descriptor.
-Timing out leaves that reader thread to die on its own (it is a daemon, so
-it never blocks interpreter exit); the action is declined either way.
+**Default-deny.** Only an explicit "y"/"yes" (case-insensitive, trimmed)
+approves; "n"/"no" or an empty line declines, and so do EOF, a timeout, and any
+exception raised while prompting.
 
-**Default-deny.** Only an explicit "y"/"yes" (case-insensitive) approves.
-Anything else - "n", an empty line, EOF, a timeout, or any exception raised
-while prompting - denies.
+**ask.** Every prompt (approval, the run brief's EXIT / RUN NOW, the
+``runs --close`` confirmation) reads through ``ask``:
 
-``read_line`` is that timed read on its own; the run brief's EXIT / RUN NOW
-prompt (``op06d.cli``) uses it too.
+- *Typed-ahead input is discarded.* When stdin is a terminal, input typed
+  before the question is shown (while a tool was running, say) is thrown away
+  right before the prompt is printed: ``termios.tcflush(TCIFLUSH)`` on POSIX,
+  the pending console keys on Windows. Only an answer typed after the prompt
+  appeared counts.
+- *Only the prompt's answers are accepted.* Anything else is said back with
+  the answers that are accepted, and the prompt is asked again within the same
+  overall timeout. An empty answer, EOF and the timeout end the prompt with
+  its safe outcome (deny, EXIT, not closed).
+- *No stale reader.* On a terminal the read runs on the calling (main) thread,
+  so nothing is left reading stdin once a prompt ends. POSIX: ``input()``
+  under a one-shot ``SIGALRM`` timer that ends it at the deadline (readline
+  cleans up and restores the terminal; SIGINT/SIGTERM handlers, the
+  operator's stop, run during the read as before). Windows: the console's keys
+  are polled (``msvcrt``) with echo and Backspace, in short slices, so Ctrl+C
+  is handled during the wait. Stdin that is not a terminal (piped; tests'
+  input functions) is read on a helper thread, one pending call per input
+  function: a call left pending by a prompt that timed out is not repeated,
+  and the line it returns goes to the next prompt only if it arrived after
+  that prompt was shown (an earlier one is dropped as typed ahead). Nothing is
+  flushed there: there is no terminal buffer.
 
-**Line editing.** On a terminal, ``op06d run`` calls ``enable_line_editing``
-before either prompt: Python's ``readline`` module (where it imports; not on
-Windows) then gives ``input()`` visible Backspace, Delete and cursor keys. Its
-history is off, so the Up key cannot recall an earlier ``run`` or ``y``. Where
-the keys still reach the program as characters (no ``readline``, or a terminal
-whose erase character differs from the keyboard's), ``read_line`` applies them
-(``apply_erase``). After every read the terminal settings from before it are
-put back, so a read that timed out or was stopped inside ``readline`` does not
-leave the terminal without echo.
+``Asked`` reports the outcome, the answer as read, how many times the prompt
+was asked again, and whether typed-ahead input was discarded (None when stdin
+was not a terminal); the audit entries keep the last two.
+
+**Line editing.** On a terminal, ``op06d run`` and ``op06d runs --close`` call
+``enable_line_editing`` before their prompts: Python's ``readline`` module
+(where it imports; not on Windows) then gives ``input()`` visible Backspace,
+Delete and cursor keys. Its history is off, so the Up key cannot recall an
+earlier ``run`` or ``y``. Where the keys still reach the program as characters
+(no ``readline``, or a terminal whose erase character differs from the
+keyboard's), the answer has them applied (``apply_erase``). After every read
+the terminal settings from before it are put back, so a read that timed out or
+was stopped inside ``readline`` does not leave the terminal without echo.
 
 **Say back.** ``ConsoleApprover.last_answer`` holds the answer as read (after
 those edits; None for no answer), and ``say_answer`` formats an answer for a
@@ -41,19 +62,23 @@ from __future__ import annotations
 
 import os
 import queue
+import signal
 import sys
 import threading
 import time
-from typing import Any, Callable
+from dataclasses import dataclass
+from typing import Any, Callable, Collection
 
 from op06d.activity import ANSWER_CHARS, clean, clip_answer, say_answer
 from op06d.redaction import scrub_text
 from op06d.tools import ApprovalHook, ApprovalRequest
 
-__all__ = ["ANSWER_CHARS", "ConsoleApprover", "apply_erase", "clip_answer", "enable_line_editing",
-           "read_line", "say_answer"]
+__all__ = ["ANSWER_CHARS", "Asked", "ConsoleApprover", "apply_erase", "ask", "clip_answer",
+           "enable_line_editing", "say_answer"]
 
+APPROVE_ANSWERS = frozenset({"y", "yes", "n", "no"})
 _YES = {"y", "yes"}
+_SLICE_S = 0.25  # the longest wait between checks, so a stop or the deadline is seen promptly
 _line_editing: bool | None = None
 
 
@@ -97,47 +122,261 @@ def _restore_terminal(state: Any) -> None:
         pass
 
 
-def read_line(input_fn: Callable[[], str], timeout: float) -> str | None:
-    """One line from ``input_fn``, or None on a timeout, EOF or any error.
-    The read runs on a daemon thread and is waited for with ``Thread.join``
-    in short slices, which works on Windows as well as POSIX; a
-    timed-out reader thread is abandoned (it never blocks interpreter exit)."""
-    result: "queue.Queue[str | None]" = queue.Queue(maxsize=1)
+@dataclass(frozen=True)
+class Asked:
+    """How a prompt ended. ``outcome``: ``accepted`` (``line`` is one of the
+    prompt's answers), ``empty`` (Enter), ``eof`` or ``timeout``. ``line``: the
+    last answer as read, after Backspace/Delete, also one that was not accepted
+    before EOF or the timeout (None when nothing was answered).
+    ``reasks``: how many times the prompt was asked again after an answer it
+    does not accept. ``discarded``: whether input typed before the prompt was
+    shown was thrown away (None: stdin was not a terminal, nothing to discard)."""
+    outcome: str
+    line: str | None
+    reasks: int = 0
+    discarded: bool | None = None
 
-    def reader() -> None:
+    @property
+    def word(self) -> str:
+        """The accepted answer, trimmed and lower-case ("" when none was accepted)."""
+        return self.line.strip().lower() if self.outcome == "accepted" and self.line is not None else ""
+
+    def audit(self) -> dict[str, Any]:
+        """The fields an audit entry keeps beside ``answer_read``."""
+        return {"typed_ahead_discarded": self.discarded, "reasks": self.reasks}
+
+
+class _TimedOut(Exception):
+    """Raised by the prompt's SIGALRM handler to end ``input()`` at the deadline."""
+
+
+def _alarm(signum: int, frame: object) -> None:
+    raise _TimedOut
+
+
+class _PosixTerminal:
+    """stdin as a POSIX terminal, read on the main thread (see the module docstring)."""
+
+    terminal = True
+
+    def __init__(self, fd: int, write_newline: Callable[[], None]) -> None:
+        self._fd = fd
+        self._newline = write_newline
+
+    def discard(self) -> bool:
+        """Throw away what was typed before the prompt; True if there was anything.
+        Pending bytes, including an unfinished line, are read without waiting (the
+        canonical line buffer is opened up for that), then the input queue is flushed."""
+        import termios
+
+        found = False
         try:
-            line = input_fn()
-        except BaseException:  # EOF, an error, or readline giving up on a signal
-            line = None
-        try:
-            result.put_nowait(line)
-        except queue.Full:
+            attrs = termios.tcgetattr(self._fd)
+            raw = list(attrs)
+            raw[3] = attrs[3] & ~termios.ICANON
+            raw[6] = list(attrs[6])
+            raw[6][termios.VMIN] = 0
+            raw[6][termios.VTIME] = 0
+            termios.tcsetattr(self._fd, termios.TCSANOW, raw)
+            try:
+                while os.read(self._fd, 4096):
+                    found = True
+            except OSError:
+                pass
+            finally:
+                termios.tcsetattr(self._fd, termios.TCSANOW, attrs)
+        except Exception:
             pass
+        try:
+            termios.tcflush(self._fd, termios.TCIFLUSH)
+        except Exception:
+            pass
+        return found
 
-    state = _terminal_state()
-    thread = threading.Thread(target=reader, daemon=True)
-    thread.start()
-    # Short slices, so a signal handler (an operator stop) runs during the wait on
-    # every platform, not only when the wait ends.
-    deadline = time.monotonic() + float(timeout)
-    try:
-        while thread.is_alive():
+    def read(self, prompt: str | None, asked_at: float, deadline: float) -> tuple[str | None, str]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "timeout"
+        state = _terminal_state()
+        previous = signal.signal(signal.SIGALRM, _alarm)
+        try:
+            try:
+                signal.setitimer(signal.ITIMER_REAL, remaining)
+                line = input(prompt) if prompt is not None else input()
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+        except _TimedOut:
+            self._newline()
+            return None, "timeout"
+        except Exception:  # EOF, or the read failed: no answer
+            return None, "eof"
+        finally:
+            signal.signal(signal.SIGALRM, previous)
+            # After an answer this changes nothing; after a timeout or a stop, readline may
+            # have left the terminal in its raw mode (no echo).
+            _restore_terminal(state)
+        return line, "line"
+
+
+class _WindowsConsole:
+    """stdin as a Windows console, polled on the calling thread (see the module docstring)."""
+
+    terminal = True
+
+    def __init__(self, write: Callable[[str], None], console: Any = None) -> None:
+        if console is None:
+            import msvcrt as console
+        self._con = console
+        self._write = write
+
+    def discard(self) -> bool:
+        found = False
+        while self._con.kbhit():
+            self._con.getwch()
+            found = True
+        return found
+
+    def read(self, prompt: str | None, asked_at: float, deadline: float) -> tuple[str | None, str]:
+        if prompt is not None:
+            self._write(prompt)
+        typed: list[str] = []
+        while True:
+            while self._con.kbhit():
+                ch = self._con.getwch()
+                if ch in ("\r", "\n"):
+                    self._write("\n")
+                    return "".join(typed), "line"
+                if ch in ("\x00", "\xe0"):  # a function or cursor key: its second code follows
+                    self._con.getwch()
+                elif ch == "\x03":  # Ctrl+C read as a key: the stop it would have been
+                    signal.raise_signal(signal.SIGINT)
+                elif ch == "\x1a":  # Ctrl+Z: end of input
+                    self._write("\n")
+                    return None, "eof"
+                elif ch in _ERASE:
+                    if typed:
+                        typed.pop()
+                        self._write("\b \b")
+                elif ch.isprintable():
+                    typed.append(ch)
+                    self._write(ch)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                break
-            thread.join(min(remaining, 0.25))
-    finally:
-        # Put the terminal settings from before the read back. After an answer this
-        # changes nothing; after a timeout or a stop, readline may have left the
-        # terminal in its raw mode (no echo), with the reader abandoned or ended.
-        _restore_terminal(state)
-    if thread.is_alive():
-        return None  # timed out; the daemon reader thread is abandoned
-    try:
-        line = result.get_nowait()
-    except queue.Empty:
+                self._write("\n")
+                return None, "timeout"
+            time.sleep(min(remaining, 0.05))
+
+
+_pending: dict[Any, "_FunctionSource"] = {}
+_pending_lock = threading.Lock()
+
+
+class _FunctionSource:
+    """An input function (piped stdin, a test's fake) read on a helper thread,
+    with at most one call pending per function (see the module docstring)."""
+
+    terminal = False
+
+    def __init__(self, fn: Callable[..., str]) -> None:
+        self._fn = fn
+        self._lines: "queue.Queue[tuple[float, str | None, str]]" = queue.Queue()
+        self._calling = False
+
+    @classmethod
+    def of(cls, fn: Callable[..., str]) -> "_FunctionSource":
+        with _pending_lock:
+            return _pending.get(fn) or cls(fn)
+
+    def discard(self) -> None:
         return None
-    return apply_erase(line) if isinstance(line, str) else line
+
+    def _call(self, prompt: str | None) -> None:
+        try:
+            line, how = (self._fn(prompt) if prompt is not None else self._fn()), "line"
+        except BaseException:  # EOF, an error, or a signal ending the read: no answer
+            line, how = None, "eof"
+        with _pending_lock:
+            self._calling = False
+            if _pending.get(self._fn) is self:
+                del _pending[self._fn]
+            self._lines.put((time.monotonic(), line, how))
+
+    def read(self, prompt: str | None, asked_at: float, deadline: float) -> tuple[str | None, str]:
+        while True:
+            with _pending_lock:
+                if not self._calling:
+                    self._calling = True
+                    _pending[self._fn] = self
+                    threading.Thread(target=self._call, args=(prompt,), daemon=True,
+                                     name="op06d-prompt-read").start()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, "timeout"
+            try:
+                at, line, how = self._lines.get(timeout=min(remaining, _SLICE_S))
+            except queue.Empty:
+                continue
+            if at >= asked_at:
+                return (line if isinstance(line, str) else None), how
+            # Returned before this prompt was shown: typed ahead, dropped.
+
+
+def _source(input_fn: Callable[..., str] | None, write: Callable[[str], None]) -> Any:
+    """Where the answer is read from: the terminal itself when no input function is
+    given and stdin is one (on the main thread), otherwise the input function."""
+    if input_fn is None:
+        try:
+            tty = sys.stdin is not None and os.isatty(sys.stdin.fileno())
+        except (OSError, ValueError, AttributeError):
+            tty = False
+        if tty and threading.current_thread() is threading.main_thread():
+            if os.name == "nt":
+                return _WindowsConsole(write)
+            if hasattr(signal, "setitimer"):
+                return _PosixTerminal(sys.stdin.fileno(), lambda: write("\n"))
+        return _FunctionSource.of(input)
+    return _FunctionSource.of(input_fn)
+
+
+def ask(text: str, *, accepted: Collection[str], again: str, timeout: float,
+        write: Callable[[str], None], input_fn: Callable[..., str] | None = None,
+        prompt_in_input: bool = False, source: Any = None) -> Asked:
+    """Ask ``text`` until the answer is one of ``accepted`` (compared trimmed and
+    lower-case), Enter, EOF, or ``timeout`` seconds have passed in all. Before
+    each prompt, input typed ahead on a terminal is discarded. An answer that is
+    not accepted is said back, followed by ``again``, and the prompt is asked
+    again. ``write`` shows a prompt; with ``prompt_in_input`` the prompt is passed
+    to the read instead (``input(prompt)``, so ``readline`` knows where the answer
+    starts). ``input_fn`` None reads stdin; ``source`` is a test's stand-in."""
+    words = {a.lower() for a in accepted}
+    src = source if source is not None else _source(input_fn, write)
+    deadline = time.monotonic() + float(timeout)
+    discarded: bool | None = None
+    reasks = 0
+    last: str | None = None  # the last answer read, kept when a re-asked prompt then times out
+    shown = text
+    while True:
+        asked_at = time.monotonic()
+        found = src.discard()
+        if found is not None:
+            discarded = bool(discarded) or found
+        if prompt_in_input:
+            line, how = src.read(shown, asked_at, deadline)
+        else:
+            write(shown)
+            line, how = src.read(None, asked_at, deadline)
+        if how != "line" or line is None:
+            return Asked(how if how in ("eof", "timeout") else "eof", last, reasks, discarded)
+        line = last = apply_erase(line)
+        word = line.strip().lower()
+        if not word:
+            return Asked("empty", line, reasks, discarded)
+        if word in words:
+            return Asked("accepted", line, reasks, discarded)
+        if time.monotonic() >= deadline:
+            return Asked("timeout", line, reasks, discarded)
+        reasks += 1
+        shown = f"not accepted{say_answer(line)}; {again}"
 
 
 _ERASE = ("\b", "\x7f")  # Backspace (^H) and Delete (^?)
@@ -164,25 +403,27 @@ class ConsoleApprover(ApprovalHook):
         self,
         *,
         timeout: float = 120.0,
-        input_fn: Callable[[], str] = input,
+        input_fn: Callable[[], str] | None = None,
         print_fn: Callable[[str], None] = print,
     ) -> None:
         self._timeout = float(timeout)
-        self._input = input_fn
+        self._input = input_fn  # None: stdin (a terminal, when this approver is chosen)
         self._print = print_fn
         self.last_answer: str | None = None  # the last answer as read; None for no answer
+        self.last_asked: Asked | None = None  # how the last prompt ended
 
     def approve(self, request: ApprovalRequest) -> bool:
         self.last_answer = None
+        self.last_asked = None
         try:
-            self._print(self._render(request))
-            answer = self._read_with_timeout()
+            asked = ask(self._render(request), accepted=APPROVE_ANSWERS,
+                        again="answer y or n (Enter denies). Approve? [y/N]: ",
+                        timeout=self._timeout, write=self._print, input_fn=self._input)
         except Exception:
             return False
-        if not isinstance(answer, str):
-            return False
-        self.last_answer = answer
-        return answer.strip().lower() in _YES
+        self.last_asked = asked
+        self.last_answer = asked.line
+        return asked.word in _YES
 
     def _render(self, request: ApprovalRequest) -> str:
         # request.parameters is already redacted by GatedToolbox before this
@@ -198,8 +439,5 @@ class ConsoleApprover(ApprovalHook):
             f"risk      : {request.risk.name}\n"
             f"asked for : {clean('; '.join(request.approval_reasons), 400) or '-'}\n"
             f"reason    : {clean(scrub_text(str(request.reason or '')), 400)}\n"
-            f"Approve? [y/N] (times out after {self._timeout:.0f}s and denies): "
+            f"Approve? [y/N] (y or n; times out after {self._timeout:.0f}s and denies): "
         )
-
-    def _read_with_timeout(self) -> str | None:
-        return read_line(self._input, self._timeout)

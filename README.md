@@ -434,8 +434,11 @@ stops), then a summary. The first line carries the `run_id`, before any action.
 Before the first action, `op06d run` always prints the **run brief**: the same preview
 as `op06d plan`, built from the run's own plan and the addresses the run pinned, so
 what you read is what runs. Then it asks **EXIT / RUN NOW**. Only typing `run` and
-pressing Enter starts the actions. Enter, any other answer, no answer within
-`--approval-timeout` seconds (default 120), or no terminal is EXIT: nothing is sent,
+pressing Enter starts the actions. `exit`, Enter, no answer within
+`--approval-timeout` seconds (default 120), or no terminal is EXIT; any other answer
+is said back and asked again. Anything typed before the question appears (while an
+earlier step ran, say) is discarded, so only an answer typed at the prompt counts.
+On EXIT nothing is sent,
 the run is closed with status `exited` (shown by `op06d runs` and in the report), and
 op06d exits with status 3. Either answer is written to the audit log. The
 example's window (2026-11-10, 02:00 to 06:00 UTC) has passed, so even after RUN NOW
@@ -457,7 +460,7 @@ plan: 2 nmap + 1 httpx + 1 ffuf + 1 nuclei
 [5/5] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 5 actions: 0 allowed, 0 need approval, 0 refused, 5 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
-EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
+EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
 04:50:38Z  brief    RUN NOW from prompt (answer: "run"): 5 action(s), plan sha256 e26f014840e1
 04:50:38Z  gate     [1/5] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 04:50:38Z  gate     [2/5] DENIED httpx app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)

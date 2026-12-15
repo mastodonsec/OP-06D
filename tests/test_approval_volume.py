@@ -373,17 +373,21 @@ def test_decline_text_has_no_secret_parameters(tmp_path):
 
 # --- the answer as read is said back ----------------------------------------------------------
 
-@pytest.mark.parametrize("typed, approved, read", [
-    ("n\by", True, "y"), ("y\b", False, ""), ("nope\b\b\b\byes", True, "yes"), ("rnux", False, "rnux"),
+@pytest.mark.parametrize("typed, approved, read, reasks", [
+    (["n\by"], True, "y", 0), (["y\b"], False, "", 0), (["nope\b\b\b\byes"], True, "yes", 0),
+    (["rnux", "n"], False, "n", 1), (["sure", "go", "Yes"], True, "Yes", 2),
 ])
-def test_the_approval_answer_as_read_is_said_back_and_recorded(tmp_path, typed, approved, read):
-    approver = ConsoleApprover(timeout=5, input_fn=lambda: typed, print_fn=lambda s: None)
+def test_the_approval_answer_as_read_is_said_back_and_recorded(tmp_path, typed, approved, read, reasks):
+    answers = iter(typed)
+    approver = ConsoleApprover(timeout=5, input_fn=lambda: next(answers), print_fn=lambda s: None)
     summary, stream, _, runner = _llm_run(
         tmp_path, [_act("all ports", profile="full"), DONE], approver=approver)
     assert approver.last_answer == read
     assert len(runner.calls) == (1 if approved else 0)
     [approval] = [e for e in read_log(summary.audit_log_path) if e.event == "approval"]
     assert approval.allowed is approved and approval.parameters["answer_read"] == read
+    # Re-asks are recorded; nothing is discarded from an input function (not a terminal).
+    assert approval.parameters["reasks"] == reasks and approval.parameters["typed_ahead_discarded"] is None
     word = "approved" if approved else "declined"
     assert f'step 1 {word} nmap {IP} (needs approval: {VOLUME}) (answer: "{read}")' in stream.out.getvalue()
 

@@ -47,11 +47,11 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from op06d import children, remote
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
-from op06d.approval import ConsoleApprover, enable_line_editing, read_line
+from op06d.approval import Asked, ConsoleApprover, ask, enable_line_editing
 from op06d.audit import (
     EVENT_PLANNER_CONFIG,
     EVENT_REMOTE_TASKS_RECOVERED,
@@ -299,56 +299,44 @@ def _planner_settings(eng: Engagement, planner_mode: str,
 @dataclass(frozen=True)
 class BriefAnswer:
     """The answer at the run brief. ``source``: ``prompt``, ``--run-now`` or
-    ``no terminal``; ``answer``: ``run``, ``exit``, ``empty`` (Enter), ``other``,
-    ``eof``, ``timeout``, or ``-`` when nothing was asked. ``read``: the answer
-    as read, after Backspace/Delete (None when nothing was read)."""
+    ``no terminal``; ``answer``: ``run``, ``exit``, ``empty`` (Enter), ``eof``,
+    ``timeout``, or ``-`` when nothing was asked. ``read``: the answer as read,
+    after Backspace/Delete (None when nothing was read). ``asked``: how the
+    prompt ended (re-asks, typed-ahead input discarded); None when not asked."""
     run_now: bool
     source: str
     answer: str
     read: str | None = None
+    asked: Asked | None = None
 
     def why(self, timeout: float) -> str:
         """Why the run ended with EXIT, as the audit entry and the report say it."""
         return {
             "exit": "the operator answered exit",
             "empty": "the operator pressed Enter (EXIT is the default)",
-            "other": f"the operator answered something other than {RUN_NOW_ANSWER}",
             "eof": "the prompt's input ended (EOF)",
             "timeout": f"no answer within {timeout:.0f}s",
         }.get(self.answer, "there was no terminal to answer and --run-now was not given")
 
 
-def _classify(line: str | None, timed_out: bool) -> str:
-    if line is None:
-        return "timeout" if timed_out else "eof"
-    answer = line.strip().lower()
-    if answer == RUN_NOW_ANSWER:
-        return "run"
-    return {"": "empty", "exit": "exit"}.get(answer, "other")
+BRIEF_ANSWERS = (RUN_NOW_ANSWER, "exit")
 
 
-def ask_run_now(*, timeout: float, input_fn: Callable[..., str] = input,
+def ask_run_now(*, timeout: float, input_fn: Callable[..., str] | None = None,
                 prompt: Callable[[str], None] | None = None, prompt_in_input: bool = False) -> BriefAnswer:
-    """Ask EXIT / RUN NOW once, with the approval prompt's timed read. Only
-    ``run`` answers RUN NOW; everything else, including no answer, is EXIT.
-    With ``prompt_in_input`` the prompt is passed to ``input_fn`` (``input``),
-    so that line editing (``readline``) knows where the answer starts."""
-    text = (f"EXIT / RUN NOW? Type {RUN_NOW_ANSWER} and press Enter to RUN NOW. Enter, any other answer, "
+    """Ask EXIT / RUN NOW with the prompts' timed read (``op06d.approval.ask``).
+    Only ``run`` answers RUN NOW; ``exit``, Enter, EOF and no answer are EXIT;
+    any other answer is asked again. ``input_fn`` None reads the terminal. With
+    ``prompt_in_input`` the prompt is passed to the read (``input``), so that
+    line editing (``readline``) knows where the answer starts."""
+    text = (f"EXIT / RUN NOW? Type {RUN_NOW_ANSWER} and press Enter to RUN NOW. exit, Enter, "
             f"or no answer within {timeout:.0f}s EXITs, and nothing is run. [EXIT]: ")
-    if not prompt_in_input:
-        (prompt or (lambda message: print(message, end="", flush=True)))(text)
-    ended: list[bool] = []
-
-    def read() -> str:
-        try:
-            return input_fn(text) if prompt_in_input else input_fn()
-        except Exception:
-            ended.append(True)  # EOF, or the input failed: no answer
-            raise
-
-    line = read_line(read, timeout)
-    answer = _classify(line, timed_out=not ended)
-    return BriefAnswer(answer == "run", "prompt", answer, line)
+    write = prompt or (lambda message: print(message, end="", flush=True))
+    asked = ask(text, accepted=BRIEF_ANSWERS, again=f"type {RUN_NOW_ANSWER} to RUN NOW or exit (Enter EXITs). "
+                                                     "[EXIT]: ",
+                timeout=timeout, write=write, input_fn=input_fn, prompt_in_input=prompt_in_input)
+    answer = asked.word if asked.outcome == "accepted" else asked.outcome
+    return BriefAnswer(answer == RUN_NOW_ANSWER, "prompt", answer, asked.line, asked)
 
 
 def _brief_plan(brief: Preflight) -> list[dict]:
@@ -621,7 +609,7 @@ def run_engagement(
         # An operator stop (Ctrl+C, SIGTERM) ends the wait at once: the run is
         # closed as interrupted, with every planned action listed as not run.
         with held, stop.interruptible():
-            return ask_run_now(timeout=approval_timeout, input_fn=brief_input or input, prompt=write,
+            return ask_run_now(timeout=approval_timeout, input_fn=brief_input, prompt=write,
                                prompt_in_input=prompt_in_input)
 
     def record_brief(answer: BriefAnswer, preview: Preflight) -> dict:
@@ -629,6 +617,8 @@ def run_engagement(
                  "source": answer.source, "answer": answer.answer, "planner": planner_mode}
         if answer.source == "prompt":
             entry["answer_read"] = clip_answer(answer.read) if answer.read is not None else None
+            if answer.asked is not None:
+                entry.update(answer.asked.audit())
         if preview.planner == "fixed":
             plan = _brief_plan(preview)
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"),
@@ -652,6 +642,7 @@ def run_engagement(
         store.record_interruption(run_id, {
             "brief": "exit", "source": answer.source, "answer": answer.answer,
             "answer_read": clip_answer(answer.read) if answer.read is not None else None,
+            **(answer.asked.audit() if answer.asked is not None else {}),
             "why": answer.why(approval_timeout), "at": datetime.now(timezone.utc).isoformat(),
             "planner": planner_mode,
             "not_run": [{"tool": a.tool, "target": a.target, "parameters": redact_parameters(a.parameters)}
@@ -1075,11 +1066,13 @@ def _audit_log_of(run_audit_path: str | None, db: Path) -> Path | None:
 
 
 def _confirm_close(args: argparse.Namespace, prompt: str, *, input_fn: Callable[..., str] | None,
-                   stdin_isatty: bool | None, stdout_isatty: bool | None) -> tuple[str, str | None] | int:
-    """``(source, answer read)`` once the operator typed ``close`` (or gave
-    --yes); otherwise the exit code, with the reason printed."""
+                   stdin_isatty: bool | None, stdout_isatty: bool | None
+                   ) -> tuple[str, str | None, dict[str, Any]] | int:
+    """``(source, answer read, the prompt's audit fields)`` once the operator
+    typed ``close`` (or gave --yes); otherwise the exit code, with the reason
+    printed. Any other non-empty answer is asked again."""
     if args.yes:
-        return "--yes", None
+        return "--yes", None, {}
     tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
     tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
     if not (tty_in and tty_out):
@@ -1087,16 +1080,14 @@ def _confirm_close(args: argparse.Namespace, prompt: str, *, input_fn: Callable[
               "without asking. Nothing was changed.", file=sys.stderr)
         return 2
     line_editing = input_fn is None and enable_line_editing()
-    reader = input_fn or input
-    if line_editing:
-        read = read_line(lambda: reader(prompt), CLOSE_TIMEOUT_S)
-    else:
-        print(prompt, end="", flush=True)
-        read = read_line(reader, CLOSE_TIMEOUT_S)
-    if read is None or read.strip().lower() != CLOSE_ANSWER:
-        print(f"decision: not closed; nothing was changed{say_answer(read)}")
+    asked = ask(prompt, accepted=(CLOSE_ANSWER,), again=f"type {CLOSE_ANSWER} and press Enter, or press "
+                                                         "Enter alone to leave it as it is: ",
+                timeout=CLOSE_TIMEOUT_S, write=lambda text: print(text, end="", flush=True),
+                input_fn=input_fn, prompt_in_input=line_editing)
+    if asked.outcome != "accepted":
+        print(f"decision: not closed; nothing was changed{say_answer(asked.line)}")
         return EXIT_CODE_EXITED
-    return "prompt", read
+    return "prompt", asked.line, asked.audit()
 
 
 def _recover_remote(tasks: list) -> list[dict]:
@@ -1131,11 +1122,11 @@ def _close_remote_tasks(args: argparse.Namespace, store: EvidenceStore, run, tas
         print(f"  {task.plugin} task {task.task_id} at {task.endpoint_ref} (started {task.started_at})")
     print(f"Closing them asks each remote task to stop again. The run stays {run.status}.")
     answer = _confirm_close(args, f"Type {CLOSE_ANSWER} and press Enter to ask the remote task(s) of run "
-                                  f"{run.run_id} to stop. Anything else leaves them as they are: ",
+                                  f"{run.run_id} to stop. Enter alone leaves them as they are: ",
                             input_fn=input_fn, stdin_isatty=stdin_isatty, stdout_isatty=stdout_isatty)
     if isinstance(answer, int):
         return answer
-    source, read = answer
+    source, read, prompted = answer
     print(f"decision: ask the remote task(s) of run {run.run_id} to stop (from {source}){say_answer(read)}")
     recovered = _recover_remote(tasks)
     stopped = sum(1 for e in recovered if e.get("stopped") != "no")
@@ -1143,7 +1134,7 @@ def _close_remote_tasks(args: argparse.Namespace, store: EvidenceStore, run, tas
         AuditLog(log_path, run.engagement).record(
             EVENT_REMOTE_TASKS_RECOVERED, tool="operator",
             parameters={"run_id": run.run_id, "source": source,
-                        "answer_read": clip_answer(read) if read is not None else None,
+                        "answer_read": clip_answer(read) if read is not None else None, **prompted,
                         "run_status": run.status, "remote_tasks": recovered},
             reason=f"op06d runs --close asked {len(recovered)} remote task(s) of run {run.run_id} to stop; "
                    f"{stopped} stopped; the run stays {run.status}",
@@ -1215,11 +1206,11 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
           "(no op06d container: docker ps) is still using this evidence store.")
 
     answer = _confirm_close(args, f"Type {CLOSE_ANSWER} and press Enter to close run {run_id} as "
-                                  f"{STATUS_CRASHED}. Anything else leaves it as it is: ",
+                                  f"{STATUS_CRASHED}. Enter alone leaves it as it is: ",
                             input_fn=input_fn, stdin_isatty=stdin_isatty, stdout_isatty=stdout_isatty)
     if isinstance(answer, int):
         return answer
-    source, read = answer
+    source, read, prompted = answer
     print(f"decision: close run {run_id} as {STATUS_CRASHED} (from {source}){say_answer(read)}")
 
     stopped: list[dict] = []
@@ -1246,7 +1237,7 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
         log.record(
             EVENT_RUN_RECOVERED, tool="operator",
             parameters={"run_id": run_id, "source": source,
-                        "answer_read": clip_answer(read) if read is not None else None,
+                        "answer_read": clip_answer(read) if read is not None else None, **prompted,
                         "children": stopped, **remote_record, **earlier},
             reason=f"run {run_id} closed as {STATUS_CRASHED} by op06d runs --close: its process "
                    "stopped without closing it",
@@ -1344,7 +1335,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run an engagement and write the report, evidence store and audit log to --out. "
                     "Before the first action it prints the run brief (the same preview as op06d plan) "
                     f"and asks EXIT / RUN NOW: only the answer '{RUN_NOW_ANSWER}' starts the actions. "
-                    "Enter, any other answer, EOF, the --approval-timeout or no terminal EXITs: "
+                    "exit, Enter, EOF, the --approval-timeout or no terminal EXITs (any other answer is asked again): "
                     f"nothing is run, the run is closed as exited and the exit status is {EXIT_CODE_EXITED}.",
     )
     run_p.add_argument("--engagement", required=True, help="path to the engagement YAML file")

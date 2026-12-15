@@ -1334,6 +1334,9 @@ class GatedToolbox:
         answer = getattr(self.__approver, "last_answer", _NOT_ASKED)
         if answer is not _NOT_ASKED:
             parameters["answer_read"] = clip_answer(answer) if isinstance(answer, str) else None
+        asked = getattr(self.__approver, "last_asked", None)
+        if asked is not None and callable(getattr(asked, "audit", None)):
+            parameters.update(asked.audit())  # typed-ahead input discarded, re-asks
         try:  # an approval that cannot be recorded does not count
             self.__log.record(
                 EVENT_APPROVAL, target=action.target, tool=action.tool,
