@@ -307,11 +307,12 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 07:21:28Z  gate     [8/8] allowed nuclei dvwa.lab
 07:21:28Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
 07:22:16Z  done     [8/8] nuclei ok 48s findings: info=2
+07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 2)
 07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 run_id: bd51af29-941a-41d9-b826-0abf4c4e99c8
 status: completed
 actions: executed=8 denied=0 declined=0 tool_errors=0
-findings by severity: info=32, low=4, medium=2
+findings by severity: info=31, low=4, medium=2
 report (html): /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl
@@ -338,13 +339,13 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
   1000 TCP ports with service detection, the open ports httpx probed, the web services
   ffuf searched with its wordlist's files, commits, SHA-256s and entry counts, and
   nuclei's default tags, for each target), Findings, Assessment Activity (every action
-  and the gate's decision) and Limitations & Notes. The tools report 38 findings, 32 Info,
-  4 Low and 2 Medium: an open-port finding for each target, with nmap's script output
+  and the gate's decision) and Limitations & Notes. The tools report 38 findings and the
+  report shows 37, 31 Info, 4 Low and 2 Medium: an open-port finding for each target, with nmap's script output
   (such as the HTTP title) as lines on it, an httpx finding for each web port (`HTTP 200
   on 3000/tcp - OWASP Juice Shop`; `HTTP 302 on 80/tcp`, with `Server: Apache/2.4.25
   (Debian)`, its technologies and the redirect to `login.php`, not followed), 32 ffuf
-  web paths (17 on `juice-shop.lab`, 15 on `dvwa.lab`), and two nuclei findings on
-  `dvwa.lab`. Four Juice Shop paths are raised by ffuf's path rules: `Web path
+  web paths (17 on `juice-shop.lab`, 15 on `dvwa.lab`), and one merged `PHP detected`
+  finding on `dvwa.lab` that lists nuclei's two PHP findings and cites httpx. Four Juice Shop paths are raised by ffuf's path rules: `Web path
   /metrics (HTTP 200)` is Medium (`exposed-metrics-endpoint`), and `Web path /ftp (HTTP
   200)`, `Web path /api-docs (HTTP 301)` and `Web path /api-docs/v1/openapi.json (HTTP
   200)` are Low (`exposed-file-share-directory`, `exposed-api-docs`); the other paths
