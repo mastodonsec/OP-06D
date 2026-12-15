@@ -174,6 +174,14 @@ subject, issuer, expiry and whether it is self-signed or does not match the
 name requested. A redirect is also described in the finding: "It redirects to
 login.php; the redirect was recorded, not followed."
 
+In the report, a port's finding (`HTTP <status> on <port>`) is never merged: it
+states the service's response, not one product. When other tools' findings of a
+product on the same host and port are merged, for example into `Apache HTTP Server
+<version> detected` or `PHP <version> detected`, and httpx's technologies name that
+product, the merged finding cites them under **Also seen by httpx** with the httpx
+finding's id, and the httpx finding is still reported on its own
+([Merged findings](operator-runbook.md#merged-findings)).
+
 Limitations notes from httpx:
 
 | Kind | When |

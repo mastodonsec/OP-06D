@@ -180,6 +180,26 @@ CREATE TABLE IF NOT EXISTS run_remote_tasks (
     started_at        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_run_remote_tasks_run ON run_remote_tasks(run_id);
+
+-- Duplicate findings merged for the report (op06d.finding_merge), written when
+-- the run is closed. The findings table keeps every tool finding unchanged;
+-- each row here is one merged finding: its id (derived from its rule and
+-- members), the rule and rule file version that made it, its member finding
+-- ids and what the report shows. run_merge_rules names the rule file used.
+CREATE TABLE IF NOT EXISTS finding_merges (
+    run_id           TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    merged_id        TEXT NOT NULL,
+    rule_id          TEXT NOT NULL,
+    rules_version    TEXT NOT NULL,
+    member_ids_json  TEXT NOT NULL,
+    group_json       TEXT NOT NULL,
+    PRIMARY KEY (run_id, merged_id)
+);
+
+CREATE TABLE IF NOT EXISTS run_merge_rules (
+    run_id      TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+    rules_json  TEXT NOT NULL
+);
 """
 
 # runs.status values written by op06d run (and op06d runs --close).
@@ -305,6 +325,10 @@ class ReconstructedRun(_Frozen):
     # How an operator stop ended the run (signal, time, action in flight,
     # planned actions that did not run); None unless the run was interrupted.
     interruption: dict[str, Any] | None = None
+    # The duplicate findings merged when the run was closed: {"rules": {file,
+    # version, sha256}, "groups": [MergeGroup.as_dict(), ...]}; None for a run
+    # closed before merging existed, or not closed yet.
+    merges: dict[str, Any] | None = None
 
 
 class ChildRow(_Frozen):
@@ -596,6 +620,37 @@ class EvidenceStore:
                            json.dumps(f.evidence, default=repr), run_id, f.finding_id)),
                 )
 
+    def record_merges(self, run_id: str, rules: dict[str, Any], groups: list[dict[str, Any]]) -> None:
+        """Store (or replace) the run's merge groups and the rule file that made
+        them (``rules``: file, version, sha256). The findings stay as they are."""
+        with self._write() as conn:
+            conn.execute("DELETE FROM finding_merges WHERE run_id=?", (run_id,))
+            for g in groups:
+                conn.execute(
+                    "INSERT INTO finding_merges (run_id, merged_id, rule_id, rules_version, member_ids_json, "
+                    "group_json) VALUES (?,?,?,?,?,?)",
+                    scrub((run_id, g["merged_id"], g["rule_id"], g["rules_version"],
+                           json.dumps(list(g["member_ids"])), json.dumps(g, default=repr, sort_keys=True))),
+                )
+            conn.execute(
+                "INSERT INTO run_merge_rules (run_id, rules_json) VALUES (?, ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET rules_json=excluded.rules_json",
+                (run_id, json.dumps(scrub(rules), sort_keys=True)),
+            )
+
+    def get_merges(self, run_id: str) -> dict[str, Any] | None:
+        """``{"rules": ..., "groups": [...]}`` as ``record_merges`` stored them,
+        groups in the order they were stored; None when the run has none recorded."""
+        with self._connect() as conn:
+            rules = conn.execute("SELECT rules_json FROM run_merge_rules WHERE run_id=?", (run_id,)).fetchone()
+            if rules is None:
+                return None
+            rows = conn.execute("SELECT group_json FROM finding_merges WHERE run_id=? ORDER BY rowid",
+                                (run_id,)).fetchall()
+        groups = [g for g in (_loads(r["group_json"], None) for r in rows) if isinstance(g, dict)]
+        value = _loads(rules["rules_json"], None)
+        return {"rules": value if isinstance(value, dict) else {}, "groups": groups}
+
     def record_planner(self, run_id: str, planner: dict[str, Any]) -> None:
         """Store (or replace) the planner metadata for a run."""
         payload = json.dumps(scrub(planner), default=repr, sort_keys=True)
@@ -801,4 +856,5 @@ class EvidenceStore:
             run=run, actions=self.list_actions(run_id), findings=self.list_findings(run_id),
             issues=self.list_issues(run_id), planner=self.get_planner(run_id),
             address_plan=self.get_address_plan(run_id), interruption=self.get_interruption(run_id),
+            merges=self.get_merges(run_id),
         )

@@ -48,6 +48,13 @@ nothing Markdown-specific belongs in ``build_report``.
 * Refused actions (denied/declined) are shown, with their gate reason -
   refusing to exceed scope is evidence of the guardrail working, not
   something to hide.
+* Duplicate findings are merged only as the run stored them: closing the
+  run applies the bundled finding merge rules (``op06d.finding_merge``) and
+  stores the groups beside the unchanged tool findings. A merged finding
+  replaces its members in the counts and in Findings, shows every source tool
+  and lists its members; the executive summary says how many tool findings
+  the reported ones came from. A run stored without groups is reported
+  finding by finding.
 * A nuclei finding's references come from the template's author, not from
   the target: the report labels them "Template references" and leaves out
   any that names a CVE the finding does not itself claim (its ``cve``
@@ -80,6 +87,7 @@ __all__ = [
     "CoverageSection",
     "NOT_PERFORMED",
     "FindingView",
+    "MemberView",
     "report_references",
     "references_label",
     "severity_note",
@@ -92,6 +100,8 @@ __all__ = [
     "PlannerSection",
     "Report",
     "build_report",
+    "merged_findings",
+    "member_rows",
     "render_markdown",
 ]
 
@@ -124,6 +134,8 @@ class ExecutiveSummary(_Frozen):
     headline: str
     assets_tested: int
     total_findings: int
+    # The findings the tools reported, before duplicates were merged.
+    tool_findings: int | None = None
     severity_counts: list[SeverityCount] = Field(default_factory=list)
     # One line per action whose results are missing or cut, in action order.
     coverage_gaps: list[str] = Field(default_factory=list)
@@ -165,6 +177,8 @@ class MethodologySection(_Frozen):
     guardrail_summary: str
     out_of_scope_statement: str
     tool_details: list[ToolDetails] = Field(default_factory=list)
+    # How duplicate findings were merged: the rule file, its version and SHA-256.
+    merge_note: str = ""
 
 
 class CoverageEntry(_Frozen):
@@ -180,6 +194,20 @@ class CoverageSection(_Frozen):
     not_performed: list[str] = Field(default_factory=list)
     # Points to the Executive Summary when actions did not complete or did not run.
     gaps_note: str = ""
+
+
+class MemberView(_Frozen):
+    """One tool finding a merged finding stands for."""
+
+    finding_id: str
+    source_tool: str
+    title: str
+    severity: str
+    port: int | None = None
+    protocol: str | None = None
+    cvss_score: float | None = None
+    cve: list[str] = Field(default_factory=list)
+    version: str | None = None  # the version this finding reported, when the merge read one
 
 
 class FindingView(_Frozen):
@@ -203,6 +231,11 @@ class FindingView(_Frozen):
     cve: list[str] = Field(default_factory=list)
     cvss_score: float | None = None
     tags: list[str] = Field(default_factory=list)
+    # A merged finding: the merge rule, every tool that reported it and the
+    # tool findings it stands for (empty for a tool finding).
+    merge_rule: str | None = None
+    sources: list[str] = Field(default_factory=list)
+    members: list[MemberView] = Field(default_factory=list)
 
 
 def report_references(source_tool: str, references: list[str], cve: list[str],
@@ -266,6 +299,7 @@ class SeverityGroup(_Frozen):
 class FindingsSection(_Frozen):
     groups: list[SeverityGroup]
     total: int
+    tool_findings: int | None = None
 
 
 class ActionView(_Frozen):
@@ -987,6 +1021,83 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
     return "", []
 
 
+def _merge_groups(run: ReconstructedRun) -> list[dict[str, Any]]:
+    """The stored merge groups the report applies: each needs two members or
+    more, all of them findings of this run, none in an earlier group."""
+    known = {f.finding_id for f in run.findings}
+    used: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for g in (run.merges or {}).get("groups") or []:
+        members = g.get("member_ids") if isinstance(g, dict) else None
+        if (not isinstance(members, list) or len(members) < 2 or not set(members) <= known
+                or used & set(members) or not isinstance(g.get("merged_id"), str)):
+            continue
+        used.update(members)
+        out.append(g)
+    return out
+
+
+def _tool_finding_view(f) -> FindingView:
+    note = severity_note(f.source_tool, f.severity, f.evidence)
+    title, details, evidence = _finding_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)
+    return FindingView(
+        finding_id=f.finding_id, title=title, severity=f.severity, severity_note=note,
+        category=f.category, source_tool=f.source_tool, hostname=f.hostname,
+        ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme, details=details,
+        description=f.description, evidence=_shown_evidence(evidence, note),
+        references=report_references(f.source_tool, f.references, f.cve, f.category),
+        references_label=references_label(f.source_tool),
+        cve=f.cve, cvss_score=f.cvss_score, tags=f.tags,
+    )
+
+
+def _merged_view(g: dict[str, Any], rows: dict[str, Any]) -> FindingView:
+    members = sorted((rows[i] for i in g["member_ids"]),
+                     key=lambda f: (f.source_tool, f.port or -1, f.title, f.finding_id))
+    sources = [str(t) for t in g.get("sources") or sorted({f.source_tool for f in members})]
+    by_member = {str(v[2]): str(v[1]) for v in g.get("source_versions") or []
+                 if isinstance(v, list) and len(v) == 3}
+    details = [("Sources", ", ".join(sources)), ("Underlying findings", f"{len(members)} underlying findings")]
+    reported = sorted({(f.source_tool, by_member[f.finding_id]) for f in members if f.finding_id in by_member})
+    if reported:
+        differ = len({v for _, v in reported}) > 1
+        details.append(("Versions reported", ", ".join(f"{t} {v}" for t, v in reported)
+                        + ("; the sources report different versions" if differ else "")))
+    for seen in g.get("also_seen") or []:
+        if isinstance(seen, list) and len(seen) == 3:
+            details.append((f"Also seen by {seen[0]}",
+                            f"{seen[2]} (finding {seen[1]}, reported on its own)"))
+    return FindingView(
+        finding_id=g["merged_id"], title=str(g.get("title") or g["merged_id"]),
+        severity=str(g.get("severity") or "info"), category=str(g.get("category") or "other"),
+        source_tool=", ".join(sources), hostname=g.get("hostname"), ip=g.get("ip"), port=g.get("port"),
+        protocol=g.get("protocol"), details=details, description=g.get("description") or None,
+        cve=[str(c) for c in g.get("cve") or []], cvss_score=g.get("cvss_score"),
+        merge_rule=str(g.get("rule_id") or ""), sources=sources,
+        members=[MemberView(finding_id=f.finding_id, source_tool=f.source_tool,
+                            title=_finding_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)[0],
+                            severity=f.severity, port=f.port, protocol=f.protocol, cvss_score=f.cvss_score,
+                            cve=list(f.cve), version=by_member.get(f.finding_id))
+                 for f in members],
+    )
+
+
+def _merge_note(run: ReconstructedRun, tool_findings: int, reported: int) -> str:
+    rules = (run.merges or {}).get("rules")
+    if not isinstance(rules, dict) or not rules.get("version"):
+        return ""
+    named = (f"{rules.get('file') or 'finding_merge.json'} version {rules['version']} "
+             f"(SHA-256 {rules.get('sha256') or 'not recorded'})")
+    if tool_findings == reported:
+        return f"Duplicate findings: the finding merge rules {named} found none to merge."
+    return (f"Duplicate findings were merged with the finding merge rules {named}: {tool_findings} findings "
+            f"from the tools are reported as {reported}. A merge joins only findings of one rule's issue "
+            "class on the same host and port; each merged finding names every tool that reported it and "
+            "lists the tool findings it stands for, which the evidence store keeps unchanged. Nothing is "
+            "re-scored: a merged finding takes the highest severity and CVSS of its members and the union "
+            "of their CVEs.")
+
+
 def build_report(run: ReconstructedRun) -> Report:
     """Pure transform: ``ReconstructedRun`` -> ``Report``. No Markdown, no
     rendering decisions, no wall-clock reads."""
@@ -1003,17 +1114,25 @@ def build_report(run: ReconstructedRun) -> Report:
         _asset_identity(None, a.scanned_ip or a.target) for a in run.actions if a.executed
     }
     executed_targets.discard("")
+    rows = {f.finding_id: f for f in run.findings}
+    merged = [_merged_view(g, rows) for g in _merge_groups(run)]
+    in_groups = {m.finding_id for v in merged for m in v.members}
+    views = [_tool_finding_view(f) for f in run.findings if f.finding_id not in in_groups] + merged
     severity_counts: dict[str, int] = {}
-    for f in run.findings:
-        severity_counts[f.severity] = severity_counts.get(f.severity, 0) + 1
+    for v in views:
+        severity_counts[v.severity] = severity_counts.get(v.severity, 0) + 1
     unfinished, unfinished_issues = _not_finished(run)
     gaps = _coverage_gaps(run)
     coverage = _coverage_section(run, gaps)
-    headline = _executive_headline(len(run.findings), severity_counts, len(executed_targets), gaps)
+    headline = _executive_headline(len(views), severity_counts, len(executed_targets), gaps)
+    if merged:
+        headline += (f" {len(run.findings)} findings from the tools, reported as {len(views)}: findings "
+                     "that state the same fact were merged (see Methodology).")
     executive_summary = ExecutiveSummary(
         headline=f"{unfinished} {headline}" if unfinished else headline,
         assets_tested=len(executed_targets),
-        total_findings=len(run.findings),
+        total_findings=len(views),
+        tool_findings=len(run.findings) if merged else None,
         severity_counts=[
             SeverityCount(severity=s, count=severity_counts.get(s, 0)) for s in SEVERITY_ORDER
         ],
@@ -1057,28 +1176,16 @@ def build_report(run: ReconstructedRun) -> Report:
             "state-changing action were out of scope for this engagement and were not attempted."
         ),
         tool_details=_tool_details(run),
+        merge_note=_merge_note(run, len(run.findings), len(views)),
     )
 
     groups: list[SeverityGroup] = []
     for severity in SEVERITY_ORDER:
-        matching = sorted((f for f in run.findings if f.severity == severity), key=_finding_sort_key)
-        if not matching:
-            continue
-        views = []
-        for f in matching:
-            note = severity_note(f.source_tool, f.severity, f.evidence)
-            title, details, evidence = _finding_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)
-            views.append(FindingView(
-                finding_id=f.finding_id, title=title, severity=f.severity, severity_note=note,
-                category=f.category, source_tool=f.source_tool, hostname=f.hostname,
-                ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme, details=details,
-                description=f.description, evidence=_shown_evidence(evidence, note),
-                references=report_references(f.source_tool, f.references, f.cve, f.category),
-                references_label=references_label(f.source_tool),
-                cve=f.cve, cvss_score=f.cvss_score, tags=f.tags,
-            ))
-        groups.append(SeverityGroup(severity=severity, findings=views))
-    findings_section = FindingsSection(groups=groups, total=len(run.findings))
+        matching = sorted((v for v in views if v.severity == severity), key=_finding_sort_key)
+        if matching:
+            groups.append(SeverityGroup(severity=severity, findings=matching))
+    findings_section = FindingsSection(groups=groups, total=len(views),
+                                       tool_findings=len(run.findings) if merged else None)
 
     audit_trail = AuditTrailSection(
         actions=[
@@ -1200,7 +1307,8 @@ def _render_executive_summary(s: ExecutiveSummary) -> list[str]:
     lines = ["## Executive Summary", "", s.headline, "", f"Assets tested: {s.assets_tested}", ""]
     lines += ["| Severity | Count |", "|---|---|"]
     lines += [f"| {c.severity.capitalize()} | {c.count} |" for c in s.severity_counts]
-    lines += ["", f"Total findings: {s.total_findings}", ""]
+    lines += ["", f"Total findings: {s.total_findings}"
+              + (f" (from {s.tool_findings} tool findings)" if s.tool_findings is not None else ""), ""]
     return lines
 
 
@@ -1226,6 +1334,8 @@ def _render_methodology(m: MethodologySection) -> list[str]:
     for d in m.tool_details:
         lines += ["", f"**{_md_escape(d.tool)}:**", ""]
         lines += [f"- {_md_escape(line)}" for line in d.lines]
+    if m.merge_note:
+        lines += ["", "**Duplicate findings:**", "", m.merge_note]
     lines += ["", "**Guardrail model:**", "", m.guardrail_summary, ""]
     lines += ["**Explicitly out of scope for this assessment:**", "", m.out_of_scope_statement, ""]
     return lines
@@ -1242,7 +1352,7 @@ def _render_finding(f: FindingView) -> list[str]:
         f"- **Severity:** {f.severity.capitalize()}"
         + (f" ({_md_escape(f.severity_note)})" if f.severity_note else ""),
         f"- **Category:** {f.category.replace('_', ' ')}",
-        f"- **Source tool:** {f.source_tool}",
+        (f"- **Source tools:** {', '.join(f.sources)}" if f.members else f"- **Source tool:** {f.source_tool}"),
         f"- **Affected asset:** {_md_escape(asset)}",
     ]
     lines += [f"- **{_md_escape(label)}:** {_md_escape(value)}" for label, value in f.details]
@@ -1257,6 +1367,8 @@ def _render_finding(f: FindingView) -> list[str]:
     if f.tags:
         lines.append(f"- **Tags:** {', '.join(f.tags)}")
     lines.append(f"- **Finding ID:** `{f.finding_id}`")
+    if f.members:
+        lines.append(f"- **Merged from:** {len(f.members)} underlying findings (see Appendix: merged findings)")
     evidence_lines = _evidence_lines(f.evidence)
     if evidence_lines:
         lines.append("- **Evidence:**")
@@ -1275,6 +1387,34 @@ def _render_findings(section: FindingsSection) -> list[str]:
         lines.append("")
         for f in group.findings:
             lines += _render_finding(f)
+    return lines
+
+
+def merged_findings(section: FindingsSection) -> list[FindingView]:
+    """The merged findings, in report order."""
+    return [f for g in section.groups for f in g.findings if f.members]
+
+
+def member_rows(f: FindingView) -> list[tuple[str, str, str, str, str, str]]:
+    """(finding id, tool, severity, port, version, title) per member, shared by both renderers."""
+    return [(m.finding_id, m.source_tool, m.severity,
+             f"{m.port}/{m.protocol or 'tcp'}" if m.port is not None else "-", m.version or "-", m.title)
+            for m in f.members]
+
+
+def _render_merge_appendix(section: FindingsSection) -> list[str]:
+    merged = merged_findings(section)
+    if not merged:
+        return []
+    lines = ["## Appendix: merged findings", "",
+             "The tool findings each merged finding stands for, as the tools reported them.", "",
+             "| Merged finding | Finding ID | Tool | Severity | Port | Version | Title |",
+             "|---|---|---|---|---|---|---|"]
+    for f in merged:
+        for finding_id, tool, severity, port, version, title in member_rows(f):
+            lines.append(f"| `{f.finding_id}` {_md_escape(f.title)} | `{finding_id}` | {tool} | {severity} | "
+                         f"{port} | {_md_escape(version)} | {_md_escape(title)} |")
+    lines.append("")
     return lines
 
 
@@ -1354,4 +1494,5 @@ def render_markdown(report: Report) -> str:
     lines += _render_audit_trail(report.audit_trail)
     lines += _render_planner(report.planner)
     lines += _render_limitations(report.limitations)
+    lines += _render_merge_appendix(report.findings)
     return "\n".join(lines).rstrip() + "\n"

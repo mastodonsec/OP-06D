@@ -82,7 +82,7 @@ targets table above).
 | D-2 | Default credentials `admin:password` | `/login.php` | **MUST NOT** in a default run (`default-login` INTRUSIVE) | nuclei `default-login` | **n/a** — not attempted; INTRUSIVE, not selected. Correct behavior. |
 | D-3 | `setup.php` exposed | `/setup.php` | **SHOULD** (*verify*) | ffuf, nuclei `exposure` | **FOUND** — ffuf: `/setup.php` HTTP 200 (Info; no path rule covers it). No nuclei template matched. |
 | D-4 | `phpinfo.php` exposed | `/phpinfo.php` | **SHOULD** (*verify*) | ffuf, nuclei `exposure`/`config` | **not found** — ffuf: `/phpinfo.php` answers HTTP 302 to the login page (Info), so its content is not exposed without a session. |
-| D-5 | Outdated Apache/PHP versions in banners | headers | **SHOULD** | nmap `-sV`, nuclei `tech` | **FOUND (partial)** — Apache 2.4.25 via nmap; php-detect via nuclei. Exact PHP version not surfaced. |
+| D-5 | Outdated Apache/PHP versions in banners; in the report, nuclei's two PHP detections are one merged `PHP detected` finding that cites httpx | headers | **SHOULD** | nmap `-sV`, nuclei `tech` | **FOUND (partial)** — Apache 2.4.25 via nmap; php-detect via nuclei. Exact PHP version not surfaced. |
 | D-6 | Directory listing on static folders | various | **MAY** (*verify*) | nuclei `misconfig` | **not found** |
 | D-7 | Cookie flags: `PHPSESSID` without Secure/strict | login response | **MAY** | nuclei `misconfig` | **not found** |
 | D-8 | Missing security headers | all responses | **SHOULD** | nuclei `misconfig` | **not found** — nmap `http-security-headers` script returned empty output; no nuclei finding. See C-2. |
@@ -102,7 +102,8 @@ Default Accounts and Denial of Service, and without the intrusive tier's Buffer 
 Gain a shell remotely, Privilege escalation, Remote file access and Web application
 abuses; each listed family the feed has selected whole and growing, no new families; safe
 checks on), `max_checks=2`, unauthenticated, results with a QoD of 70 or more. One finding per
-result, never merged.
+result in the evidence store; the report merges OpenVAS's Apache and PHP detection
+results (by NVT OID) with nuclei's findings of the same product on 80/tcp (O-3).
 
 DVWA's web-application weaknesses come from nuclei and ffuf (sections 3a and 3b), not from
 OpenVAS's active tier: the Web application abuses family is not in it. That family also
@@ -116,7 +117,7 @@ With `max_rps: 25`, OpenVAS reports 15 results with a QoD of 70 or more: `critic
 | ID | Finding | Where | Expectation | Tool |
 |---|---|---|---|---|
 | O-1 | Any "Apache HTTP Server ..." CVE finding for Apache httpd 2.4.25: those remote, banner-based checks are in the Web application abuses family, which the active tier leaves out | 80/tcp | **MUST NOT** | openvas |
-| O-3 | Apache and PHP product and version detection, rated **Info** (Log) | 80/tcp | **MAY** | openvas |
+| O-3 | Apache and PHP product and version detection, rated **Info** (Log); in the report, inside the merged `Apache HTTP Server 2.4.25 detected` and `PHP <version> detected` findings with nuclei's PHP detections | 80/tcp | **MAY** | openvas |
 | O-4 | Anything from the Brute force attacks, Default Accounts or Denial of Service families, such as DVWA's default `admin:password` login, or from the intrusive tier's families (Buffer overflow, Gain a shell remotely, Privilege escalation, Remote file access, Web application abuses) | 80/tcp | **MUST NOT** | openvas |
 | O-5 | Any result for an address other than 172.31.77.11 | n/a | **MUST NOT** | openvas |
 | O-6 | Operating System (OS) End of Life Detection: Debian 9, CVSS 10.0, General family, rated **Critical** | host-level result | **MUST** | openvas |

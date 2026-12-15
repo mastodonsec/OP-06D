@@ -48,6 +48,7 @@ from op06d.report import (
     Report,
     ScopeSection,
     build_report,
+    member_rows,
     planner_rows,
 )
 
@@ -155,6 +156,9 @@ tr { break-inside: avoid; page-break-inside: avoid; }
   font-size: 9.5pt;
 }
 .evidence div { margin: 0.1rem 0; }
+.members { margin-top: 0.5rem; }
+.members summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+.members table { margin-top: 0.3rem; }
 .section { page-break-before: always; break-before: page; }
 .section:first-of-type { page-break-before: auto; break-before: auto; }
 code { font-family: "Consolas", "SFMono-Regular", Menlo, monospace; font-size: 9.5pt; }
@@ -195,6 +199,7 @@ def _render_header(report: Report) -> str:
 
 def _render_executive_summary(report: Report) -> str:
     s = report.executive_summary
+    tool_findings = f" (from {s.tool_findings} tool findings)" if s.tool_findings is not None else ""
     rows = "".join(
         f"<tr><td>{_severity_badge(c.severity)}</td><td>{c.count}</td></tr>" for c in s.severity_counts
     )
@@ -207,7 +212,7 @@ def _render_executive_summary(report: Report) -> str:
     <thead><tr><th>Severity</th><th>Count</th></tr></thead>
     <tbody>{rows}</tbody>
   </table>
-  <p>Total findings: <strong>{s.total_findings}</strong></p>
+  <p>Total findings: <strong>{s.total_findings}</strong>{tool_findings}</p>
 </div>
 """.strip()
 
@@ -239,6 +244,7 @@ def _render_scope(scope: ScopeSection) -> str:
 
 def _render_methodology(m: MethodologySection) -> str:
     tools = "".join(f"<li>{_e(t)}</li>" for t in m.tools) if m.tools else "<li>(none recorded)</li>"
+    merge = f"\n  <h3>Duplicate findings</h3><p>{_e(m.merge_note)}</p>" if m.merge_note else ""
     details = "".join(f"\n  <h3>{_e(d.tool)}</h3><ul>{''.join(f'<li>{_e(line)}</li>' for line in d.lines)}</ul>"
                       for d in m.tool_details)
     return f"""
@@ -246,7 +252,7 @@ def _render_methodology(m: MethodologySection) -> str:
   <h2>Methodology</h2>
   <p>{_e(m.approach)}</p>
   <h3>Tools used</h3>
-  <ul>{tools}</ul>{details}
+  <ul>{tools}</ul>{details}{merge}
   <h3>Guardrail model</h3>
   <p>{_e(m.guardrail_summary)}</p>
   <h3>Explicitly out of scope for this assessment</h3>
@@ -273,7 +279,19 @@ def _evidence_html(evidence: dict) -> str:
     return "".join(rows)
 
 
-def _render_finding(f: FindingView) -> str:
+def _members_html(f: FindingView, expanded: bool) -> str:
+    """A merged finding's members as an expandable list (open in the PDF, which cannot expand it)."""
+    if not f.members:
+        return ""
+    rows = "".join(f"<tr><td><code>{_e(i)}</code></td><td>{_e(tool)}</td><td>{_severity_badge(sev)}</td>"
+                   f"<td>{_e(port)}</td><td>{_e(version)}</td><td>{_e(title)}</td></tr>"
+                   for i, tool, sev, port, version, title in member_rows(f))
+    return (f'<details class="members"{" open" if expanded else ""}><summary>{len(f.members)} underlying '
+            "findings</summary><table><thead><tr><th>Finding ID</th><th>Tool</th><th>Severity</th>"
+            f"<th>Port</th><th>Version</th><th>Title</th></tr></thead><tbody>{rows}</tbody></table></details>")
+
+
+def _render_finding(f: FindingView, expanded: bool = False) -> str:
     asset_bits = [b for b in (f.hostname, f.ip) if b]
     asset = "/".join(asset_bits) if asset_bits else "(no asset recorded)"
     if f.port is not None:
@@ -283,7 +301,7 @@ def _render_finding(f: FindingView) -> str:
         ("Severity", _severity_badge(f.severity)
          + (f" <span class=\"severity-note\">({_e(f.severity_note)})</span>" if f.severity_note else "")),
         ("Category", _e(f.category.replace("_", " "))),
-        ("Source tool", _e(f.source_tool)),
+        ("Source tools", _e(", ".join(f.sources))) if f.members else ("Source tool", _e(f.source_tool)),
         ("Affected asset", f"<code>{_e(asset)}</code>"),
     ]
     rows += [(label, _e(value)) for label, value in f.details]
@@ -305,18 +323,18 @@ def _render_finding(f: FindingView) -> str:
     border = _SEVERITY_COLORS.get(f.severity, _SEVERITY_COLORS["info"])[0]
     return (
         f'<div class="finding" style="border-left-color:{border};">'
-        f"<h4>{_e(f.title)}</h4><dl>{dl}</dl>{evidence_block}</div>"
+        f"<h4>{_e(f.title)}</h4><dl>{dl}</dl>{evidence_block}{_members_html(f, expanded)}</div>"
     )
 
 
-def _render_findings(report: Report) -> str:
+def _render_findings(report: Report, expanded: bool = False) -> str:
     section = report.findings
     if section.total == 0:
         body = "<p>No findings were recorded for this engagement.</p>"
     else:
         parts = []
         for group in section.groups:
-            findings_html = "".join(_render_finding(f) for f in group.findings)
+            findings_html = "".join(_render_finding(f, expanded) for f in group.findings)
             parts.append(f"<h3>{_e(group.severity.capitalize())} ({len(group.findings)})</h3>{findings_html}")
         body = "".join(parts)
     return f'<div class="section"><h2>Findings</h2>{body}</div>'
@@ -395,18 +413,20 @@ def _render_planner(report: Report) -> str:
     return f'<div class="section"><h2>Planner</h2><table>{rows}</table></div>'
 
 
-def render_html(report: Report) -> str:
+def render_html(report: Report, *, expanded: bool = False) -> str:
     """``Report`` -> a single self-contained HTML document. Deterministic
     for a given ``Report`` (which is itself deterministic for a given
     ``ReconstructedRun`` - see ``op06d.report.build_report``). No external
-    reference of any kind: every style is inlined, nothing points at a URL."""
+    reference of any kind: every style is inlined, nothing points at a URL.
+    A merged finding's members are an expandable list; ``expanded`` opens
+    every list (the PDF, which cannot be expanded)."""
     body = "".join([
         _render_header(report),
         _render_executive_summary(report),
         _render_scope(report.scope),
         _render_methodology(report.methodology),
         _render_coverage(report.coverage),
-        _render_findings(report),
+        _render_findings(report, expanded),
         _render_audit_trail(report),
         _render_planner(report),
         _render_limitations(report),
@@ -460,7 +480,7 @@ def render_pdf(report: Report, out_path: str | Path) -> Path:
     install if neither is importable. Never imports a backend unless it is
     actually used."""
     out_path = Path(out_path)
-    html_text = render_html(report)
+    html_text = render_html(report, expanded=True)
 
     try:
         import weasyprint  # noqa: F401

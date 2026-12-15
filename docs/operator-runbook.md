@@ -811,12 +811,14 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
+| `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 2)` ([Merged findings](#merged-findings)) |
 | `report` | the report written (HTML, and PDF if asked for) |
 
 Every line except `plan`, the run brief, `start`, `running`, the approval request and `report` is an
 audit log entry as it is written, with that entry's time; the finding counts on a
 `done` line come from the normalized results, before the run-end rating of web
-services served over HTTP without TLS; the summary shows the rated counts. Text from targets and from the model
+services served over HTTP without TLS and before duplicate findings are merged; the
+summary shows the counts the report shows, rated and merged. Text from targets and from the model
 is shown without control characters or terminal escape sequences, long values are
 cut short with `...`, and secrets are redacted as in the audit log. Colour is used
 only when the output is a terminal and `NO_COLOR` is not set; lines are never
@@ -1051,6 +1053,7 @@ The events, in the order a run writes them:
 | `run_interrupted` | a stop closed the run as `interrupted` |
 | `run_failed` | an internal error closed the run as `failed`: the error class and a one-line message |
 | `run_recovered` | `op06d runs --close` closed a run left `running` as `crashed`: how it was confirmed and, for each tool process recorded for the run, whether it was stopped |
+| `findings_merged` | the run is closed (on every exit path, and by `op06d runs --close`), before the audit log hash is taken: `rules` (the rule file's `file`, `version` and `sha256`), `tool_findings`, `reported_findings` and `groups`, each with its `merged_id`, `rule_id` and `member_ids`; one entry per close, also when nothing was merged |
 
 An allowed action and its result, from the lab:
 
@@ -1379,7 +1382,8 @@ After `close` (or with `--yes`):
    recorded one before its process died, that earlier stop or internal failure
    (`before`).
 3. The run is closed as `crashed` with the audit log hash, the severity rules are
-   applied as for any other run, and the HTML report is written to the store's
+   applied and duplicate findings merged as for any other run (a `findings_merged`
+   audit entry follows `run_recovered`), and the HTML report is written to the store's
    directory, or to the directory given with `--out` (for example
    `--out /out/recovered`).
 
@@ -1421,8 +1425,9 @@ record.
 | `out/audit/<engagement>.audit.jsonl` | the audit log: every decision, approval and executed action, hash-chained |
 
 Read the report's Executive Summary first: it gives the finding count, the highest
-severity rated and, when an action's results are missing or cut, a "Coverage is
-incomplete" sentence. Then read Assessment coverage, for what was and was not
+severity rated, when duplicates were merged how many findings the tools reported (for
+example `38 findings from the tools, reported as 37`) and, when an action's results
+are missing or cut, a "Coverage is incomplete" sentence. Then read Assessment coverage, for what was and was not
 assessed, and Limitations & Notes
 ([Read Limitations before calling a target clean](#read-limitations-before-calling-a-target-clean)).
 
@@ -1742,6 +1747,63 @@ and a link that names a CVE the finding does not claim is left out of the report
 detection finding does not read as a vulnerability. The evidence store keeps the full
 list
 ([nuclei-tool.md](nuclei-tool.md#references-in-the-report)).
+
+### Merged findings
+
+One product often reaches the tools several times: nmap, nuclei and OpenVAS each
+identify the web server or PHP on a port, and OpenVAS reports one version check per
+vulnerability fixed in a later release. When the run is closed, OP-06D merges such
+findings with its bundled rule file,
+[`finding_merge.json`](../src/op06d/finding_merge.json):
+
+- **The same product from several tools** (rule kind `same_product`): findings that
+  identify one product on the same host and port become one finding titled, for
+  example, `Apache HTTP Server 2.4.25 detected`. The product is keyed on its CPE
+  vendor and product (part `a`, else `o`): nmap's confirmed service CPE, the `CPE:`
+  line of the OpenVAS detection results the rule names by NVT OID, and the nuclei
+  templates and `tech-detect` matches the rule maps to a CPE. OpenVAS banner results
+  (`HTTP Server type and version`, `HTTP Server Banner Enumeration`, by OID) join only
+  when their banner names the product. The file's product table lists CPE aliases
+  (for example nginx under `f5`, `nginx` and `igor_sysoev`) and the product-specific
+  matches for tools that give no CPE, such as nuclei `php-detect`; a CPE not in the
+  table still merges on its own vendor and product. Results on `general/tcp` merge
+  per host, never with a port's findings.
+- **Version checks of one product within one tool** (`version_check`): OpenVAS
+  results that compare the same installed version of one product on the same host
+  and port become one finding titled, for example, `Outdated Apache HTTP Server
+  2.4.25`, with the union of their CVEs. These are matched by name, anchored on the
+  product's CPE when the detection text names one.
+
+When the tools report different versions of the product, the title names none and
+**Versions reported** shows each tool's version, for example `nmap 7.4p1, openvas
+7.9p1; the sources report different versions`; OP-06D does not choose between them.
+
+httpx's per-service finding (`HTTP <status> on <port>`) is never merged: it states
+the service's response, not one product. When its technologies name the merged
+product, the merged finding cites it under **Also seen by httpx** (the technology
+and the httpx finding id), and the httpx finding is still reported on its own.
+
+A merged finding has the highest severity and CVSS of its members, never a new
+score. Its **Source tools** line names the tools, **Underlying findings** says how
+many tool findings it stands for, and an expandable list (open in the PDF) gives
+each one: finding id, tool, severity, port, version and title. The Executive Summary,
+its severity counts and the run's summary count a merged finding once; the Executive
+Summary says how many findings the tools reported (`Total findings: 37 (from 38 tool
+findings)`). Methodology names the rule file, its
+version and its SHA-256 under **Duplicate findings**.
+
+A merge never joins findings of two rules, two hosts or two ports, and never a
+finding the severity mapping rated, which carries an issue of its own: the
+`Served over HTTP without TLS` port finding stays separate even when its nmap
+service is the merged web server. ffuf paths, OpenVAS results without a rule (such as
+`OS End Of Life Detection` and `Cleartext Transmission of Sensitive Information via
+HTTP`) and every other finding are reported as before. A finding that two rules could
+take joins neither, so the result does not depend on the order of the rules. The
+evidence store keeps every tool finding unchanged; the merge groups
+are stored beside them, and the `findings_merged` audit entry records each group's
+rule and member finding ids. `op06d report` renders a run with the groups stored when
+it was closed; a run closed without them is rendered finding by finding. If the
+bundled rule file is missing or does not load, `op06d run` refuses to start.
 
 ### Review and keep
 

@@ -9,3 +9,5 @@ lab/redirect/** text eol=lf
 # The bundled ffuf wordlists are byte-for-byte SecLists files whose sha256 is
 # pinned in the ffuf plugin: no line-ending conversion on any checkout.
 src/op06d/plugins/ffuf_wordlists/* -text
+# The report names the finding merge rules' SHA-256: the same bytes on every checkout.
+src/op06d/finding_merge.json text eol=lf

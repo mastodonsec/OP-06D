@@ -220,7 +220,7 @@ def test_fixed_planner_stream_has_every_event_in_order(tmp_path):
         ("gate", "denied"),
         # the hostile error text trips the sanitizer: its injection_flag entry is a line too
         ("gate", "allowed"), ("start", "started"), ("flag", "flagged"), ("error", "tool_error"),
-        ("report", None),
+        ("merge", "merged"), ("report", None),
     ]
     assert "\x1b" not in _text(stream)
     brief = _brief(stream)
@@ -236,7 +236,9 @@ def test_fixed_planner_stream_has_every_event_in_order(tmp_path):
     assert re.search(r"done     \[1/3\] nmap ok \d+s findings: info=1$", lines[5])
     assert f"[2/3] DENIED nmap {OUT}:" in lines[6]
     assert re.search(r"error    \[3/3\] nmap timeout \d+s$", lines[10])
-    assert lines[11].endswith(str(summary.report_html_path))
+    assert lines[11].endswith("merge    1 findings from the tools, reported as 1 (0 merged finding(s), "
+                              "finding_merge.json version 2)")
+    assert lines[12].endswith(str(summary.report_html_path))
 
 
 def test_llm_planner_stream_has_every_event_in_order(tmp_path):
@@ -252,7 +254,7 @@ def test_llm_planner_stream_has_every_event_in_order(tmp_path):
         ("propose", "proposed"), ("repeat", "repeat_refused"),
         ("planner", "objective_met"),
         ("end", "objective_met"),
-        ("report", None),
+        ("merge", "merged"), ("report", None),
     ]
     text = _text(stream)
     assert "model=local/" in text.splitlines()[0] and "max_iterations=" in text.splitlines()[0]
@@ -271,7 +273,7 @@ def test_heartbeat_fires_while_a_tool_runs(tmp_path):
     assert len(beats) >= 3
     assert kinds.index("start") < kinds.index("running") < kinds.index("done")
     assert all(ev.text.startswith("[1/1] nmap still running (") for ev in beats)
-    assert kinds.count("running") == len(beats) and kinds[-2:] == ["done", "report"]
+    assert kinds.count("running") == len(beats) and kinds[-3:] == ["done", "merge", "report"]
 
 
 def test_no_line_and_no_heartbeat_while_an_approval_prompt_waits(tmp_path):
@@ -525,7 +527,8 @@ def test_jsonl_prints_one_json_object_per_event(tmp_path, monkeypatch, capsys):
     assert [e["line_no"] for e in brief] == list(range(1, len(brief) + 1))
     events = [e for e in every if e not in brief]
     assert [e["kind"] for e in events] == ["run", "plan", "brief", "gate", "start", "done", "gate", "start",
-                                           "done", "gate", "start", "done", "gate", "start", "done", "report"]
+                                           "done", "gate", "start", "done", "gate", "start", "done", "merge",
+                                           "report"]
     # httpx's start line names the ports it was given (nmap found 80 open), not "defaults"
     assert events[7]["tool"] == "httpx" and events[7]["text"].endswith(" open_tcp_ports=80 risk=ACTIVE_RECON")
     # ffuf's names the HTTP(S) services it was given (httpx confirmed http on 80)
@@ -549,8 +552,8 @@ def test_interrupted_run_stream_shows_the_stop_and_the_close(tmp_path, capfd):
     assert summary.status == "interrupted"
     _check_against_audit(summary, stream)
     kinds = [(ev.kind, ev.outcome) for ev in stream.events]
-    assert kinds[-5:] == [("gate", "allowed"), ("start", "started"), ("stop", "interrupted"),
-                          ("stop", "interrupted"), ("report", None)]
+    assert kinds[-6:] == [("gate", "allowed"), ("start", "started"), ("stop", "interrupted"),
+                          ("stop", "interrupted"), ("merge", "merged"), ("report", None)]
     text = _text(stream)
     assert "stop     [2/3] nmap 203.0.113.5: stopped by SIGINT while running; partial output discarded" in text
     assert "run stopped by SIGINT; closing it as interrupted; stopped: nmap 203.0.113.5; not run: 1" in text

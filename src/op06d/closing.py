@@ -8,10 +8,14 @@ process alive (finished, stopped, EXIT at the brief, an internal error), and by
 1. the nmap severity rules (``apply_nmap_severity_rules``) on the run's
    findings as the evidence store holds them (one per finding_id), nmap and
    nuclei together; only the findings they change are written back;
-2. the run's status, which ``settle`` may still change (``op06d run`` uses it
+2. the duplicate findings merged for the report (``op06d.finding_merge``):
+   the groups are stored beside the findings, which stay unchanged
+   (``EvidenceStore.record_merges``), and one ``findings_merged`` audit entry
+   records the rule file and every group;
+3. the run's status, which ``settle`` may still change (``op06d run`` uses it
    for a stop that arrives during the closing steps);
-3. the audit log's SHA-256 and the run's end (``EvidenceStore.finish_run``);
-4. the report: HTML first, then PDF if asked (a missing PDF backend is a
+4. the audit log's SHA-256 and the run's end (``EvidenceStore.finish_run``);
+5. the report: HTML first, then PDF if asked (a missing PDF backend is a
    warning, not a failure).
 
 Calling it on a run that is already closed changes nothing.
@@ -24,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from op06d.audit import EVENT_FINDINGS_MERGED, AuditLog
 from op06d.evidence import STATUS_RUNNING, EvidenceError, EvidenceStore, FindingRow, RunRow
 from op06d.normalize import (
     Asset,
@@ -34,6 +39,7 @@ from op06d.normalize import (
     SeverityMapping,
     apply_nmap_severity_rules,
 )
+from op06d.finding_merge import MergeRules, load_finding_merge, merge_findings
 from op06d.report import build_report
 from op06d.report_render import NoPdfBackendAvailable, render_html, render_pdf
 
@@ -83,6 +89,23 @@ def _settle_findings(store: EvidenceStore, run: RunRow, mapping: SeverityMapping
         store.update_findings(run.run_id, changed)
 
 
+def _merge_findings(store: EvidenceStore, run: RunRow, rules: MergeRules, log: Any) -> None:
+    findings = store.list_findings(run.run_id)
+    groups = merge_findings(findings, rules)
+    reported = len(findings) - sum(len(g.member_ids) for g in groups) + len(groups)
+    store.record_merges(run.run_id, rules.as_dict(), [g.as_dict() for g in groups])
+    audit = log if isinstance(log, AuditLog) else AuditLog(Path(log), run.engagement)
+    audit.record(
+        EVENT_FINDINGS_MERGED, tool="report",
+        parameters={"run_id": run.run_id, "rules": rules.as_dict(), "tool_findings": len(findings),
+                    "reported_findings": reported,
+                    "groups": [{"merged_id": g.merged_id, "rule_id": g.rule_id, "member_ids": list(g.member_ids)}
+                               for g in groups]},
+        reason=f"{len(findings)} findings from the tools, reported as {reported} "
+               f"({len(groups)} merged finding(s), {rules.file} version {rules.version})",
+    )
+
+
 def close_run(
     store: EvidenceStore,
     run_id: str,
@@ -94,10 +117,13 @@ def close_run(
     formats: Sequence[str] = ("html",),
     activity: Any = None,
     settle: Callable[[str], str] | None = None,
+    merge_rules: MergeRules | None = None,
 ) -> ClosedRun:
     """Rate, close and report run ``run_id`` with ``status``. ``log`` is the
     run's ``AuditLog`` or the path of its audit log. ``settle(status)``, called
     just before the audit log hash is taken, returns the status to close with.
+    ``merge_rules`` (default: the bundled ``finding_merge.json``) merges
+    duplicate findings for the report.
     A run that is already closed (it has an end time and is not ``running``)
     is returned as it is: nothing is applied, written or rendered."""
     out_dir = Path(out_dir)
@@ -113,6 +139,7 @@ def close_run(
         )
 
     _settle_findings(store, run, severity_mapping)
+    _merge_findings(store, run, merge_rules if merge_rules is not None else load_finding_merge(), log)
     if settle is not None:
         status = settle(status)
     log_path = Path(getattr(log, "path", log))
@@ -121,7 +148,8 @@ def close_run(
 
     report = build_report(store.reconstruct_run(run_id))
     # The store keeps one row per finding_id, so two actions that find the same
-    # thing count once: the counts are the ones the report renders.
+    # thing count once, and a merged finding counts once: the counts are the
+    # ones the report renders.
     counts = {c.severity: c.count for c in report.executive_summary.severity_counts if c.count}
     # HTML first: on a stop it is written well inside docker stop's grace period.
     out_dir.mkdir(parents=True, exist_ok=True)

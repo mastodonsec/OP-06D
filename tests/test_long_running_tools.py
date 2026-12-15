@@ -624,9 +624,9 @@ def test_an_operator_stop_ends_the_run_interrupted_with_partial_results(monkeypa
     events = read_log(summary.audit_log_path)
     kinds = [e.event for e in events]
     tail = kinds[kinds.index("scan_started"):]
-    assert tail[-3:] == ["scan_stopped", "action_executed", "run_interrupted"], tail
-    assert set(tail[1:-3]) == {"scan_progress"}
-    interrupted = events[-1]
+    assert tail[-4:] == ["scan_stopped", "action_executed", "run_interrupted", "findings_merged"], tail
+    assert set(tail[1:-4]) == {"scan_progress"}
+    interrupted = events[-2]
     assert interrupted.parameters["in_flight"] is None and interrupted.parameters["not_run"] == []
     with closing(sqlite3.connect(tmp_path / "out" / "evidence.db")) as conn:
         tags = [json.loads(t) for (t,) in conn.execute("SELECT tags_json FROM findings")]
@@ -705,8 +705,8 @@ def test_runs_close_stops_a_remote_task_a_crashed_run_left(monkeypatch, tmp_path
     assert f"remote task {fake.NAME} task-0001: stopped" in out
     assert service.tasks["task-0001"].state == "Stopped"
     events = read_log(next((tmp_path / "out" / "audit").glob("*.jsonl")))
-    recovered = events[-1]
-    assert recovered.event == "run_recovered"
+    recovered, merged = events[-2:]
+    assert recovered.event == "run_recovered" and merged.event == "findings_merged"
     assert recovered.parameters["remote_tasks"][0]["stopped"] == "stopped"
     assert recovered.parameters["remote_tasks"][0]["task_id"] == "task-0001"
     text = _report(tmp_path)
@@ -744,7 +744,8 @@ def test_audit_verifies_after_a_full_a_stopped_and_a_recovered_run(monkeypatch, 
     run_id = _crashed(monkeypatch, tmp_path / "rec", service)
     fake.SERVICES[fake.ENDPOINT] = service
     assert _close(tmp_path / "rec", run_id) == 0
-    assert read_log(next((tmp_path / "rec" / "out" / "audit").glob("*.jsonl")))[-1].event == "run_recovered"
+    events = read_log(next((tmp_path / "rec" / "out" / "audit").glob("*.jsonl")))
+    assert [e.event for e in events[-2:]] == ["run_recovered", "findings_merged"]
 
 
 # --- a stop the service does not confirm ----------------------------------------------------------
