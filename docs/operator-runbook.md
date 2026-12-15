@@ -1461,10 +1461,29 @@ evidence store, and the report shows it in **Assessment Activity**:
 Audit log: /out/audit/acme-saas-external-2026-11.audit.jsonl (sha256 cec2fe83c44188181074a737e6f9b6ebc8cbda838ce54c2f1159766749d00034)
 ```
 
-There is no verify command. Check it by hand, in two parts, with the audit log's
-file name in `AUDIT` (set it as in [Follow the audit log](#follow-the-audit-log) if
-this terminal does not have it). First, hash the file and compare with the report's
-value; they must match exactly.
+There is no verify command. Check it by hand, in two parts. Set `AUDIT` to the audit
+log's file name, your engagement ID followed by `.audit.jsonl` (the file in
+`out/audit/`):
+
+bash (Linux):
+
+```bash
+AUDIT=<engagement ID>.audit.jsonl
+```
+
+PowerShell 7:
+
+```powershell
+$AUDIT = '<engagement ID>.audit.jsonl'
+```
+
+bash / zsh (macOS):
+
+```bash
+AUDIT=<engagement ID>.audit.jsonl
+```
+
+First, hash the file and compare with the report's value; they must match exactly.
 
 PowerShell 7:
 
