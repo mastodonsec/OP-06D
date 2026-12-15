@@ -27,10 +27,24 @@ Redaction: action parameters are stored through the same
 ``op06d.tools.redact_parameters`` the toolbox and the audit log use - a
 secret must never reach this database, including for denied/declined
 actions.
+
+Traceability: each action row holds the ``seq`` of its ``gate_decision``
+audit entry and, when it ran, of its ``action_executed`` entry
+(``gate_seq``, ``executed_seq``). ``finding_actions`` lists every action that
+recorded each finding. ``finding_history`` keeps a finding as it was before
+each change: a later action recording it again with different content
+(``rerecorded``) or the severity mapping's nmap rules at close (``adjusted``),
+each with the seq of its audit entry. A finding's first-recorded version is the
+current row when it has no history, else its ``n = 1`` snapshot
+(``original_findings``).
+
+Upgrades: opening a store made by an earlier version adds the newer tables and
+columns (``_UPGRADE_COLUMNS``); rows written before them hold NULL there.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -39,7 +53,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from pydantic import BaseModel, ConfigDict
 
@@ -87,7 +101,9 @@ CREATE TABLE IF NOT EXISTS actions (
     raw_sha256                 TEXT,
     sanitized_sha256           TEXT,
     executed                   INTEGER NOT NULL,
-    observed_at                TEXT NOT NULL
+    observed_at                TEXT NOT NULL,
+    gate_seq                   INTEGER,
+    executed_seq               INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_actions_run ON actions(run_id);
 
@@ -200,7 +216,49 @@ CREATE TABLE IF NOT EXISTS run_merge_rules (
     run_id      TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
     rules_json  TEXT NOT NULL
 );
+
+-- Every action that recorded a finding (the findings row names the latest).
+CREATE TABLE IF NOT EXISTS finding_actions (
+    run_id       TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    finding_id   TEXT NOT NULL,
+    action_id    TEXT NOT NULL REFERENCES actions(action_id) ON DELETE CASCADE,
+    recorded_at  TEXT NOT NULL,
+    PRIMARY KEY (run_id, finding_id, action_id)
+);
+
+-- A finding as it was before each change, numbered from 1 per finding:
+-- kind 'rerecorded' (a later action recorded it with different content) or
+-- 'adjusted' (the severity mapping's nmap rules at close, rule_id the rule).
+-- action_id: the action the snapshot came from; audit_seq: the change's audit entry.
+CREATE TABLE IF NOT EXISTS finding_history (
+    run_id         TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    finding_id     TEXT NOT NULL,
+    n              INTEGER NOT NULL,
+    kind           TEXT NOT NULL,
+    action_id      TEXT,
+    rule_id        TEXT,
+    audit_seq      INTEGER,
+    snapshot_json  TEXT NOT NULL,
+    recorded_at    TEXT NOT NULL,
+    PRIMARY KEY (run_id, finding_id, n)
+);
 """
+
+# Columns added to existing tables after their first release: (table, column, type).
+# A store made before them gets them on open, NULL in its earlier rows.
+_UPGRADE_COLUMNS = (
+    ("actions", "gate_seq", "INTEGER"),
+    ("actions", "executed_seq", "INTEGER"),
+)
+
+# finding_history.kind values.
+HISTORY_RERECORDED = "rerecorded"
+HISTORY_ADJUSTED = "adjusted"
+
+# The findings columns a re-record compares (everything but the row key and the action).
+_CONTENT_COLUMNS = ("source_tool", "category", "title", "severity", "hostname", "ip", "port", "protocol",
+                    "scheme", "description", "evidence_json", "references_json", "cve_json", "cvss_score",
+                    "tags_json", "raw_sha256")
 
 # runs.status values written by op06d run (and op06d runs --close).
 STATUS_RUNNING = "running"  # still going, or its process died before closing it
@@ -280,6 +338,9 @@ class ActionRow(_Frozen):
     observed_at: str
     # What the tool reported covering (see ``action_coverage_of``); None when not recorded.
     coverage: dict[str, Any] | None = None
+    # The audit seq of the action's gate_decision and action_executed entries.
+    gate_seq: int | None = None
+    executed_seq: int | None = None
 
 
 class FindingRow(_Frozen):
@@ -303,6 +364,25 @@ class FindingRow(_Frozen):
     cvss_score: float | None = None
     tags: list[str]
     raw_sha256: str | None = None
+
+
+class FindingActionRow(_Frozen):
+    run_id: str
+    finding_id: str
+    action_id: str
+    recorded_at: str
+
+
+class FindingHistoryRow(_Frozen):
+    run_id: str
+    finding_id: str
+    n: int
+    kind: str
+    action_id: str | None = None
+    rule_id: str | None = None
+    audit_seq: int | None = None
+    snapshot: dict[str, Any]
+    recorded_at: str
 
 
 class IssueRow(_Frozen):
@@ -382,6 +462,7 @@ def _action_row(row: sqlite3.Row) -> ActionRow:
         scanned_ip=row["scanned_ip"], raw_sha256=row["raw_sha256"],
         sanitized_sha256=row["sanitized_sha256"], executed=bool(row["executed"]),
         observed_at=row["observed_at"], coverage=_loads(row["coverage_json"], None),
+        gate_seq=row["gate_seq"], executed_seq=row["executed_seq"],
     )
 
 
@@ -403,6 +484,15 @@ def _finding_row(row: sqlite3.Row) -> FindingRow:
         cvss_score=row["cvss_score"], tags=_loads(row["tags_json"], []),
         raw_sha256=row["raw_sha256"],
     )
+
+
+def _snapshot(row: sqlite3.Row) -> dict[str, Any]:
+    """A findings row as ``finding_history`` keeps it (the ``FindingRow`` fields)."""
+    return _finding_row(row).model_dump(mode="json")
+
+
+def _description_sha256(text: str | None) -> str | None:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text is not None else None
 
 
 def _issue_row(row: sqlite3.Row) -> IssueRow:
@@ -491,6 +581,15 @@ class EvidenceStore:
         # our explicit BEGIN IMMEDIATE/COMMIT wrapper in ``_write``.
         with self._connect() as conn:
             conn.executescript(SCHEMA)
+            for table, column, kind in _UPGRADE_COLUMNS:
+                if column in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                    continue
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                except sqlite3.OperationalError:
+                    # Another process added it first; anything else is still an error.
+                    if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                        raise
 
     # -- writes ------------------------------------------------------------
 
@@ -548,7 +647,7 @@ class EvidenceStore:
                 "INSERT INTO actions (action_id, run_id, iteration, tool, target, "
                 "parameters_redacted_json, gate_stage, gate_allowed, gate_reason, risk, outcome, "
                 "status, resolved_ips_json, scanned_ip, raw_sha256, sanitized_sha256, executed, "
-                "observed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "observed_at, gate_seq, executed_seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 scrub((
                     action_id, run_id, iteration, str(tool), str(target),
                     json.dumps(redact_parameters(parameters), default=repr),
@@ -557,6 +656,7 @@ class EvidenceStore:
                     json.dumps(list(decision.resolved_ips)),
                     decision.resolved_ips[0] if decision.resolved_ips else None,
                     raw_sha256, sanitized_sha256, int(result.executed), observed,
+                    getattr(result, "gate_seq", None), getattr(result, "executed_seq", None),
                 )),
             )
             coverage = action_coverage_of(result.findings) if result.executed else None
@@ -567,35 +667,50 @@ class EvidenceStore:
                 )
         return action_id
 
-    def record_findings(self, run_id: str, action_id: str, normalized: NormalizedResult) -> None:
-        """Upserts findings on ``(run_id, finding_id)`` (deterministic finding ids make
-        this safe - re-recording the same logical finding never duplicates it),
-        and appends the issues as-is."""
+    def record_findings(
+        self, run_id: str, action_id: str, normalized: NormalizedResult, *,
+        on_rerecorded: Callable[[dict[str, Any]], int | None] | None = None,
+    ) -> None:
+        """Record an action's findings, keyed on ``(run_id, finding_id)``
+        (deterministic finding ids: the same logical finding is one row), and
+        append its issues as-is. Every finding gets a ``finding_actions`` row
+        for this action. A finding_id the run already has is recorded again
+        with this version (the row names the latest action); when its
+        content differs, the previous version goes to ``finding_history``
+        (kind ``rerecorded``) after ``on_rerecorded`` is called with
+        ``finding_id``, ``previous_action_id``, ``action_id``, ``title`` and
+        ``changed`` (the field names that differ). ``on_rerecorded`` writes the
+        audit entry and returns its seq; if it raises, nothing is recorded."""
+        now = _iso(_utcnow())
         with self._write() as conn:
             for f in normalized.findings:
+                values = scrub((
+                    f.source_tool, f.category.value, f.title, f.severity.value, f.asset.hostname, f.asset.ip,
+                    f.asset.port, f.asset.protocol, f.asset.scheme, f.description,
+                    json.dumps(f.evidence, default=repr), json.dumps(f.references), json.dumps(f.cve),
+                    f.cvss_score, json.dumps(f.tags), f.provenance.raw_sha256,
+                ))
+                finding_id = scrub(f.finding_id)
+                old = conn.execute("SELECT * FROM findings WHERE run_id=? AND finding_id=?",
+                                   (run_id, finding_id)).fetchone()
+                if old is None:
+                    conn.execute(
+                        "INSERT INTO findings (run_id, action_id, finding_id, "
+                        + ", ".join(_CONTENT_COLUMNS) + ") VALUES (?,?,?," + ",".join("?" * len(_CONTENT_COLUMNS))
+                        + ")", (run_id, action_id, finding_id, *values))
+                else:
+                    changed = [c.removesuffix("_json") for c, v in zip(_CONTENT_COLUMNS, values) if old[c] != v]
+                    if changed:
+                        seq = on_rerecorded({"finding_id": finding_id, "previous_action_id": old["action_id"],
+                                             "action_id": action_id, "title": old["title"],
+                                             "changed": changed}) if on_rerecorded else None
+                        self._history(conn, run_id, old, HISTORY_RERECORDED, None, seq, now)
+                    conn.execute(
+                        "UPDATE findings SET action_id=?, " + ", ".join(f"{c}=?" for c in _CONTENT_COLUMNS)
+                        + " WHERE run_id=? AND finding_id=?", (action_id, *values, run_id, finding_id))
                 conn.execute(
-                    "INSERT INTO findings (run_id, action_id, finding_id, source_tool, category, "
-                    "title, severity, hostname, ip, port, protocol, scheme, description, "
-                    "evidence_json, references_json, cve_json, cvss_score, tags_json, raw_sha256) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-                    "ON CONFLICT(run_id, finding_id) DO UPDATE SET "
-                    "action_id=excluded.action_id, source_tool=excluded.source_tool, "
-                    "category=excluded.category, title=excluded.title, severity=excluded.severity, "
-                    "hostname=excluded.hostname, ip=excluded.ip, port=excluded.port, "
-                    "protocol=excluded.protocol, scheme=excluded.scheme, "
-                    "description=excluded.description, evidence_json=excluded.evidence_json, "
-                    "references_json=excluded.references_json, cve_json=excluded.cve_json, "
-                    "cvss_score=excluded.cvss_score, tags_json=excluded.tags_json, "
-                    "raw_sha256=excluded.raw_sha256",
-                    scrub((
-                        run_id, action_id, f.finding_id, f.source_tool, f.category.value, f.title,
-                        f.severity.value, f.asset.hostname, f.asset.ip, f.asset.port,
-                        f.asset.protocol, f.asset.scheme, f.description,
-                        json.dumps(f.evidence, default=repr), json.dumps(f.references),
-                        json.dumps(f.cve), f.cvss_score, json.dumps(f.tags),
-                        f.provenance.raw_sha256,
-                    )),
-                )
+                    "INSERT OR IGNORE INTO finding_actions (run_id, finding_id, action_id, recorded_at) "
+                    "VALUES (?,?,?,?)", (run_id, finding_id, action_id, now))
             for issue in normalized.issues:
                 conn.execute(
                     "INSERT INTO issues (run_id, action_id, kind, detail, raw_json) "
@@ -606,18 +721,52 @@ class EvidenceStore:
                     )),
                 )
 
-    def update_findings(self, run_id: str, findings: list[Finding]) -> None:
+    @staticmethod
+    def _history(conn: sqlite3.Connection, run_id: str, old: sqlite3.Row, kind: str, rule_id: str | None,
+                 audit_seq: int | None, now: str) -> None:
+        n = conn.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM finding_history WHERE run_id=? AND finding_id=?",
+                         (run_id, old["finding_id"])).fetchone()[0]
+        conn.execute(
+            "INSERT INTO finding_history (run_id, finding_id, n, kind, action_id, rule_id, audit_seq, "
+            "snapshot_json, recorded_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (run_id, old["finding_id"], n, kind, old["action_id"], rule_id, audit_seq,
+             json.dumps(_snapshot(old), sort_keys=True), now))
+
+    def update_findings(
+        self, run_id: str, findings: list[Finding], *,
+        on_adjusted: Callable[[dict[str, Any]], int | None] | None = None,
+    ) -> None:
         """Replace the severity, category, description and evidence of findings
         already recorded in the run, matched on ``finding_id``; the action that
         recorded each finding and its other fields stay as they are. A finding
-        not in the run is ignored."""
+        not in the run is ignored. Before each change, ``on_adjusted`` is
+        called with ``finding_id``, ``title``, ``rule_id`` (the new evidence's
+        ``severity_rule.id``), ``severity``, ``category`` and
+        ``description_sha256`` (each ``[old, new]``); it writes the audit entry
+        and returns its seq, and the finding as it was goes to
+        ``finding_history`` (kind ``adjusted``). If it raises, nothing changes."""
+        now = _iso(_utcnow())
         with self._write() as conn:
             for f in findings:
+                old = conn.execute("SELECT * FROM findings WHERE run_id=? AND finding_id=?",
+                                   (run_id, f.finding_id)).fetchone()
+                if old is None:
+                    continue
+                new_severity, new_category, new_description, new_evidence = scrub((
+                    f.severity.value, f.category.value, f.description, json.dumps(f.evidence, default=repr)))
+                rule = f.evidence.get("severity_rule") if isinstance(f.evidence, dict) else None
+                rule_id = scrub(str(rule["id"])) if isinstance(rule, dict) and rule.get("id") else None
+                seq = on_adjusted({
+                    "finding_id": f.finding_id, "title": old["title"], "rule_id": rule_id,
+                    "severity": [old["severity"], new_severity], "category": [old["category"], new_category],
+                    "description_sha256": [_description_sha256(old["description"]),
+                                           _description_sha256(new_description)],
+                }) if on_adjusted else None
+                self._history(conn, run_id, old, HISTORY_ADJUSTED, rule_id, seq, now)
                 conn.execute(
                     "UPDATE findings SET severity=?, category=?, description=?, evidence_json=? "
                     "WHERE run_id=? AND finding_id=?",
-                    scrub((f.severity.value, f.category.value, f.description,
-                           json.dumps(f.evidence, default=repr), run_id, f.finding_id)),
+                    (new_severity, new_category, new_description, new_evidence, run_id, f.finding_id),
                 )
 
     def record_merges(self, run_id: str, rules: dict[str, Any], groups: list[dict[str, Any]]) -> None:
@@ -824,6 +973,37 @@ class EvidenceStore:
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [_finding_row(r) for r in rows]
+
+    def list_finding_actions(self, run_id: str, finding_id: str | None = None) -> list[FindingActionRow]:
+        """Every action that recorded a finding of the run (or of ``finding_id``), oldest first."""
+        query, params = "SELECT * FROM finding_actions WHERE run_id=?", [run_id]
+        if finding_id is not None:
+            query, params = query + " AND finding_id=?", params + [finding_id]
+        with self._connect() as conn:
+            rows = conn.execute(query + " ORDER BY recorded_at, rowid", params).fetchall()
+        return [FindingActionRow(**{k: r[k] for k in r.keys()}) for r in rows]
+
+    def list_finding_history(self, run_id: str, finding_id: str | None = None) -> list[FindingHistoryRow]:
+        """The earlier versions of a run's findings (or of ``finding_id``), by finding and ``n``."""
+        query, params = "SELECT * FROM finding_history WHERE run_id=?", [run_id]
+        if finding_id is not None:
+            query, params = query + " AND finding_id=?", params + [finding_id]
+        with self._connect() as conn:
+            rows = conn.execute(query + " ORDER BY finding_id, n", params).fetchall()
+        return [FindingHistoryRow(
+            run_id=r["run_id"], finding_id=r["finding_id"], n=r["n"], kind=r["kind"], action_id=r["action_id"],
+            rule_id=r["rule_id"], audit_seq=r["audit_seq"], snapshot=_loads(r["snapshot_json"], {}),
+            recorded_at=r["recorded_at"]) for r in rows]
+
+    def original_findings(self, run_id: str) -> list[FindingRow]:
+        """Every finding of the run as first recorded: its ``n = 1`` history
+        snapshot when it changed later, else its current row."""
+        first = {h.finding_id: h for h in self.list_finding_history(run_id) if h.n == 1}
+        out = []
+        for row in self.list_findings(run_id):
+            h = first.get(row.finding_id)
+            out.append(FindingRow(**h.snapshot) if h is not None else row)
+        return out
 
     def list_issues(self, run_id: str) -> list[IssueRow]:
         with self._connect() as conn:

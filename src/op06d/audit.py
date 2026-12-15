@@ -2,7 +2,17 @@
 
 One append-only JSONL file per engagement, keyed to the engagement ID from the
 engagement model, so a client's trail is self-contained and handoverable as evidence.
-The reporting layer reads it back with ``read_log``.
+What reads it: ``op06d`` verifies the chain with ``read_log`` / ``verify_log``
+before it extends a log and on request, and the live activity stream
+(``op06d.activity``) observes each entry as it is written. The report does not
+read its content: closing a run records the log's SHA-256 in the evidence store
+(``runs.audit_log_sha256``) and the report shows that hash.
+
+Run context: while a run is open (``set_run``, from ``op06d run`` once the run
+exists and from ``op06d runs --close``; ``clear_run`` once it is closed) every
+entry carries the run's id as ``parameters.run_id``. A caller that passes its
+own ``run_id`` must pass the same one, or the write is refused. Entries written
+outside a run (``log_opened``) carry none. The entry schema is unchanged.
 
 Each line is one ``AuditEntry``. Entries form a hash chain (``prev_hash`` ->
 ``hash``), so edits, deletions, reordering or truncation of earlier entries are
@@ -100,6 +110,15 @@ EVENT_SCAN_CLEANUP = "scan_cleanup"
 # close: the rule file (name, version, SHA-256), the counts, and every merge group with its
 # rule and member finding ids. Written before the audit log hash is taken.
 EVENT_FINDINGS_MERGED = "findings_merged"
+# Closing a run: a recorded finding the severity mapping's nmap rules changed (the HTTP
+# without TLS rating), one entry per finding, written before the evidence store changes it:
+# the rule, severity and category old -> new, and the description's SHA-256 old -> new.
+# The finding as it was is kept in the store's finding_history.
+EVENT_FINDING_ADJUSTED = "finding_adjusted"
+# A later action recorded a finding_id the run already has, with different content: the
+# previous and new action, and the fields that differ. The store keeps the latest version
+# in findings and the previous one in finding_history.
+EVENT_FINDING_RERECORDED = "finding_rerecorded"
 
 
 class AuditError(Exception):
@@ -192,6 +211,7 @@ class AuditLog:
         self._seq = 0
         self._prev = GENESIS_HASH
         self._observers: list[Callable[[AuditEntry], None]] = []
+        self._run_id: str | None = None
         if self.path.exists():
             existing = read_log(self.path)  # refuses to extend a corrupt log
             if any(e.engagement != engagement_id for e in existing):
@@ -229,6 +249,23 @@ class AuditLog:
         )
         return log
 
+    @property
+    def run_id(self) -> str | None:
+        """The run every entry is written for, or None outside a run."""
+        return self._run_id
+
+    def set_run(self, run_id: str) -> None:
+        """From now on every entry carries ``parameters.run_id = run_id``."""
+        if not isinstance(run_id, str) or not run_id:
+            raise AuditError("a run context needs a non-empty run id")
+        with self._lock:
+            self._run_id = run_id
+
+    def clear_run(self) -> None:
+        """The run is closed: entries carry no run id from now on."""
+        with self._lock:
+            self._run_id = None
+
     def record(
         self,
         event: str,
@@ -239,10 +276,17 @@ class AuditLog:
         allowed: bool | None = None,
         reason: str | None = None,
     ) -> AuditEntry:
-        """Append one entry durably. Raises ``AuditError`` on any failure."""
+        """Append one entry durably. Raises ``AuditError`` on any failure, and
+        (without writing) when ``parameters.run_id`` differs from the run context."""
         with self._lock:
             if self._failed:
                 raise AuditError("audit log is unusable after an earlier write failure")
+            if self._run_id is not None:
+                given = (parameters or {}).get("run_id", self._run_id)
+                if given != self._run_id:
+                    raise AuditError(f"{event} entry names run {given!r}, but the log is recording "
+                                     f"run {self._run_id!r}")
+                parameters = {**(parameters or {}), "run_id": self._run_id}
             try:
                 entry = self._build(event, target, tool, parameters, allowed, reason)
                 line = entry.model_dump_json().encode("utf-8") + b"\n"
@@ -299,6 +343,7 @@ class AuditLog:
         tool: str,
         parameters: dict[str, Any] | None = None,
         event: str = EVENT_GATE_DECISION,
+        on_entry: Callable[[AuditEntry], None] | None = None,
     ) -> AuditSink:
         """An ``AuditSink`` bound to the action being gated. Pass it as the
         ``audit=`` argument of the gate; the gate never needs to know about
@@ -306,10 +351,12 @@ class AuditLog:
 
         ``event`` selects the entry type. For gate decisions and approvals the
         ``allowed`` flag is stored; for any other event (e.g. an injection
-        flag) there is no allow/deny, so it is stored as null."""
+        flag) there is no allow/deny, so it is stored as null. ``on_entry``
+        is called with each entry the sink writes (the toolbox keeps the
+        ``seq`` of an action's gate decision)."""
 
         def write(target: str, allowed: bool, reason: str) -> None:
-            self.record(
+            entry = self.record(
                 event,
                 target=target,
                 tool=tool,
@@ -317,6 +364,8 @@ class AuditLog:
                 allowed=allowed if event in _ALLOWED_EVENTS else None,
                 reason=reason,
             )
+            if on_entry is not None:
+                on_entry(entry)
 
         return write
 

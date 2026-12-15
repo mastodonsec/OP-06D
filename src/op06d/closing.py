@@ -7,7 +7,9 @@ process alive (finished, stopped, EXIT at the brief, an internal error), and by
 
 1. the nmap severity rules (``apply_nmap_severity_rules``) on the run's
    findings as the evidence store holds them (one per finding_id), nmap and
-   nuclei together; only the findings they change are written back;
+   nuclei together; only the findings they change are written back, each
+   after its ``finding_adjusted`` audit entry, with the finding as it was kept
+   in the store's ``finding_history``;
 2. the duplicate findings merged for the report (``op06d.finding_merge``):
    the groups are stored beside the findings, which stay unchanged
    (``EvidenceStore.record_merges``), and one ``findings_merged`` audit entry
@@ -28,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from op06d.audit import EVENT_FINDINGS_MERGED, AuditLog
+from op06d.audit import EVENT_FINDING_ADJUSTED, EVENT_FINDINGS_MERGED, AuditLog
 from op06d.evidence import STATUS_RUNNING, EvidenceError, EvidenceStore, FindingRow, RunRow
 from op06d.normalize import (
     Asset,
@@ -79,22 +81,31 @@ def _finding(row: FindingRow, run: RunRow) -> Finding | None:
         return None  # not a value this version writes; left as stored
 
 
-def _settle_findings(store: EvidenceStore, run: RunRow, mapping: SeverityMapping) -> None:
+def _adjusted_reason(change: dict[str, Any]) -> str:
+    old, new = change["severity"]
+    text = f"{change['title']} ({change['finding_id']}): {old} -> {new}"
+    if change["category"][0] != change["category"][1]:
+        text += f", category {change['category'][0]} -> {change['category'][1]}"
+    return text + (f" by {change['rule_id']}" if change.get("rule_id") else "")
+
+
+def _settle_findings(store: EvidenceStore, run: RunRow, mapping: SeverityMapping, audit: AuditLog) -> None:
     current = [f for f in (_finding(r, run) for r in store.list_findings(run.run_id)) if f is not None]
     settled = apply_nmap_severity_rules(current, mapping)
     # A finding that already carries a rule's result keeps it: never rated twice.
     changed = [new for old, new in zip(current, settled)
                if new is not old and "cleartext_http" not in old.evidence]
     if changed:
-        store.update_findings(run.run_id, changed)
+        store.update_findings(run.run_id, changed, on_adjusted=lambda change: audit.record(
+            EVENT_FINDING_ADJUSTED, tool="severity_mapping",
+            parameters={"run_id": run.run_id, **change}, reason=_adjusted_reason(change)).seq)
 
 
-def _merge_findings(store: EvidenceStore, run: RunRow, rules: MergeRules, log: Any) -> None:
+def _merge_findings(store: EvidenceStore, run: RunRow, rules: MergeRules, audit: AuditLog) -> None:
     findings = store.list_findings(run.run_id)
     groups = merge_findings(findings, rules)
     reported = len(findings) - sum(len(g.member_ids) for g in groups) + len(groups)
     store.record_merges(run.run_id, rules.as_dict(), [g.as_dict() for g in groups])
-    audit = log if isinstance(log, AuditLog) else AuditLog(Path(log), run.engagement)
     audit.record(
         EVENT_FINDINGS_MERGED, tool="report",
         parameters={"run_id": run.run_id, "rules": rules.as_dict(), "tool_findings": len(findings),
@@ -138,8 +149,13 @@ def close_run(
             already_closed=True,
         )
 
-    _settle_findings(store, run, severity_mapping)
-    _merge_findings(store, run, merge_rules if merge_rules is not None else load_finding_merge(), log)
+    if isinstance(log, AuditLog):
+        audit = log
+    else:
+        audit = AuditLog(Path(log), run.engagement)
+        audit.set_run(run_id)
+    _settle_findings(store, run, severity_mapping, audit)
+    _merge_findings(store, run, merge_rules if merge_rules is not None else load_finding_merge(), audit)
     if settle is not None:
         status = settle(status)
     log_path = Path(getattr(log, "path", log))

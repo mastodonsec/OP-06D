@@ -340,6 +340,10 @@ class ExecutionResult:
     # Called once the action and its findings are stored: a long-running remote
     # tool's cleanup on its service (op06d.remote.cleanup). Never raises.
     after_store: Callable[[], None] | None = None
+    # The audit seq of the action's gate_decision entry (the last one it wrote, which
+    # holds the decision above) and of its action_executed entry; None when not written.
+    gate_seq: int | None = None
+    executed_seq: int | None = None
 
 
 PREVIEW_REFUSED = "refused"  # refused before the gate (validation, destructive, refusal_for)
@@ -727,15 +731,17 @@ class GatedToolbox:
         """Gate, (approve), run, sanitize, record. Never raises. ``not_after``
         caps the action's deadline (the LLM planner's wall-clock end); the
         authorization window end always bounds it."""
+        gate_seqs: list[int] = []
         try:
-            return self.__execute(action, iteration, not_after)
+            result = self.__execute(action, iteration, not_after, gate_seqs)
         except Exception as exc:  # fail closed: nothing ran unless we got past the gate
-            return ExecutionResult(
+            result = ExecutionResult(
                 action, Outcome.DENIED,
                 _decision(action.target if isinstance(action, ToolAction) else None,
                           f"deny: toolbox error ({type(exc).__name__})", STAGE_TOOL),
                 executed=False,
             )
+        return dataclasses.replace(result, gate_seq=gate_seqs[-1] if gate_seqs else None)
 
     # -- preview: the same decision, nothing done ---------------------------------
     def preview(self, action: ToolAction, *, not_after: datetime | None = None) -> ActionPreview:
@@ -778,8 +784,10 @@ class GatedToolbox:
                              decision.resolved_ips, decision.stage, inputs, pre)
 
     def __sink(self, action: ToolAction, iteration: int, event: str | None = None,
-               approval: tuple[str, ...] = (), pre_approved: str = ""):
-        kwargs = {} if event is None else {"event": event}
+               approval: tuple[str, ...] = (), pre_approved: str = "", seqs: list[int] | None = None):
+        kwargs: dict[str, Any] = {} if event is None else {"event": event}
+        if seqs is not None:
+            kwargs["on_entry"] = lambda entry: seqs.append(entry.seq)
         parameters: dict[str, Any] = {"iteration": iteration, "params": self.redact(action)}
         if approval:
             parameters["approval"] = list(approval)
@@ -1034,8 +1042,9 @@ class GatedToolbox:
             by, seen = self.__http_services.get(address, ((), frozenset()))
             self.__http_services[address] = (by if tool.name in by else (*by, tool.name), seen | services)
 
-    def __execute(self, action: ToolAction, iteration: int, not_after: datetime | None) -> ExecutionResult:
-        sink = self.__sink(action, iteration)
+    def __execute(self, action: ToolAction, iteration: int, not_after: datetime | None,
+                  gate_seqs: list[int]) -> ExecutionResult:
+        sink = self.__sink(action, iteration, seqs=gate_seqs)
 
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
         if not refusal and tool is not None and _inputs_from_run(tool):
@@ -1044,7 +1053,8 @@ class GatedToolbox:
             return self.__refuse(action, sink, refusal)
         assert tool is not None and risk is not None
         pre = self.__pre_approval(tool)
-        gate_sink = (self.__sink(action, iteration, approval=needs, pre_approved=pre["text"] if pre else "")
+        gate_sink = (self.__sink(action, iteration, approval=needs, pre_approved=pre["text"] if pre else "",
+                                 seqs=gate_seqs)
                      if needs or pre else sink)
         decision = self.__gate.check(action.target, audit=gate_sink)  # <- the gate
         if not decision.allowed:
@@ -1225,8 +1235,9 @@ class GatedToolbox:
             audit=self.__sink(action, iteration, EVENT_INJECTION_FLAG),
         )
         recorded = True
+        executed_seq: int | None = None
         try:
-            self.__log.record_execution(
+            entry = self.__log.record_execution(
                 tool=action.tool, target=action.target,
                 parameters={"iteration": iteration, "params": self.redact(action)},
                 status=status,
@@ -1241,10 +1252,11 @@ class GatedToolbox:
                        + (" flagged" if sanitized.flagged else "")
                        + remote_error,
             )
+            executed_seq = getattr(entry, "seq", None)
         except AuditError:
             recorded = False
         return ExecutionResult(action, outcome, decision, True, raw, sanitized, status,
-                               recorded, findings, risk, after_store)
+                               recorded, findings, risk, after_store, executed_seq=executed_seq)
 
     @staticmethod
     def __deny_after_gate(action: ToolAction, sink, decision: GateDecision, reason: str,

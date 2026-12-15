@@ -307,6 +307,8 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 07:21:28Z  gate     [8/8] allowed nuclei dvwa.lab
 07:21:28Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
 07:22:16Z  done     [8/8] nuclei ok 48s findings: info=2
+07:22:17Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
+07:22:17Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
 07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
 07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 run_id: bd51af29-941a-41d9-b826-0abf4c4e99c8
@@ -377,10 +379,15 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
 - `audit/rc-lab-2026-11.audit.jsonl`: the audit log, one JSON entry per line. Look for
   `gate_decision` entries (each with `allowed` and a `reason`), the `action_executed`
   entry that follows each allowed one, the `dns_pinned` entries for the two
-  hostnames, the `address_group` entry for each target listed by name and by IP, and
-  the `findings_merged` entry the run writes when it is closed (the rule file and the
-  merged finding's member ids).
-- `evidence.db`: the evidence store the report is rendered from.
+  hostnames, the `address_group` entry for each target listed by name and by IP, and,
+  when the run is closed, a `finding_adjusted` entry for each of the two port findings
+  the HTTP-without-TLS rule rates (`Open 3000/tcp` to Medium, `Open 80/tcp` to Low) and
+  the `findings_merged` entry (the rule file and the merged finding's member ids).
+  Every entry from `run_started` on carries the run's id as `parameters.run_id`.
+- `evidence.db`: the evidence store the report is rendered from. Its
+  `finding_history` table keeps the two port findings as nmap reported them, before
+  the rating; [Trace a finding to the audit log](../docs/operator-runbook.md#trace-a-finding-to-the-audit-log)
+  follows a finding to its audit entries.
 
 On Linux, the files the scanner writes under `lab/captures/` are owned by root. Take
 ownership of the run's files before opening or deleting them:

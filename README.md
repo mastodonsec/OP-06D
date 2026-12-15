@@ -778,7 +778,7 @@ src/op06d/
   cli.py                 the op06d command: run (engagement to report), runs (list stored runs, close a run left running) and report (re-render a stored run)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   engagement.py          engagement-file schema and loader (the authorization boundary)
-  evidence.py            SQLite evidence store: runs, actions, findings and merge groups, for the report
+  evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups
   finding_merge.json     bundled finding merge rules: same product by CPE (OpenVAS by NVT OID), version checks per product
   finding_merge.py       loads and checks the merge rules (fail closed) and merges duplicate findings for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision

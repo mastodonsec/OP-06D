@@ -415,6 +415,10 @@ def test_close_closes_a_running_run_as_crashed_with_a_report(tmp_path, monkeypat
     [recovered] = [e for e in _events(tmp_path) if e.event == "run_recovered"]
     assert recovered.parameters["run_id"] == run_id and recovered.parameters["source"] == "prompt"
     assert recovered.parameters["reasks"] == 1 and recovered.parameters["typed_ahead_discarded"] is None
+    # the recovery writes its entries for the run: the rating of the 8080 finding, then the merge
+    closing_entries = [e for e in _events(tmp_path) if e.seq >= recovered.seq]
+    assert [e.event for e in closing_entries] == ["run_recovered", "finding_adjusted", "findings_merged"]
+    assert all(e.parameters["run_id"] == run_id for e in closing_entries)
     [html] = list((tmp_path / "out").glob(f"*{run_id}.html"))
     text = html.read_text(encoding="utf-8")
     assert "closed afterwards with the recovery command" in text

@@ -784,6 +784,8 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 07:17:58Z  running  [3/8] ffuf still running (2m)
 07:18:26Z  done     [3/8] ffuf ok 2m29s findings: medium=1, low=3, info=13
 ...
+07:22:17Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
+07:22:17Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
 07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
 07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 ```
@@ -813,6 +815,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
 | `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)` ([Merged findings](#merged-findings)) |
+| `audit` | any other audit entry: its event and reason. At close, `finding_adjusted` for each finding the HTTP-without-TLS rule changes (old and new severity and category, and the rule); during the run, `finding_rerecorded` when a later action records a finding again with different content (the fields that differ). In JSONL, `finding_id` names the finding |
 | `report` | the report written (HTML, and PDF if asked for) |
 
 Every line except `plan`, the run brief, `start`, `running`, the approval request and `report` is an
@@ -1048,25 +1051,33 @@ The events, in the order a run writes them:
 | `pre_approved` | a tool without a packets-per-second cap ran without asking, because the engagement lists it in `intensity.allow_uncapped`: `engagement`, `authorized_by`, `signed_scope_ref`, the target, the `limits` its `max_rps` maps to |
 | `approval` | you approve or decline an action; `parameters.answer_read` is your answer as read, `typed_ahead_discarded` whether input typed before the prompt was discarded, `reasks` how many times it was asked again |
 | `action_executed` | an allowed action has finished: `reason` starts with `ok` or the tool's error code |
+| `finding_rerecorded` | a later action recorded a finding the run already has, with different content: `finding_id`, `previous_action_id`, `action_id` and `changed` (the fields that differ); the report shows the latest version, and the evidence store keeps the earlier one |
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `action_interrupted` | a stop ended the action that was running or waiting for approval |
 | `loop_terminated` | LLM planner: why the loop stopped (`internal_error` when op06d itself failed) |
 | `run_interrupted` | a stop closed the run as `interrupted` |
 | `run_failed` | an internal error closed the run as `failed`: the error class and a one-line message |
 | `run_recovered` | `op06d runs --close` closed a run left `running` as `crashed`: how it was confirmed and, for each tool process recorded for the run, whether it was stopped |
+| `finding_adjusted` | the run is closed, before the merge: one entry for each finding the severity mapping's HTTP-without-TLS rule changes, written before the evidence store changes it: `finding_id`, `rule_id`, `severity` and `category` (each `[old, new]`) and `description_sha256` (`[old, new]`, null for no description); the evidence store keeps the finding as it was |
 | `findings_merged` | the run is closed (on every exit path, and by `op06d runs --close`), before the audit log hash is taken: `rules` (the rule file's `file`, `version` and `sha256`), `tool_findings`, `reported_findings` and `groups`, each with its `merged_id`, `rule_id` and `member_ids`; one entry per close, also when nothing was merged |
 
-An allowed action and its result, from the lab:
+From `run_started` until the run is closed, every entry carries the run's id as
+`parameters.run_id`, and so does every entry `op06d runs --close` writes for the run it
+closes. `log_opened`, written before the run exists, carries none. Entries in logs
+written by earlier versions carry `run_id` only on the events that named it then;
+they still verify.
+
+An allowed action and its result, from the lab quick start:
 
 ```
-{"v":1,"seq":8,"ts":"2026-12-02T23:59:52.982Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"}},"allowed":true,"reason":"allow: host in scope; within authorized window; within rate cap of 50 rps","prev_hash":"d41b0adc7d61b41296188de7e7a0a180a344d47daf00874158eff9c14c3b5f40","hash":"960e0679f6acfea73d2ac49f5e4458d81e402ed199d99e0a4853807ebaa0ef8f"}
-{"v":1,"seq":9,"ts":"2026-12-03T00:00:24.492Z","engagement":"rc-lab-2026-11","event":"action_executed","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"}},"allowed":null,"reason":"ok: risk=ACTIVE_RECON output=1974 chars sha256=15de7fdc5333813c9b18de348918d13b0d53de06ff79050d812fb6a74fd84b32 raw_sha256=b644faa746daf1af3ca418fcccbd1766d00df17c49bbe1801bc915ab91093051 scanned_ip=172.31.77.10","prev_hash":"960e0679f6acfea73d2ac49f5e4458d81e402ed199d99e0a4853807ebaa0ef8f","hash":"acbb3b2482334ccf7b9554f53198ca3da5837319bf308bac91536af0f1aca04c"}
+{"v":1,"seq":8,"ts":"2026-12-13T07:15:25.665Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"bd51af29-941a-41d9-b826-0abf4c4e99c8"},"allowed":true,"reason":"allow: host in scope; within authorized window; within rate cap of 50 rps","prev_hash":"11b3a32b32721c6917c8383c28472c6759db2c42fce1976b937cf07349f5f71b","hash":"b7f2c0ae72f1d92efa2fbecffdd72cc86a4e722fcfccbeef007d01c77b6048ce"}
+{"v":1,"seq":9,"ts":"2026-12-13T07:15:57.283Z","engagement":"rc-lab-2026-11","event":"action_executed","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"bd51af29-941a-41d9-b826-0abf4c4e99c8"},"allowed":null,"reason":"ok: risk=ACTIVE_RECON output=2244 chars sha256=92face0cd35eae0767810db349c47d1441f0c9a866fe17bbb01da2cea4db98e0 raw_sha256=161fff07415b1cdc73c035db19867d268c7e82d549b2ef44f715e1115f735e82 scanned_ip=172.31.77.10 deadline=2026-12-13T11:15:23+00:00 seconds_left=14394","prev_hash":"b7f2c0ae72f1d92efa2fbecffdd72cc86a4e722fcfccbeef007d01c77b6048ce","hash":"570e5112c076da7afb256992dde8547ac6f3d354354bca8ae1538ec751d423e4"}
 ```
 
 An action refused because the window is closed, from the example engagement:
 
 ```
-{"v":1,"seq":4,"ts":"2026-12-02T23:57:53.558Z","engagement":"acme-saas-external-2026-11","event":"gate_decision","target":"'app.acme.com'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"}},"allowed":false,"reason":"deny: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)","prev_hash":"8f3a7c8722584aa6b41c6a1791d004733a864f419c253051e215a77d7a3cfd7c","hash":"fae875c82d5000c80bd2c1de91eeed9a313c99183afc23137eb0fd6b2cbaa3f4"}
+{"v":1,"seq":4,"ts":"2026-12-15T21:36:47.033Z","engagement":"acme-saas-external-2026-11","event":"gate_decision","target":"'app.acme.com'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"e0937d3e-288c-419e-afe9-9a1dbcaf415f"},"allowed":false,"reason":"deny: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)","prev_hash":"57334abbe511c07270ce9e9e65b2c375bdc792b9585f6e4855ed69b4233d345c","hash":"44971e91c930630640bd41ccc67d7043c47b487b378058ee42293bfddf7453f8"}
 ```
 
 Other refusals are `gate_decision` entries with `"allowed":false` and a `reason`
@@ -1422,7 +1433,7 @@ record.
 | File | What it is |
 |---|---|
 | `out/<engagement>-<run_id>.html` | the report (a `.pdf` too with `--format pdf` or `both`) |
-| `out/evidence.db` | the evidence store the report is rendered from (SQLite, with its `-wal` and `-shm` files while in use) |
+| `out/evidence.db` | the evidence store the report is rendered from (SQLite, with its `-wal` and `-shm` files while in use); it also links each finding to the actions and audit entries behind it ([Trace a finding to the audit log](#trace-a-finding-to-the-audit-log)) |
 | `out/audit/<engagement>.audit.jsonl` | the audit log: every decision, approval and executed action, hash-chained |
 
 Read the report's Executive Summary first: it gives the finding count, the highest
@@ -1450,10 +1461,29 @@ evidence store, and the report shows it in **Assessment Activity**:
 Audit log: /out/audit/acme-saas-external-2026-11.audit.jsonl (sha256 cec2fe83c44188181074a737e6f9b6ebc8cbda838ce54c2f1159766749d00034)
 ```
 
-There is no verify command. Check it by hand, in two parts, with the audit log's
-file name in `AUDIT` (set it as in [Follow the audit log](#follow-the-audit-log) if
-this terminal does not have it). First, hash the file and compare with the report's
-value; they must match exactly.
+There is no verify command. Check it by hand, in two parts. Set `AUDIT` to the audit
+log's file name, your engagement ID followed by `.audit.jsonl` (the file in
+`out/audit/`):
+
+bash (Linux):
+
+```bash
+AUDIT=<engagement ID>.audit.jsonl
+```
+
+PowerShell 7:
+
+```powershell
+$AUDIT = '<engagement ID>.audit.jsonl'
+```
+
+bash / zsh (macOS):
+
+```bash
+AUDIT=<engagement ID>.audit.jsonl
+```
+
+First, hash the file and compare with the report's value; they must match exactly.
 
 PowerShell 7:
 
@@ -1511,6 +1541,62 @@ same `out` appends to the same audit log, so the hash in the earlier run's repor
 longer matches the file. A stopped run's report carries no hash; the chain check
 still applies. The chain is tamper-evidence, not tamper-proofing: anyone who can write
 the file can rewrite all of it, so copy `out` off the scanning host when the run ends.
+
+### Trace a finding to the audit log
+
+Every finding in the report can be followed to the audit entries of the actions that
+produced it, and to any change made to it afterwards. The evidence store links them:
+
+- `finding_actions`: every action that recorded the finding (the `findings` row names
+  the latest one).
+- `actions.gate_seq` and `actions.executed_seq`: the `seq` of the action's
+  `gate_decision` entry and, when it ran, of its `action_executed` entry. A denied or
+  declined action has `gate_seq` only.
+- `finding_history`: the finding as it was before each change, numbered from 1, with
+  its `kind` (`rerecorded` when a later action recorded it with different content,
+  `adjusted` when the HTTP-without-TLS rule changed it at close), the rule, and the
+  `seq` of the change's audit entry (`finding_rerecorded` or `finding_adjusted`). A
+  finding as first recorded is its history entry 1, or its current row when it has no
+  history.
+
+Take the run's id from the report's file name or the summary's `run_id:` line, the
+finding's **Finding ID** from the report, and the audit log's file name (your
+engagement ID followed by `.audit.jsonl`). The command below reads a copy of the
+evidence store, never the store itself. Replace `<run_id>`, `<finding id>` and
+`<engagement>` before running it.
+
+bash (Linux):
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 -v "$PWD/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm --entrypoint python3 -v "${PWD}/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm --entrypoint python3 -v "$PWD/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
+```
+
+**Expected output:** one `action` line per action that recorded the finding, then one
+`earlier version` line per change. For the lab quick start's `dvwa.lab` port finding:
+
+```
+action 5 nmap dvwa.lab: gate_decision seq <n>, action_executed seq <n>
+earlier version 1 (adjusted): finding_adjusted seq <n>: Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
+```
+
+Each `seq` is the `"seq"` field of one line of the audit log. The entry at
+`gate_seq` holds the gate's `reason`, the one at `executed_seq` the tool's status and
+the SHA-256 of its output, and `finding_history`'s entry 1 holds the finding as the
+tool reported it. A run recorded by an earlier version has no `finding_actions` or
+`finding_history` rows and no `gate_seq` or `executed_seq`; its actions are matched to
+the audit log by tool, target and `iteration`.
 
 ### Read Limitations before calling a target clean
 
