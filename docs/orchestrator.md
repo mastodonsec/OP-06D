@@ -219,6 +219,13 @@ approval's reason `operator declined <risk> action (needs approval: ...)`), in t
 activity stream, and in the action's gate reason in the evidence store and the
 report.
 
+A tool without a packets-per-second cap (OpenVAS) is not asked about at run time:
+the engagement's `intensity.allow_uncapped` pre-approves it (a `pre_approved` audit
+entry, and the sentence `pre-approved by the engagement (...)` in the plan, the
+activity stream and the gate reason), or it is refused before the gate as
+`uncapped_not_authorized` ([long-running-tools.md](long-running-tools.md)). Only its
+other approval reasons, if any, are asked.
+
 Rules, all tested:
 - Approval is asked **after** the checks before the gate (including the tool's
   `refusal_for` hook) and after the gate allows the action, so the operator is

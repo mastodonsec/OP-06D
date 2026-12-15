@@ -442,8 +442,10 @@ def test_the_openvas_lab_engagement_scans_dvwa_only_with_openvas_enabled(monkeyp
     password.write_text("a-long-enough-lab-password\n", encoding="utf-8")
     password.chmod(0o600)
     template["tool_credentials"]["openvas"]["source"] = f"file:{password}"
+    assert template["intensity"]["allow_uncapped"] == ["openvas"]  # OpenVAS has no packets-per-second cap
     data = make_engagement(template, datetime.now(timezone.utc), hours=4)
     eng = parse_engagement(yaml.safe_dump(data))
+    assert eng.intensity.allow_uncapped == ["openvas"]
     plan = plan_targets(eng, preview=lambda t: ["172.31.77.11"])
     assert plan.plan_line() == "plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas"
     assert [a.tool for a in plan.actions] == ["nmap", "httpx", "ffuf", "nuclei", "openvas"]
@@ -472,7 +474,11 @@ def test_the_scope_step_refuses_every_out_of_scope_target_before_gvmd(tmp_path, 
     assert facts["ok"], facts
     assert [r["target"] for r in facts["targets"]] == list(openvas_scope.OUT_OF_SCOPE)
     assert all(r["stage"] == "scope" and not r["executed"] for r in facts["targets"])
-    assert facts["gmp_sessions"] == 0 and facts["approvals_asked"] == 0 and facts["denied_at_gate"] == 4
+    # DVWA is in scope: refused only because the engagement copy leaves out allow_uncapped
+    assert facts["not_listed"]["target"] == "172.31.77.11" and not facts["not_listed"]["executed"]
+    assert facts["not_listed"]["reason"] == ("deny: uncapped_not_authorized: openvas has no packets-per-second cap "
+                                             "and the engagement does not list it in intensity.allow_uncapped")
+    assert facts["gmp_sessions"] == 0 and facts["approvals_asked"] == 0 and facts["denied_at_gate"] == 5
 
 
 def test_the_openvas_lab_secrets_and_output_are_git_ignored():

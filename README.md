@@ -226,9 +226,11 @@ antivirus note, and full verification including the SBOM and build provenance.
   the image: it is Greenbone's own Community Edition stack (about 9 GB of images, plus
   its feed data), which you run beside OP-06D; the image holds only the client
   (python-gvm) that drives it over gvmd's Unix socket. It runs only when the engagement
-  file enables it (`tool_options.openvas`), and every OpenVAS scan asks for your
-  approval, because OpenVAS has no packets-per-second cap. See
-  [docs/openvas-tool.md](docs/openvas-tool.md).
+  file enables it (`tool_options.openvas`). OpenVAS has no packets-per-second cap, so
+  it runs only when the engagement file also lists it in `intensity.allow_uncapped`,
+  recording that the client's written authorization allows it: it is then pre-approved
+  and nobody is asked during the run; not listed, every OpenVAS action is refused
+  before anything reaches Greenbone. See [docs/openvas-tool.md](docs/openvas-tool.md).
 - **New tools and template updates arrive as new image releases.**
 - **The planner chooses among the included tools.** It never installs anything. The LLM
   planner is not offered ffuf, which runs only in the fixed plan.
@@ -541,12 +543,13 @@ intensity:
   destructive: false      # destructive actions require this to be true
   name_and_ip: once       # optional; once (default) or both, see below
   approve_ports_over: 1000  # optional; nmap scans of more ports per host ask for approval
+  allow_uncapped: []      # optional; tools without a packets-per-second cap the client authorized (openvas)
 objective: "External attack surface recon"
 planner:                  # optional; without it only the local LLM provider may plan
   allowed_providers: [local]   # local and/or anthropic (hosted: findings leave the host)
 ```
 
-The `planner:` block, `name_and_ip` and `approve_ports_over` are not in `examples/engagement.yaml`;
+The `planner:` block, `name_and_ip`, `approve_ports_over` and `allow_uncapped` are not in `examples/engagement.yaml`;
 `--planner fixed` ignores the `planner:` block. All fields are documented in
 [docs/engagement-parser.md](docs/engagement-parser.md).
 

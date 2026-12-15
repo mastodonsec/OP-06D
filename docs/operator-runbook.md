@@ -313,9 +313,19 @@ intrusive tier's families, whose checks try to gain access (Buffer overflow, Gai
 shell remotely, Privilege escalation, Remote file access, Web application abuses). The
 report's Methodology names them. Without
 `tool_options.openvas` the plan has no OpenVAS step. With it, the fixed plan adds one
-OpenVAS scan per in-scope address, after nuclei, on the open TCP ports nmap found:
+OpenVAS scan per in-scope address, after nuclei, on the open TCP ports nmap found.
+
+Because OpenVAS cannot be held to `max_rps`, it also has to be listed in
+**`intensity.allow_uncapped`**. List it only when the client's written authorization
+allows a scan without a packets-per-second cap: that is the approval, recorded with
+the engagement's `authorized_by` and `signed_scope_ref`, and nobody is asked for it
+during the run. Without it every OpenVAS action is refused
+(`uncapped_not_authorized`) and nothing reaches Greenbone:
 
 ```yaml
+intensity:
+  max_rps: 25
+  allow_uncapped: [openvas]
 tool_credentials:
   openvas:
     ref: gvmd-admin
@@ -418,7 +428,8 @@ op06d run decides each action again when it runs it, and also applies the rate c
   window start when it has not opened yet), less the 3 s every action keeps for
   being stopped. It is not shown once the window has closed.
 - `intensity` is the engagement's `max_rps`, `approve_ports_over`, `name_and_ip` and
-  `destructive` in force.
+  `destructive` in force, and `allow_uncapped=<tools>` when the engagement pre-approves
+  tools without a packets-per-second cap.
 - `dns` lists each hostname and the address it resolved to: check those addresses are
   the client's.
 - One `scope` line appears for each set of entries that share an address, and for
@@ -699,7 +710,9 @@ docker run --rm \
 
 ### Answering the prompts
 
-The run brief, each approval and `op06d runs --close` ask the same way:
+The run brief, each approval and `op06d runs --close` ask the same way. A tool
+without a packets-per-second cap (OpenVAS) is never asked about at run time: the
+engagement file pre-approves it (`intensity.allow_uncapped`) or it is refused.
 
 - **Typed-ahead input is discarded.** When stdin is a terminal, whatever was typed
   before the question appeared (while a tool was running, say), including an
@@ -967,11 +980,15 @@ With OpenVAS enabled:
 - **Failures.** When gvmd refuses a GMP call, the action's error names the call and
   gvmd's status and status text. It is in the audit log's `action_executed` entry and
   in the report's Limitations (`openvas_not_run` or `openvas_failed`).
-- **Approval, every run.** Every OpenVAS action asks you, whatever its risk:
-  `openvas has no packets-per-second cap; max_rps=<n> sets its limits to
-  max_checks=<c>,max_hosts=1`. Answer `y` to scan. Without a terminal, or with
-  `--non-interactive`, it is declined. `op06d plan` and the run brief show it as
-  `needs approval`.
+- **Pre-approved by the engagement.** With `openvas` in `intensity.allow_uncapped`,
+  nobody is asked for the missing rate cap. `op06d plan`, the run brief and the
+  activity stream's `gate` line say `pre-approved by the engagement (authorized_by
+  <authorized_by>, <signed_scope_ref>): openvas has no packets-per-second cap;
+  max_rps=<n> sets its limits to max_checks=<c>,max_hosts=1`; the audit log has a
+  `pre_approved` entry, and the report's gate reason and Methodology say the same.
+  Without it in the list, `op06d plan` and the run brief show the action as `refused:
+  uncapped_not_authorized: ...`, nothing reaches gvmd, and the report lists it under
+  `openvas_not_run`.
 - **While it runs.** The console prints `remote task <id> started` with the limits, a
   `still running` line every minute with OpenVAS's state and percent, and `remote task
   <id> finished` with the result count. The audit log has `scan_started` (with the feed
@@ -1025,6 +1042,7 @@ The events, in the order a run writes them:
 | `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only) and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
 | `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
 | `gate_decision` | the gate decides an action: `allowed` and `reason` |
+| `pre_approved` | a tool without a packets-per-second cap ran without asking, because the engagement lists it in `intensity.allow_uncapped`: `engagement`, `authorized_by`, `signed_scope_ref`, the target, the `limits` its `max_rps` maps to |
 | `approval` | you approve or decline an action; `parameters.answer_read` is your answer as read, `typed_ahead_discarded` whether input typed before the prompt was discarded, `reasks` how many times it was asked again |
 | `action_executed` | an allowed action has finished: `reason` starts with `ok` or the tool's error code |
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
@@ -1523,7 +1541,9 @@ target and tool:
   `not counted`). Methodology has an `openvas` heading with the config's name and id,
   the left-out families, that safe checks and virtual-host expansion were set when the
   config was created (gvmd does not report them back), the feed versions and the GMP
-  version, the load settings, Greenbone's severity bands (Critical 9.0 to 10.0, High 7.0
+  version, the load settings and the engagement's pre-approval (`pre-approved by the
+  engagement (authorized_by ..., ...): openvas has no packets-per-second cap; ...`, also
+  at the end of the action's gate reason in Assessment Activity), Greenbone's severity bands (Critical 9.0 to 10.0, High 7.0
   to 8.9, Medium 4.0 to 6.9, Low 0.1 to 3.9, Log 0.0 as Info) and the Greenbone
   Community Feed notices. The tool versions add `OpenVAS (GMP <version>, NVT feed <version>)`.
 

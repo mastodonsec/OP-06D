@@ -55,8 +55,12 @@ EVENT_PLANNER_CONFIG = "planner_config"
 # The fixed planner's decision for scope entries that share one address: which
 # entry nmap scans, which entries nuclei scans, and the name_and_ip mode.
 EVENT_ADDRESS_GROUP = "address_group"
+# A tool without a packets-per-second cap ran without asking the operator for that
+# reason, because the engagement lists it in intensity.allow_uncapped: who authorized
+# it (authorized_by, signed_scope_ref) and the limits its max_rps maps to.
+EVENT_PRE_APPROVED = "pre_approved"
 # Events whose ``allowed`` flag is meaningful (an allow/deny or approve/decline).
-_ALLOWED_EVENTS = frozenset({EVENT_GATE_DECISION, EVENT_APPROVAL})
+_ALLOWED_EVENTS = frozenset({EVENT_GATE_DECISION, EVENT_APPROVAL, EVENT_PRE_APPROVED})
 EVENT_ACTION_EXECUTED = "action_executed"
 # The run's evidence-store id, written once the run exists and before any action.
 EVENT_RUN_STARTED = "run_started"

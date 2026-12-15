@@ -21,15 +21,22 @@ the authorization window ends, and stops it again after a crash with
 `op06d runs --close`.
 
 OpenVAS is active: it sends many requests, it has no packets-per-second cap,
-and it can exhaust or crash fragile services. Every OpenVAS action asks the
-operator, every run.
+and it can exhaust or crash fragile services. It runs only when the engagement
+file lists it in `intensity.allow_uncapped`, a decision made while the
+engagement is prepared, with the client's written authorization; it is then
+pre-approved and nobody is asked during the run.
 
 ## Enabling it
 
 The plugin is opt-in. It is built, and has a step in the plan, only when the engagement file
-names it under `tool_options`, with the GMP password under `tool_credentials`:
+names it under `tool_options`, with the GMP password under `tool_credentials`,
+and it runs only when `intensity.allow_uncapped` lists it ([Load and
+pre-approval](#load-and-pre-approval)):
 
 ```yaml
+intensity:
+  max_rps: 25
+  allow_uncapped: [openvas]                  # OpenVAS has no packets-per-second cap
 tool_credentials:
   openvas:
     ref: gvmd-admin                          # shown in the audit log and the report
@@ -66,7 +73,7 @@ open TCP ports nmap found for that address in this run:
 
 ```
 plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
-[5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: needs approval (openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1)
+[5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed; pre-approved by the engagement (authorized_by operator@example.com, LAB-INTERNAL-NOT-A-CLIENT): openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1
 ```
 
 - It scans exactly the address the gate pinned, never a name or a range. A
@@ -199,7 +206,7 @@ config OP-06D ever deletes is one it has just created in that action.
 The config's name, id, families, hash and family list version go into
 `scan_started` and the report's Methodology.
 
-## Load and approval
+## Load and pre-approval
 
 OpenVAS has no packets-per-second cap. The load controls are how many hosts it
 scans at once (`max_hosts`) and how many checks it runs at once on a host
@@ -213,11 +220,22 @@ scans at once (`max_hosts`) and how many checks it runs at once on a host
 | 50 to 99 | 1 | 3 |
 | 100 and above | 1 | 4 |
 
-Because the rate itself is not capped, every OpenVAS action asks the operator,
-every run, whatever its risk. The approval prompt, `op06d plan` and the run
-brief say `openvas has no packets-per-second cap; max_rps=<n> sets its limits
-to max_checks=<c>,max_hosts=1`. With `--non-interactive` and no approver, the
-action is declined.
+Because the rate itself is not capped, running OpenVAS is decided in the
+engagement file, not at a prompt during the run:
+
+- **Listed in `intensity.allow_uncapped`**: every OpenVAS action is
+  pre-approved. `op06d plan`, the run brief, the activity stream's `gate` line
+  and the report's gate reason say `pre-approved by the engagement (authorized_by <authorized_by>, <signed_scope_ref>): openvas has no packets-per-second cap; max_rps=<n> sets its limits to max_checks=<c>,max_hosts=1`; a `pre_approved` audit entry
+  records the engagement, `authorized_by`, `signed_scope_ref`, the target and
+  the limits; the Methodology repeats the sentence. Nobody is asked for this
+  reason, and `--non-interactive` does not decline it. An action that needs
+  approval for another reason as well (its risk at the approval threshold)
+  still asks for that.
+- **Not listed**: every OpenVAS action is refused before the gate as
+  `deny: uncapped_not_authorized: openvas has no packets-per-second cap and the
+  engagement does not list it in intensity.allow_uncapped`: no GMP session is
+  opened and nothing reaches gvmd. The plan and the run brief show it as
+  refused, and the report's Limitations list it under `openvas_not_run`.
 
 ## Run time and stopping
 
@@ -277,7 +295,8 @@ stop it again, through the same socket and credential. Its answers are
   version gvmd speaks (`get_version` answers the protocol version, not
   gvmd's own), as `(GMP 22.7)`;
 - the load settings (`max_hosts`, `max_checks`) and that there is no
-  packets-per-second cap;
+  packets-per-second cap, and the pre-approval sentence (who authorized it, the
+  signed scope reference, the limits);
 - the QoD threshold, how many results below it were not reported, and the
   severity bands;
 - the Greenbone Community Feed's ODbL notice, and the CERT-Bund and DFN-CERT
@@ -306,7 +325,7 @@ references.
 |---|---|
 | `openvas_rate_not_capped` | any OpenVAS scan ran: the request rate was not capped, only `max_hosts` and `max_checks` |
 | `openvas_may_disrupt` | any OpenVAS scan ran: its checks can exhaust or crash fragile services |
-| `openvas_not_run` | refused before it ran (no open ports, or `max_rps` below 10), or the scan never started: gvmd not ready, no connection or login, a GMP call refused, or a same-named config that fails the check; the entry has gvmd's answer |
+| `openvas_not_run` | refused before it ran (no open ports, `max_rps` below 10, or not listed in `intensity.allow_uncapped`), or the scan never started: gvmd not ready, no connection or login, a GMP call refused, or a same-named config that fails the check; the entry has gvmd's answer |
 | `openvas_failed` | the scan failed after it started; the entry has the error, and the results read before it are kept and marked partial |
 | `openvas_stop_not_confirmed` | a stop gvmd did not confirm; the scan may still be running |
 | `openvas_results_truncated` | more than 1,000 results |

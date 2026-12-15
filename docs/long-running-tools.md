@@ -35,7 +35,7 @@ A remote tool's `ToolPlugin` sets `long_running` to a `LongRunning`:
 | `stop_lead_seconds` | how long before the deadline the toolbox asks the remote task to stop, and how long it then waits for the stop to be confirmed. At least `op06d.remote.MIN_STOP_LEAD_S` (6 seconds: the toolbox's deadline lead `DEADLINE_STOP_LEAD_S` plus the terminate grace `TERMINATE_GRACE_S`), so the stop and its kill escalation are both asked for before the deadline guard fires. `LongRunning` refuses a lower value, 0 included. |
 | `rate_mapping(intensity)` | a pure function from the engagement's `intensity` to the tool's own limits, for example `{"max_hosts": 1, "max_checks": 4}`: identifier keys, integer, string or boolean values. |
 | `rate_floor` | the lowest `max_rps` the tool runs at. |
-| `has_packet_rate_cap` | False (the default) when the tool cannot be held to a packets-per-second rate. |
+| `has_packet_rate_cap` | False (the default) when the tool cannot be held to a packets-per-second rate. Such a tool runs only when the engagement lists it in `intensity.allow_uncapped` (step 2 below), and its `uncapped_not_authorized` refusal is listed under `<name>_not_run` in the report's Limitations unless `refusal_limitations` names another kind. |
 | `credential_names` | the `tool_credentials` names the plugin accepts (below). |
 | `recovery_stop(request)` | stops a remote task a run left behind and returns a short answer such as `stopped` or `already done` (below). |
 | `poll_interval_s` | seconds between status polls (default 30). |
@@ -86,18 +86,27 @@ the toolbox calls: the toolbox drives the handle.
 A remote tool's action goes through `GatedToolbox.execute` like every other:
 
 1. Validation, the destructive check and the tool's own refusal hooks.
-2. `max_rps` below `rate_floor`: refused as `deny: rate_below_floor: ...`
-   before the gate, with no rate slot and no approval prompt.
+2. No packets-per-second cap and not listed in the engagement's
+   `intensity.allow_uncapped`: refused as `deny: uncapped_not_authorized:
+   <tool> has no packets-per-second cap and the engagement does not list it
+   in intensity.allow_uncapped`, before the gate, with no rate slot, no
+   approval prompt and nothing sent to the service. `max_rps` below
+   `rate_floor`: refused as `deny: rate_below_floor: ...`, the same way.
 3. Less than `min_run_seconds + stop_lead_seconds` before the deadline:
    refused as `deny: window_too_short: <tool> needs <min_run>s to run plus
    its <lead>s stop lead (<sum>s) and <n>s are left (deadline: ...)`. The
    watchdog stops the scan at the deadline less the stop lead, so the scan
    gets its minimum run time only with both left.
 4. The gate: scope, window, rate cap and the resolve-once DNS pin.
-5. Approval. A tool with no packets-per-second cap always asks the operator,
-   whatever its risk; the prompt and the `approval` audit entry say
-   `<tool> has no packets-per-second cap; max_rps=<n> sets its limits to
-   max_checks=4,max_hosts=1`.
+5. Pre-approval and approval. A tool with no packets-per-second cap that the
+   engagement lists in `intensity.allow_uncapped` is pre-approved: the
+   `gate_decision` entry carries `pre_approved`, a `pre_approved` audit entry
+   follows it, and the gate reason the report shows ends with
+   `pre-approved by the engagement (authorized_by <authorized_by>,
+   <signed_scope_ref>): <tool> has no packets-per-second cap; max_rps=<n> sets
+   its limits to max_checks=4,max_hosts=1`. The operator is not asked for the
+   missing cap. Any other approval reason (risk at the approval threshold, a
+   tool's `approval_reason`) is still asked, as for every tool.
 6. The toolbox builds the handle and compares `targets()` with the pinned
    address. Any other list is refused as
    `deny: remote_targets_mismatch: ...`, and nothing is created on the
@@ -116,7 +125,7 @@ A remote tool's action goes through `GatedToolbox.execute` like every other:
     a stop the service did not confirm: that task may still be running, and
     recovery needs it.
 
-`op06d plan` and the run brief show the same refusals and approval reasons as
+`op06d plan` and the run brief show the same refusals, approval reasons and pre-approvals as
 the run, from the same checks.
 
 ## Stopping
@@ -252,6 +261,7 @@ hash chain as every other entry:
 
 | Event | Parameters |
 |---|---|
+| `pre_approved` | for a tool without a packets-per-second cap listed in `intensity.allow_uncapped`, after the `gate_decision` that allowed it: `engagement`, `authorized_by`, `signed_scope_ref`, `limits` (the rate mapping's result), `iteration`, `params`; its reason is the `pre-approved by the engagement ...` sentence. The action's coverage keeps the same (`pre_approved`). |
 | `scan_started` | `task_id`, `config`, `endpoint`, `limits` (the rate mapping's result), `deadline`, `deadline_of`, `credentials` (references only), and `facts` when the handle set any |
 | `scan_progress` | `task_id`, `state`, `percent` (null when the service gives none); written at the first poll, on every change of state or percent, and at least every 60 seconds |
 | `scan_stopped` | `task_id`, `by` (`operator`, `deadline` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `endpoint`, `deadline`, `deadline_of`, and `facts` the handle added or changed after `scan_started` |

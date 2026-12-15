@@ -56,7 +56,7 @@ Engagement  (frozen pydantic model)
   |- engagement: str
   |- authorization: Authorization   client, signed_scope_ref, authorized_by, window (UTC)
   |- scope: Scope                   in_scope, out_of_scope (normalized)
-  |- intensity: Intensity           max_rps, destructive, name_and_ip, approve_ports_over
+  |- intensity: Intensity           max_rps, destructive, name_and_ip, approve_ports_over, allow_uncapped
   |- objective: str
   |- interactsh_server: str | None  optional self-hosted out-of-band server
   |- planner: PlannerPolicy | None  optional; allowed_providers for the LLM planner
@@ -142,6 +142,7 @@ intensity:
   destructive: false                       # default false
   name_and_ip: once                        # once (default) or both
   approve_ports_over: 1000                 # default 1000; integer >= 1
+  allow_uncapped: [openvas]                # default []; tools without a packets-per-second cap
 objective: "External attack surface recon"
 # Optional fields (not in examples/engagement.yaml):
 interactsh_server: oast.lab.example-redteam.net   # self-hosted only; omit to keep out-of-band checks off
@@ -192,9 +193,10 @@ tool credential, `tool_credentials` with an `env:` or `file:` source.
 | `destructive` | Boolean, defaults to `false` |
 | `name_and_ip` | `once` (default) or `both`; any other value is rejected. For a host listed by name and by IP, the fixed planner runs nmap once on the address either way. `once`: nuclei scans the hostname only, and the report's Limitations names the IP whose default virtual host it did not scan. `both`: nuclei also scans the IP. See [How the fixed planner uses it](#how-the-fixed-planner-uses-name_and_ip) |
 | `approve_ports_over` | Integer, at least 1, defaults to `1000`. An nmap call that scans more ports per host than this (the profile's port count, or the ports its `ports` list expands to) asks for operator approval, whatever its risk: `full` (65,535 ports) and `ports: 1-65535` do with the default, `service` and `default` (1,000 ports) do not. A high value such as `65535` turns the rule off. See [nmap-tool.md](nmap-tool.md#approval-by-volume) |
+| `allow_uncapped` | Optional list of tool names, default empty. A tool that OP-06D cannot hold to `max_rps` (its plugin declares no packets-per-second cap; today only `openvas`) runs only when it is listed here, which records that the client's written authorization allows it. A listed tool is pre-approved: the plan, the run brief and the activity stream say `pre-approved by the engagement (authorized_by <authorized_by>, <signed_scope_ref>): <tool> has no packets-per-second cap; max_rps=<n> sets its limits to <limits>`, a `pre_approved` audit entry records it, and the operator is not asked for that reason (any other approval reason on the same action is still asked). A tool without a cap that is not listed is refused before anything reaches its service, as `uncapped_not_authorized`. Listing a tool that has a cap (`nmap`, `httpx`, `ffuf`, `nuclei`), a name no plugin has, or the same tool twice is rejected on load |
 | `interactsh_server` | Optional. A plain hostname: public interactsh servers (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com` and their subdomains), IP addresses, wildcards, URLs and paths are rejected. Lowercased, trailing dot removed |
 | `planner.allowed_providers` | Optional block; if present, a non-empty list of `local` and/or `anthropic` (duplicates removed) |
-| `tool_credentials` | Optional. Each key must be a name a registered plugin declares in its `credential_names`; no plugin OP-06D ships declares one, so every entry is refused with `no plugin accepts a credential named '<name>'`. Each entry has exactly `ref` (1-64 chars of `[A-Za-z0-9._-]`, starting with a letter or digit) and `source` (`env:NAME` or `file:/absolute/path`); any other key or source, such as a literal value, is refused. The value is read at load: an unset variable, an unreadable file, a file with any group or other permission bits on POSIX (it must be 0600), a value shorter than 8 characters or one with a line break is refused. Error messages never contain the value |
+| `tool_credentials` | Optional. Each key must be a name a registered plugin declares in its `credential_names`. The openvas plugin declares `openvas`: `tool_credentials.openvas` holds the reference to its GMP password, and `tool_options.openvas.credential: openvas` points at it (see docs/openvas-tool.md). Any other name is refused with `no plugin accepts a credential named '<name>' (accepted: openvas)`. Each entry has exactly `ref` (1-64 chars of `[A-Za-z0-9._-]`, starting with a letter or digit) and `source` (`env:NAME` or `file:/absolute/path`); any other key or source, such as a literal value, is refused. The value is read at load: an unset variable, an unreadable file, a file with any group or other permission bits on POSIX (it must be 0600), a value shorter than 8 characters or one with a line break is refused. Error messages never contain the value |
 
 ## How the fixed planner uses `name_and_ip`
 

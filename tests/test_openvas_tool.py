@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,7 +23,7 @@ import fake_gmp
 import op06d.registry
 from fake_remote_tool import FakeClock
 from op06d.audit import AuditLog, read_log
-from op06d.engagement import parse_engagement
+from op06d.engagement import EngagementError, parse_engagement
 from op06d.gate import Gate
 from op06d.normalize import Provenance, Severity
 from op06d.nmap_tool import NmapTool
@@ -72,7 +73,7 @@ def short_stop(monkeypatch):
 
 
 def _data(start: datetime, end: datetime, *, max_rps: int = 25, enabled: bool = True,
-          options: dict | None = None) -> dict:
+          options: dict | None = None, allow_uncapped: bool = True) -> dict:
     data = {
         "engagement": "openvas-test",
         "authorization": {"client": "Test", "signed_scope_ref": "SOW-1", "authorized_by": "ops@example.com",
@@ -84,6 +85,8 @@ def _data(start: datetime, end: datetime, *, max_rps: int = 25, enabled: bool = 
     }
     if enabled:
         data["tool_options"] = {"openvas": options or {"gmp_socket": fake_gmp.SOCKET, "credential": "openvas"}}
+    if allow_uncapped:
+        data["intensity"]["allow_uncapped"] = ["openvas"]
     return data
 
 
@@ -134,9 +137,9 @@ class Box:
 
 
 def _box(tmp_path, *, seconds_left: float = 7200, max_rps: int = 25, ports=(22, 80),
-         approver: Approver | None = None) -> Box:
+         approver: Approver | None = None, allow_uncapped: bool = True) -> Box:
     clock = FakeClock()
-    eng = _engagement(clock, seconds_left, max_rps=max_rps)
+    eng = _engagement(clock, seconds_left, max_rps=max_rps, allow_uncapped=allow_uncapped)
     [tool] = [t for t in build_tools(eng) if t.name == openvas.NAME]
     log = AuditLog.for_engagement(eng, tmp_path / "audit", clock=clock)
     gate = Gate(eng, resolver=lambda h: [IP], audit_pin=log.record_dns_pin, now=clock)
@@ -657,21 +660,26 @@ def test_a_rate_below_the_floor_is_refused_before_the_gate(gvmd, tmp_path):
     assert gvmd.calls == [] and b.approver.requests == []
 
 
-def test_every_run_asks_for_approval_and_shows_the_limits(gvmd, tmp_path):
+def test_listed_in_allow_uncapped_every_run_is_pre_approved_with_its_limits(gvmd, tmp_path):
     b = _box(tmp_path, max_rps=60)
     b.scan()
     b.scan()
-    assert len(b.approver.requests) == 2
-    for request in b.approver.requests:
-        assert ("openvas has no packets-per-second cap; max_rps=60 sets its limits to max_checks=3,max_hosts=1"
-                in request.approval_reasons)
+    assert b.approver.requests == []  # nobody is asked for the missing rate cap
+    pre = [e for e in read_log(b.log.path) if e.event == "pre_approved"]
+    assert len(pre) == 2 and all(e.reason == (
+        "pre-approved by the engagement (authorized_by ops@example.com, SOW-1): openvas has no "
+        "packets-per-second cap; max_rps=60 sets its limits to max_checks=3,max_hosts=1") for e in pre)
+    assert all(e.parameters["limits"] == {"max_hosts": 1, "max_checks": 3} for e in pre)
     assert [a["preferences"]["max_checks"] for a in gvmd.args("create_task")] == [3, 3]
 
 
-def test_a_declined_approval_sends_nothing(gvmd, tmp_path):
-    b = _box(tmp_path, approver=Approver(False))
+def test_not_listed_in_allow_uncapped_openvas_is_refused_and_nothing_reaches_gvmd(gvmd, tmp_path):
+    b = _box(tmp_path, allow_uncapped=False)
     result = b.scan()
-    assert not result.executed and gvmd.calls == []
+    assert not result.executed and gvmd.calls == [] and b.approver.requests == []
+    assert result.decision.reason == ("deny: uncapped_not_authorized: openvas has no packets-per-second cap and "
+                                      "the engagement does not list it in intensity.allow_uncapped")
+    assert "pre_approved" not in [e.event for e in read_log(b.log.path)]
 
 
 def test_the_long_running_settings():
@@ -995,8 +1003,58 @@ def test_a_whole_run_reports_the_scan_cleans_up_after_the_store_and_never_leaks(
     assert "Open Database License (ODbL)" in text and "CERT-Bund advisories" in text
     assert "openvas_rate_not_capped" in text and "openvas_may_disrupt" in text
     assert "Apache HTTP Server &lt; 2.4.49 Multiple Vulnerabilities" in text
+    # the pre-approval: in the Methodology and in the action table's gate reason
+    pre = ("re-approved by the engagement (authorized_by ops@example.com, SOW-1): openvas has no packets-per-second "
+           "cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1")
+    assert "P" + pre + "." in text and "; p" + pre in text
+    assert [e.event for e in events].count("pre_approved") == 1 and "approval" not in [e.event for e in events]
     for blob in (summary.audit_log_path.read_bytes(), (tmp_path / "out" / "evidence.db").read_bytes(), text.encode()):
         assert fake_gmp.SECRET.encode() not in blob
+
+
+def test_a_whole_run_without_allow_uncapped_refuses_openvas_with_a_limitation(gvmd, tmp_path):
+    from op06d.cli import run_engagement
+
+    now = datetime.now(timezone.utc)
+    path = tmp_path / "engagement.yaml"
+    path.write_text(yaml.safe_dump(_data(now - timedelta(hours=1), now + timedelta(hours=2), allow_uncapped=False)),
+                    encoding="utf-8")
+    summary = run_engagement(
+        path, tmp_path / "out", tools=[FakeNmap((22, 80))] + [t for t in build_tools(_engagement(allow_uncapped=False))
+                                                               if t.name == openvas.NAME],
+        resolver=lambda h: [IP], non_interactive=True, run_now=True, approver=Approver(), notice=lambda line: None,
+        planner=lambda e: [ToolAction("nmap", IP, {"profile": "service"}), ToolAction(openvas.NAME, IP, {})])
+    assert summary.status == "completed" and summary.executed == 1 and gvmd.calls == []
+    [html] = list((tmp_path / "out").glob("*.html"))
+    text = html.read_text(encoding="utf-8")
+    assert "openvas_not_run" in text
+    assert ("openvas on 203.0.113.11 did not run: openvas has no packets-per-second cap and the engagement does not "
+            "list it in intensity.allow_uncapped.").replace("203.0.113.11", IP) in text
+    assert "uncapped_not_authorized" in text
+
+
+@pytest.mark.parametrize("listed, problem", [
+    ([], None), (["openvas"], None),
+    (["nmap"], "intensity.allow_uncapped: nmap holds to max_rps, so it is never pre-approved; list only tools "
+               "without a packets-per-second cap (openvas)"),
+    (["nessus"], "intensity.allow_uncapped: no tool named 'nessus' (tools without a packets-per-second cap: "
+                 "openvas)"),
+    (["openvas", "openvas"], "intensity.allow_uncapped: openvas is listed twice"),
+    ([""], "allow_uncapped"),
+])
+def test_allow_uncapped_is_checked_on_load(listed, problem):
+    now = datetime.now(timezone.utc)
+    data = _data(now - timedelta(hours=1), now + timedelta(hours=2), allow_uncapped=False)
+    data["intensity"]["allow_uncapped"] = listed
+    if problem is None:
+        assert parse_engagement(yaml.safe_dump(data)).intensity.allow_uncapped == listed
+    else:
+        with pytest.raises(EngagementError, match=re.escape(problem)):
+            parse_engagement(yaml.safe_dump(data))
+
+
+def test_allow_uncapped_defaults_to_empty():
+    assert _engagement(allow_uncapped=False).intensity.allow_uncapped == []
 
 
 def test_the_example_engagement_enables_openvas(tmp_path):
@@ -1006,6 +1064,7 @@ def test_the_example_engagement_enables_openvas(tmp_path):
     data["tool_credentials"]["openvas"]["source"] = f"env:{ENV}"
     eng = parse_engagement(yaml.safe_dump(data))
     assert eng.tool_options_for(openvas.NAME)["gmp_username"] == "admin"
+    assert eng.intensity.allow_uncapped == ["openvas"]
     assert openvas.rate_mapping(eng.intensity) == {"max_hosts": 1, "max_checks": 2}
 
 

@@ -88,8 +88,11 @@ Long-running remote tools
 A plugin with a ``LongRunning`` declaration (``op06d.remote``) runs through
 the same ``execute``. Before the gate it is refused as ``rate_below_floor``
 when ``max_rps`` is under its floor, and as ``window_too_short`` with less
-than its ``min_run_seconds`` plus its ``stop_lead_seconds`` left; without a packets-per-second cap it always
-asks for operator approval, showing the limits the rate maps to. At the run
+than its ``min_run_seconds`` plus its ``stop_lead_seconds`` left. Without a packets-per-second cap it
+runs only when the engagement lists it in ``intensity.allow_uncapped``: then it is pre-approved (a
+``pre_approved`` audit entry with who authorized it and the limits the rate maps to; the operator is
+not asked for that reason), and otherwise it is refused before the gate as ``uncapped_not_authorized``.
+Any other approval reason on the same action is still asked. At the run
 step the toolbox builds its remote handle, refuses the action unless the
 handle's target list is exactly the pinned address, and ``op06d.remote.drive``
 runs the scan: it is recorded for recovery, audited (``scan_started``,
@@ -140,6 +143,7 @@ from op06d.audit import (
     EVENT_APPROVAL,
     EVENT_DEADLINE_REACHED,
     EVENT_INJECTION_FLAG,
+    EVENT_PRE_APPROVED,
     AuditError,
     AuditLog,
 )
@@ -147,7 +151,7 @@ from op06d.engagement import Engagement
 from op06d.gate import ALLOWED, DENIED_AUDIT, DENIED_RATE, Gate, GateDecision
 from op06d.redaction import scrub
 from op06d.sanitize import SanitizedOutput, sanitize_tool_output, sha256_of
-from op06d.toolplugin import RATE_BELOW_FLOOR, LongRunning, active_registry
+from op06d.toolplugin import RATE_BELOW_FLOOR, UNCAPPED_NOT_AUTHORIZED, LongRunning, active_registry
 
 STAGE_TOOL = "tool"  # denied before the gate: unknown tool, bad parameters, destructive
 STAGE_APPROVAL = "approval"
@@ -359,6 +363,9 @@ class ActionPreview:
     scan_addresses: tuple[str, ...] = ()  # the pinned addresses for a hostname; () otherwise
     stage: str = ""  # STAGE_TOOL for a refusal, the gate stage for a gate decision
     inputs: str = ""  # what the tool takes from the run itself (open_ports_from_run, http_services_from_run), or ""
+    # A tool without a packets-per-second cap that the engagement lists in
+    # intensity.allow_uncapped: "pre-approved by the engagement (...): ..."; "" otherwise.
+    pre_approved: str = ""
 
 
 def redact_parameters(
@@ -687,6 +694,10 @@ class GatedToolbox:
             if plugin is not None and plugin.long_running is not None:
                 self.__remote[name] = plugin.long_running
         self.__intensity = engagement.intensity
+        self.__allow_uncapped = frozenset(engagement.intensity.allow_uncapped)
+        self.__authorization = {"engagement": engagement.engagement,
+                                "authorized_by": engagement.authorization.authorized_by,
+                                "signed_scope_ref": engagement.authorization.signed_scope_ref}
         self.__credential_refs = engagement.credential_refs()
         self.__sleep = sleep or time.sleep
 
@@ -751,6 +762,8 @@ class GatedToolbox:
         # A tool that works on what this run found (open ports, HTTP(S) services): the
         # plan says which, since they are known only when it runs.
         inputs = _inputs_from_run(tool)
+        approved_by_engagement = self.__pre_approval(tool)
+        pre = approved_by_engagement["text"] if approved_by_engagement else ""
         if refusal:
             return ActionPreview(tool_name, target, params, PREVIEW_REFUSED, refusal, risk, stage=STAGE_TOOL,
                                  inputs=inputs)
@@ -760,16 +773,18 @@ class GatedToolbox:
                                  decision.resolved_ips, decision.stage, inputs)
         if needs:
             return ActionPreview(tool_name, target, params, PREVIEW_APPROVAL, approval_text(needs), risk,
-                                 needs, decision.resolved_ips, decision.stage, inputs)
+                                 needs, decision.resolved_ips, decision.stage, inputs, pre)
         return ActionPreview(tool_name, target, params, PREVIEW_ALLOWED, decision.reason, risk, (),
-                             decision.resolved_ips, decision.stage, inputs)
+                             decision.resolved_ips, decision.stage, inputs, pre)
 
     def __sink(self, action: ToolAction, iteration: int, event: str | None = None,
-               approval: tuple[str, ...] = ()):
+               approval: tuple[str, ...] = (), pre_approved: str = ""):
         kwargs = {} if event is None else {"event": event}
         parameters: dict[str, Any] = {"iteration": iteration, "params": self.redact(action)}
         if approval:
             parameters["approval"] = list(approval)
+        if pre_approved:
+            parameters["pre_approved"] = pre_approved
         return self.__log.sink(tool=action.tool, parameters=parameters, **kwargs)
 
     def __approval_reasons(self, tool: Tool, params: dict[str, Any], risk: Risk) -> tuple[str, ...]:
@@ -780,11 +795,6 @@ class GatedToolbox:
         reasons: list[str] = []
         if risk >= self.__threshold:
             reasons.append(f"risk {Risk(risk).name}")
-        long_running = self.__remote.get(tool.name)
-        if long_running is not None and not long_running.has_packet_rate_cap:
-            limits = self.__limits(long_running)
-            reasons.append(f"{tool.name} has no packets-per-second cap; max_rps={self.__intensity.max_rps} "
-                           f"sets its limits to {remote.limits_text(limits) if limits else 'none'}")
         hook = getattr(tool, "approval_reason", None)
         if hook is not None:
             try:
@@ -819,11 +829,35 @@ class GatedToolbox:
         except Exception:
             return None
 
+    def __uncapped(self, tool: Tool | None) -> LongRunning | None:
+        """The declaration of a long-running tool without a packets-per-second cap, or None."""
+        long_running = self.__remote.get(tool.name) if tool is not None else None
+        return long_running if long_running is not None and not long_running.has_packet_rate_cap else None
+
+    def __pre_approval(self, tool: Tool | None) -> dict[str, Any] | None:
+        """For a tool without a packets-per-second cap that the engagement lists in
+        ``intensity.allow_uncapped``: who authorized it, its limits and the sentence
+        the plan, the activity stream, the audit log and the report show. None otherwise."""
+        long_running = self.__uncapped(tool)
+        if long_running is None or tool is None or tool.name not in self.__allow_uncapped:
+            return None
+        limits = self.__limits(long_running) or {}
+        auth = self.__authorization
+        text = clip(f"pre-approved by the engagement (authorized_by {auth['authorized_by']}, "
+                    f"{auth['signed_scope_ref']}): {tool.name} has no packets-per-second cap; "
+                    f"max_rps={self.__intensity.max_rps} sets its limits to "
+                    f"{remote.limits_text(limits) if limits else 'none'}", 400)
+        return {**auth, "limits": dict(limits), "text": text}
+
     def __remote_refusal(self, tool: Tool) -> str | None:
-        """Why a long-running tool is refused at this engagement's rate, or None."""
+        """Why a long-running tool is refused: not authorized without a rate cap, or
+        not at this engagement's rate; None when it is not refused."""
         long_running = self.__remote.get(tool.name)
         if long_running is None:
             return None
+        if self.__uncapped(tool) is not None and tool.name not in self.__allow_uncapped:
+            return (f"{UNCAPPED_NOT_AUTHORIZED}: {tool.name} has no packets-per-second cap and the engagement "
+                    "does not list it in intensity.allow_uncapped")
         max_rps = self.__intensity.max_rps
         if max_rps < long_running.rate_floor:
             return (f"{RATE_BELOW_FLOOR}: {tool.name} runs at max_rps {long_running.rate_floor} or more, and "
@@ -1009,12 +1043,26 @@ class GatedToolbox:
         if refusal:
             return self.__refuse(action, sink, refusal)
         assert tool is not None and risk is not None
-        gate_sink = self.__sink(action, iteration, approval=needs) if needs else sink
+        pre = self.__pre_approval(tool)
+        gate_sink = (self.__sink(action, iteration, approval=needs, pre_approved=pre["text"] if pre else "")
+                     if needs or pre else sink)
         decision = self.__gate.check(action.target, audit=gate_sink)  # <- the gate
         if not decision.allowed:
             outcome = Outcome.RATE_LIMITED if decision.stage == DENIED_RATE else Outcome.DENIED
             return ExecutionResult(action, outcome, decision, executed=False, risk=risk)
         assert decision.stage == ALLOWED
+        if pre is not None:
+            # The engagement's pre-approval replaces the operator's answer for the missing rate cap
+            # (other approval reasons are still asked below). It must be on record before the tool runs.
+            try:
+                self.__log.record(
+                    EVENT_PRE_APPROVED, target=action.target, tool=action.tool, allowed=True,
+                    parameters={"iteration": iteration, "params": self.redact(action),
+                                **{k: v for k, v in pre.items() if k != "text"}},
+                    reason=pre["text"])
+            except Exception:
+                return self.__deny_after_gate(action, sink, decision, "deny: audit logging failed", risk)
+            decision = dataclasses.replace(decision, reason=f"{decision.reason}; {pre['text']}")
 
         phase = "approval"
         try:
@@ -1101,6 +1149,7 @@ class GatedToolbox:
                     clock=self.__gate.now, sleep=self.__sleep,
                     max_result_rows=long_running.max_result_rows,
                     max_result_bytes=long_running.max_result_bytes,
+                    pre_approved={k: v for k, v in pre.items() if k != "limits"} if pre else None,
                     record=lambda event, parameters, reason: self.__log.record(
                         event, target=action.target, tool=action.tool,
                         parameters={"iteration": iteration, "params": self.redact(action), **parameters},
