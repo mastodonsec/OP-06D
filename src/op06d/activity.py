@@ -543,6 +543,8 @@ class ActivityStream:
         elif ev == "findings_merged":
             self._audit(e, "merge", reason, outcome="merged", tool_findings=p.get("tool_findings"),
                         reported_findings=p.get("reported_findings"))
+        elif ev in ("finding_adjusted", "finding_rerecorded"):
+            self._audit(e, "audit", f"{ev} {reason}", finding_id=clean(p.get("finding_id"), 40) or None)
         elif ev == "run_failed":
             self._audit(e, "error", f"internal error: {clean(p.get('message'), FIELD_CHARS)}; closing the run "
                         "as failed", outcome="failed", colour="red", error=p.get("error"))

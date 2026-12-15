@@ -53,6 +53,7 @@ from op06d import children, remote
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
 from op06d.approval import Asked, ConsoleApprover, ask, enable_line_editing
 from op06d.audit import (
+    EVENT_FINDING_RERECORDED,
     EVENT_PLANNER_CONFIG,
     EVENT_REMOTE_TASKS_RECOVERED,
     EVENT_RUN_BRIEF,
@@ -568,6 +569,7 @@ def run_engagement(
         }
         log.add_observer(activity.on_audit)
     run_id = store.start_run(eng, audit_log_path=str(log.path), tool_versions=versions, clock=clock)
+    log.set_run(run_id)  # from here every audit entry carries parameters.run_id, until the run is closed
     try:
         log.record(EVENT_RUN_STARTED, parameters={"run_id": run_id, "planner": planner_mode},
                    reason=f"run {run_id} started ({planner_mode} planner)")
@@ -672,7 +674,11 @@ def run_engagement(
         if result.executed:
             normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope,
                                                     severity_mapping=severity_mapping)
-            store.record_findings(run_id, action_id, normalized)
+            store.record_findings(run_id, action_id, normalized, on_rerecorded=lambda change: log.record(
+                EVENT_FINDING_RERECORDED, tool=result.action.tool, target=result.action.target,
+                parameters={"iteration": i, **change},
+                reason=f"{change['title']} ({change['finding_id']}) recorded again by a later action; "
+                       f"changed: {', '.join(change['changed'])}").seq)
             if result.after_store is not None:
                 result.after_store()  # a remote tool's cleanup on its service, now that it is stored
             if activity is not None:
@@ -855,6 +861,7 @@ def run_engagement(
                                        status=status, out_dir=out_dir, formats=formats, activity=activity,
                                        settle=settle, merge_rules=merge_rules)
             except Exception as close_error:
+                log.clear_run()
                 print(f"error: run {run_id} could not be closed ({_one_line(close_error)}); it is still "
                       f"recorded as running. Close it with: {_close_command(db_path, run_id)}",
                       file=sys.stderr, flush=True)
@@ -862,6 +869,7 @@ def run_engagement(
                     error = close_error
                 _annotate(error, run_id, None, closed=False)
                 raise error
+    log.clear_run()
     if error is not None:
         assert closed is not None
         _annotate(error, run_id, closed.report_html_path, closed=True)
@@ -1136,7 +1144,9 @@ def _close_remote_tasks(args: argparse.Namespace, store: EvidenceStore, run, tas
     recovered = _recover_remote(tasks)
     stopped = sum(1 for e in recovered if e.get("stopped") != "no")
     try:
-        AuditLog(log_path, run.engagement).record(
+        log = AuditLog(log_path, run.engagement)
+        log.set_run(run.run_id)
+        log.record(
             EVENT_REMOTE_TASKS_RECOVERED, tool="operator",
             parameters={"run_id": run.run_id, "source": source,
                         "answer_read": clip_answer(read) if read is not None else None, **prompted,
@@ -1239,6 +1249,7 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
         before = store.get_interruption(run_id)
         earlier = {"before": before} if before else {}
         log = AuditLog(log_path, run.engagement)
+        log.set_run(run_id)
         log.record(
             EVENT_RUN_RECOVERED, tool="operator",
             parameters={"run_id": run_id, "source": source,

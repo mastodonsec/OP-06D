@@ -50,7 +50,9 @@ toolbox keeps its tools in a private (name-mangled) attribute and its public API
 is exactly `describe()` (names and metadata, no callables), `redact()`
 (parameters as written to the audit log), `preview()` and `execute()`.
 `execute()` always calls `Gate.check` before `tool.run`. There is no accessor
-that returns a tool. A long-running remote tool is fixed-plan only, so it never
+that returns a tool. Its result carries the `seq` of the action's `gate_decision`
+entry and, when the tool ran, of its `action_executed` entry (`gate_seq`,
+`executed_seq`); the evidence store keeps both on the action's row. A long-running remote tool is fixed-plan only, so it never
 reaches this loop; in a fixed-plan run the same `execute()` drives its remote
 handle at the run step instead of `tool.run`
 ([long-running-tools.md](long-running-tools.md)).
