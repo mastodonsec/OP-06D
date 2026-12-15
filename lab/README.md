@@ -237,9 +237,10 @@ op06d run decides each action again when it runs it, and also applies the rate c
 Then run it, attached to your terminal (no `-T`), so it can ask you. Before any action
 it prints which entries share an address, then the run brief: the same preview, built
 from the addresses the run pinned, so its eight actions are the ones the run takes, in
-that order. It then asks EXIT / RUN NOW: type `run` and press Enter. Enter, anything
-else, or no answer within 120 seconds is EXIT: nothing is scanned, the run is closed as
-`exited`, and the command exits with status 3.
+that order. It then asks EXIT / RUN NOW: type `run` and press Enter. `exit`, Enter,
+or no answer within 120 seconds is EXIT: nothing is scanned, the run is closed as
+`exited`, and the command exits with status 3. Any other answer is asked again, and
+anything typed before the question appeared is discarded.
 
 PowerShell 7 or bash / zsh:
 
@@ -276,7 +277,7 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
-EXIT / RUN NOW? Type run and press Enter to RUN NOW. Enter, any other answer, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
+EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
 07:15:28Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
 07:15:25Z  gate     [1/8] allowed nmap juice-shop.lab
 07:15:25Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON

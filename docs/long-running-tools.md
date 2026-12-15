@@ -240,7 +240,8 @@ stopped is cleared; the record of one that did not stays, so a later
 * A closed run that still has remote tasks recorded (a stop the service did
   not confirm): only those tasks are asked to stop. The run keeps its status
   and its report. The outcome goes into a `remote_tasks_recovered` audit
-  entry (`run_id`, `source`, `answer_read`, `run_status`, `remote_tasks`).
+  entry (`run_id`, `source`, `answer_read`, `typed_ahead_discarded`, `reasks`,
+  `run_status`, `remote_tasks`).
   The command exits 0 when every task stopped and 1 when one is still
   recorded.
 

@@ -809,13 +809,15 @@ def test_runs_close_on_a_closed_run_asks_for_the_typed_confirmation(monkeypatch,
     entries = len(read_log(summary.audit_log_path))
     args = argparse.Namespace(db=str(tmp_path / "out" / "evidence.db"), close=summary.run_id, yes=False, out=None)
     capsys.readouterr()
-    assert cli._cmd_close(args, input_fn=lambda *a: "no", stdin_isatty=True, stdout_isatty=True) == 3
+    answers = iter(["no", ""])
+    assert cli._cmd_close(args, input_fn=lambda *a: next(answers), stdin_isatty=True, stdout_isatty=True) == 3
     assert "decision: not closed; nothing was changed" in capsys.readouterr().out
     assert len(read_log(summary.audit_log_path)) == entries and _remote_rows(tmp_path)
     assert cli._cmd_close(args, stdin_isatty=False, stdout_isatty=False) == 2
     assert cli._cmd_close(args, input_fn=lambda *a: "close", stdin_isatty=True, stdout_isatty=True) == 0
     last = read_log(summary.audit_log_path)[-1]
     assert last.event == "remote_tasks_recovered" and last.parameters["source"] == "prompt"
+    assert last.parameters["reasks"] == 0 and last.parameters["typed_ahead_discarded"] is None
     assert service.tasks["task-0001"].state == "Stopped" and _remote_rows(tmp_path) == []
 
 

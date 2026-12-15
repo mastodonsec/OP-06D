@@ -399,7 +399,8 @@ def _close_args(db, run_id, *, yes=False, out=None):
 def test_close_closes_a_running_run_as_crashed_with_a_report(tmp_path, monkeypatch, capsys):
     run_id = _crashed_run(tmp_path, monkeypatch)
     capsys.readouterr()
-    rc = cli._cmd_close(_close_args(_db(tmp_path), run_id), input_fn=lambda *a: " Close ",
+    answers = iter(["closed", " Close "])
+    rc = cli._cmd_close(_close_args(_db(tmp_path), run_id), input_fn=lambda *a: next(answers),
                         stdin_isatty=True, stdout_isatty=True)
     out = capsys.readouterr().out
     assert rc == 0, out
@@ -413,6 +414,7 @@ def test_close_closes_a_running_run_as_crashed_with_a_report(tmp_path, monkeypat
     assert sha == hashlib.sha256(_log_path(tmp_path).read_bytes()).hexdigest()
     [recovered] = [e for e in _events(tmp_path) if e.event == "run_recovered"]
     assert recovered.parameters["run_id"] == run_id and recovered.parameters["source"] == "prompt"
+    assert recovered.parameters["reasks"] == 1 and recovered.parameters["typed_ahead_discarded"] is None
     [html] = list((tmp_path / "out").glob(f"*{run_id}.html"))
     text = html.read_text(encoding="utf-8")
     assert "closed afterwards with the recovery command" in text
@@ -487,10 +489,15 @@ def test_close_refuses_an_unknown_run(tmp_path, capsys):
 def test_a_declined_close_changes_nothing(tmp_path, monkeypatch, capsys):
     run_id = _crashed_run(tmp_path, monkeypatch)
     log_before = _log_path(tmp_path).read_bytes()
-    rc = cli._cmd_close(_close_args(_db(tmp_path), run_id), input_fn=lambda *a: "yes",
+    answers = iter(["yes", ""])
+    rc = cli._cmd_close(_close_args(_db(tmp_path), run_id), input_fn=lambda *a: next(answers),
                         stdin_isatty=True, stdout_isatty=True)
     assert rc == 3
-    assert 'decision: not closed; nothing was changed (answer: "yes")' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    # Only "close" is accepted: "yes" is said back and asked again; Enter then leaves the run as it is.
+    assert ('not accepted (answer: "yes"); type close and press Enter, or press Enter alone to leave it '
+            'as it is: ') in out
+    assert 'decision: not closed; nothing was changed (answer: "")' in out
     assert _rows(_db(tmp_path), "SELECT status, ended_at FROM runs") == [("running", None)]
     assert _log_path(tmp_path).read_bytes() == log_before
 
