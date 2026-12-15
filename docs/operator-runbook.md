@@ -784,6 +784,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 07:17:58Z  running  [3/8] ffuf still running (2m)
 07:18:26Z  done     [3/8] ffuf ok 2m29s findings: medium=1, low=3, info=13
 ...
+07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 2)
 07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 ```
 
@@ -833,7 +834,7 @@ The run ends with a summary like this one (lab quick start, Docker Desktop):
 run_id: bd51af29-941a-41d9-b826-0abf4c4e99c8
 status: completed
 actions: executed=8 denied=0 declined=0 tool_errors=0
-findings by severity: info=32, low=4, medium=2
+findings by severity: info=31, low=4, medium=2
 report (html): /out/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
