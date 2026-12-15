@@ -163,7 +163,9 @@ def test_fixed_planner_stop_closes_the_run_as_interrupted(tmp_path, signum, name
     [stopped] = [e for e in events if e.event == "run_interrupted"]
     assert stopped.parameters["run_id"] == summary.run_id and stopped.parameters["signal"] == name
     assert [a["parameters"] for a in stopped.parameters["not_run"]] == [{"ports": "443"}]
-    assert kinds.index("action_interrupted") < kinds.index("run_interrupted") == len(kinds) - 1
+    # closing the run records the merge last, before the log hash is taken
+    assert kinds.index("action_interrupted") < kinds.index("run_interrupted") == len(kinds) - 2
+    assert kinds[-1] == "findings_merged"
 
     html = summary.report_html_path.read_text(encoding="utf-8")
     assert f"stopped it ({name})" in html and "did not finish" in html

@@ -96,6 +96,10 @@ EVENT_SCAN_FINISHED = "scan_finished"
 # After the action and its findings are stored: what the plugin removed from the service
 # (the task, target and port list it created), or why it could not.
 EVENT_SCAN_CLEANUP = "scan_cleanup"
+# Closing a run: the duplicate findings merged for its report (op06d.finding_merge), once per
+# close: the rule file (name, version, SHA-256), the counts, and every merge group with its
+# rule and member finding ids. Written before the audit log hash is taken.
+EVENT_FINDINGS_MERGED = "findings_merged"
 
 
 class AuditError(Exception):

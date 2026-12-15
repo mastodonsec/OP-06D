@@ -1,0 +1,62 @@
+{
+  "description": "Finding merge rules. Each rule is one issue class: its members say which tool findings belong to it, and findings that match the same rule on the same identity (the host and port, or the host alone) are reported as one merged finding. A same_fact rule joins findings of the same product on the same host:port, from any tool; the merged finding lists every tool that reported it and every version they saw. A version_check rule joins one tool's version-check results for the same product and installed version on the same host:port; it reads the installed version from each result. A member matches when every key it names matches: template_ids and matcher_names (nuclei), oids and families (openvas), titles (exact) and title_pattern (a regular expression) on the finding's title, text_pattern on the finding's text (nmap: a confirmed service's product, version and CPEs; httpx: the Server header and technologies, one per line; nuclei: the extracted values; openvas: the result's detection text). version_pattern reads the version from the same text with a named group 'version'. A finding the severity mapping rated is never merged, and each finding joins at most one merged finding: rules are applied in file order. Nothing is re-scored: the merged severity and CVSS are the highest of the members', the CVEs their union.",
+  "version": "1",
+  "rules": [
+    {
+      "id": "apache-httpd",
+      "kind": "same_fact",
+      "product": "Apache HTTP Server",
+      "identity": "host_port",
+      "category": "technology",
+      "title": "{product}{version} detected",
+      "description": "Several tools identified the same web server software on this port. Their findings are listed below.",
+      "members": [
+        {"source_tool": "nmap", "text_pattern": "cpe:/a:apache:http_server", "version_pattern": "cpe:/a:apache:http_server:(?P<version>[0-9][0-9A-Za-z.]*)"},
+        {"source_tool": "httpx", "text_pattern": "(?im)^(apache http server(:|$)|apache(/|$))", "version_pattern": "(?im)^(?:apache http server:|apache/)(?P<version>[0-9][0-9A-Za-z.]*)"},
+        {"source_tool": "nuclei", "template_ids": ["apache-detect"], "version_pattern": "Apache/(?P<version>[0-9][0-9A-Za-z.]*)"},
+        {"source_tool": "nuclei", "template_ids": ["tech-detect"], "matcher_names": ["apache", "apache-http-server"]},
+        {"source_tool": "openvas", "titles": ["Apache HTTP Server Detection Consolidation"], "version_pattern": "Version:\\s*(?P<version>[0-9][0-9A-Za-z.]*)"},
+        {"source_tool": "openvas", "titles": ["HTTP Server type and version", "HTTP Server Banner Enumeration"], "text_pattern": "Apache/", "version_pattern": "Apache/(?P<version>[0-9][0-9A-Za-z.]*)"}
+      ]
+    },
+    {
+      "id": "php",
+      "kind": "same_fact",
+      "product": "PHP",
+      "identity": "host_port",
+      "category": "technology",
+      "title": "{product}{version} detected",
+      "description": "Several tools identified PHP behind the web server on this port. Their findings are listed below.",
+      "members": [
+        {"source_tool": "nuclei", "template_ids": ["php-detect"], "version_pattern": "(?i)php/(?P<version>[0-9][0-9A-Za-z.]*)"},
+        {"source_tool": "nuclei", "template_ids": ["tech-detect"], "matcher_names": ["php"]},
+        {"source_tool": "httpx", "text_pattern": "(?im)^php(:|$)", "version_pattern": "(?im)^php:(?P<version>[0-9][0-9A-Za-z.]*)"},
+        {"source_tool": "openvas", "titles": ["PHP Detection Consolidation"], "version_pattern": "Version:\\s*(?P<version>[0-9][0-9A-Za-z.]*)"}
+      ]
+    },
+    {
+      "id": "apache-httpd-outdated",
+      "kind": "version_check",
+      "product": "Apache HTTP Server",
+      "identity": "host_port",
+      "category": "vulnerability",
+      "title": "Outdated {product}{version}",
+      "description": "OpenVAS compared the installed Apache HTTP Server version with the versions that fix known vulnerabilities, and each result below names a vulnerability fixed in a later version. Updating to a current release addresses them together.",
+      "members": [
+        {"source_tool": "openvas", "title_pattern": "^Apache HTTP Server\\b", "version_pattern": "Installed version:\\s*(?P<version>[0-9][0-9A-Za-z.]*)"}
+      ]
+    },
+    {
+      "id": "php-outdated",
+      "kind": "version_check",
+      "product": "PHP",
+      "identity": "host_port",
+      "category": "vulnerability",
+      "title": "Outdated {product}{version}",
+      "description": "OpenVAS compared the installed PHP version with the versions that fix known vulnerabilities, and each result below names a vulnerability fixed in a later version. Updating to a current release addresses them together.",
+      "members": [
+        {"source_tool": "openvas", "title_pattern": "^PHP\\b", "version_pattern": "Installed version:\\s*(?P<version>[0-9][0-9A-Za-z.]*)"}
+      ]
+    }
+  ]
+}

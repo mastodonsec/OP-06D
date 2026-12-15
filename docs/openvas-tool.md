@@ -261,8 +261,10 @@ stop it again, through the same socket and credential. Its answers are
   Greenbone's default filter. Lower ones are not reported; after the scan,
   one more `get_results` (QoD 0 and up, one row, no details) counts them. If
   that count fails, they are "not counted" and the action carries on.
-- One finding per result, never merged: the same NVT on two ports is two
-  findings, and one outdated server can give many overlapping CVE findings.
+- One finding per result in the evidence store: the same NVT on two ports is
+  two findings, and one outdated server can give many overlapping CVE findings.
+  The report merges some of them (see **Findings** under
+  [In the report](#in-the-report)).
 - Each finding has the NVT's name and OID, the host and port, Greenbone's CVSS
   score and vector, the QoD, the CVE references, CERT-Bund and DFN-CERT
   advisory ids, the solution and its type, and Greenbone's detection text.
@@ -317,7 +319,23 @@ versions line `openvas_gmp=<version>, openvas_nvt_feed=<version>`, from what
 gvmd reported during the run.
 
 **Findings**: each with its CVSS, CVSS vector, QoD, NVT, solution, CVEs and
-references.
+references. The report merges duplicates with the bundled rule file
+(`finding_merge.json`,
+[Merged findings](operator-runbook.md#merged-findings)):
+
+- OpenVAS version checks of Apache HTTP Server or PHP for the same installed
+  version on the same host and port (results whose detection text reads
+  `Installed version: <version>`) become one finding, for example `Outdated
+  Apache HTTP Server 2.4.25`, with the union of their CVEs, the highest severity
+  and CVSS of them, and the results listed under it.
+- `Apache HTTP Server Detection Consolidation`, and `HTTP Server type and version`
+  or `HTTP Server Banner Enumeration` when their text shows an Apache banner, join
+  nmap's, httpx's and nuclei's findings of Apache on the same port in one `Apache
+  HTTP Server <version> detected` finding; `PHP Detection Consolidation` joins
+  nuclei's and httpx's PHP findings the same way.
+- Every other result, such as `OS End Of Life Detection` (reported on
+  `general/tcp`) or `Cleartext Transmission of Sensitive Information via HTTP`,
+  stays its own finding.
 
 **Limitations & Notes**:
 

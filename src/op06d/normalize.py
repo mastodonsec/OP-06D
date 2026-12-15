@@ -17,10 +17,13 @@ Design rules, each load-bearing:
   or anything else that varies run to run - so re-running a scan or
   deduplicating across runs is possible (the lab repeatability check and
   the evidence store both depend on this).
-* **No cross-tool reconciliation.** nmap and nuclei disagreeing about a
+* **No cross-tool reconciliation here.** nmap and nuclei disagreeing about a
   service's identity (PLANTED_VULNS correction C-1: nmap calls port 3000
-  `ppp`, nuclei says `http`) is real and reported as-is, as two findings;
-  tool identities are not correlated or reconciled.
+  `ppp`, nuclei says `http`) is real and stored as-is, as two findings;
+  normalization never correlates or reconciles tool identities. Only the
+  report merges findings, from the bundled rule file and on the stored
+  findings (``op06d.finding_merge``), and the store keeps every finding as
+  normalized.
 * **Severity comes from the tool, raised only by the bundled mapping.**
   nuclei's severity is passed through; nmap-derived findings get the "info"
   baseline. The one exception is the bundled severity mapping

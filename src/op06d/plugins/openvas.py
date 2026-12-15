@@ -765,7 +765,8 @@ _FAILURE_CODES = frozenset({"remote_error", "tool_exception"})
 
 def normalize_openvas(findings: object, *, provenance: Provenance, in_scope=None,
                       severity_mapping=None) -> tuple[list[Finding], list[NormalizationIssue]]:
-    """One finding per result, never merged. Every executed action also notes
+    """One finding per result, never merged here (the report merges duplicates
+    from its rule file, ``op06d.finding_merge``). Every executed action also notes
     that the rate is not capped and that the scan can disrupt fragile
     services. A scan that failed is noted with gvmd's answer: ``openvas_not_run``
     when it never started (gvmd not ready, no connection or login, a GMP call

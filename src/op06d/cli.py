@@ -95,6 +95,7 @@ from op06d.preflight import Preflight, compute_preflight, llm_summary, preflight
 from op06d.redaction import scrub_text
 from op06d.report import SEVERITY_ORDER
 from op06d.resolve import Resolver, system_resolver
+from op06d.finding_merge import DEFAULT_FINDING_MERGE_PATH, FindingMergeError, MergeRules, load_finding_merge
 from op06d.severity_mapping import DEFAULT_SEVERITY_MAPPING_PATH, SeverityMappingError, load_severity_mapping
 from op06d.targets import Preview, TargetPlan, opted_in_for, plan_targets
 from op06d.toolplugin import active_registry
@@ -431,6 +432,7 @@ def run_engagement(
     brief_input: Callable[[], str] | None = None,
     brief_prompt: Callable[[str], None] | None = None,
     severity_mapping_path: str = DEFAULT_SEVERITY_MAPPING_PATH,
+    finding_merge_path: str = DEFAULT_FINDING_MERGE_PATH,
 ) -> RunSummary:
     """One engagement file to a client report.
 
@@ -476,11 +478,14 @@ def run_engagement(
 
     The severity mapping (``severity_mapping_path``, default the bundled
     ``severity_mapping.json``) is loaded first; if it cannot be loaded or is
-    invalid, nothing runs (``SeverityMappingError``).
+    invalid, nothing runs (``SeverityMappingError``). So are the finding merge
+    rules (``finding_merge_path``, default the bundled ``finding_merge.json``;
+    ``FindingMergeError``).
     """
     if planner_mode not in PLANNERS:
         raise PlannerPolicyError(f"planner must be one of {PLANNERS}")
     severity_mapping: SeverityMapping = load_severity_mapping(severity_mapping_path)
+    merge_rules: MergeRules = load_finding_merge(finding_merge_path)
     out_dir = Path(out_dir)
     if planner_mode == "fixed":
         prepare_output_dir(out_dir, require_volume=require_output_volume)
@@ -848,7 +853,7 @@ def run_engagement(
                 if not exiting:
                     closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping,
                                        status=status, out_dir=out_dir, formats=formats, activity=activity,
-                                       settle=settle)
+                                       settle=settle, merge_rules=merge_rules)
             except Exception as close_error:
                 print(f"error: run {run_id} could not be closed ({_one_line(close_error)}); it is still "
                       f"recorded as running. Close it with: {_close_command(db_path, run_id)}",
@@ -936,7 +941,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             if activity is not None:
                 activity.close()
     except (EngagementError, PlannerPolicyError, ToolchainError, OutputDirectoryError,
-            SeverityMappingError) as exc:
+            SeverityMappingError, FindingMergeError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
     except Exception as exc:  # AuditError, EvidenceError, sqlite3.Error, OSError, anything else
@@ -1245,11 +1250,13 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
         store.record_interruption(run_id, {"recovered": True, "at": at, "source": source,
                                            "children": stopped, **remote_record, **earlier})
         severity_mapping = load_severity_mapping(DEFAULT_SEVERITY_MAPPING_PATH)
+        merge_rules = load_finding_merge(DEFAULT_FINDING_MERGE_PATH)
         closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping, status=STATUS_CRASHED,
+                           merge_rules=merge_rules,
                            out_dir=Path(args.out) if args.out else db.parent)
         store.clear_children(run_id)
         _clear_stopped(store, remote_tasks, recovered)
-    except (AuditError, EvidenceError, SeverityMappingError, sqlite3.Error, OSError) as exc:
+    except (AuditError, EvidenceError, SeverityMappingError, FindingMergeError, sqlite3.Error, OSError) as exc:
         print(f"error: run {run_id} could not be closed: {_one_line(exc)}", file=sys.stderr)
         return 1
     print(f"closed: run {run_id} is {closed.status}")

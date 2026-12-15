@@ -326,6 +326,14 @@ updates the stored port findings. The `done` lines of the activity stream
 come from each action's own results and show these ports as `info`; the run
 summary and the report show the rated severity.
 
+In the report, an open-port finding whose service nmap confirmed as Apache HTTP
+Server (its CPE `cpe:/a:apache:http_server`) merges with httpx's, nuclei's and
+OpenVAS's findings of Apache on the same port into one `Apache HTTP Server
+<version> detected` finding that lists each of them
+([Merged findings](operator-runbook.md#merged-findings)). A port finding the rules
+above rated, such as `Served over HTTP without TLS`, is never merged: it stays its
+own finding. A guessed service never merges.
+
 The parser uses the standard library after rejecting DTD entities and oversized
 documents. Every string field is clipped (2000 characters; fewer for short
 fields), and host, port and script counts are capped.

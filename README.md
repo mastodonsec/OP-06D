@@ -469,6 +469,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 04:50:38Z  gate     [3/5] DENIED ffuf app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 04:50:38Z  gate     [4/5] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 04:50:38Z  gate     [5/5] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  merge    0 findings from the tools, reported as 0 (0 merged finding(s), finding_merge.json version 1)
 04:50:38Z  report   html /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
 run_id: e8914a7f-dedc-4f45-b557-b019fee89f61
 status: completed
@@ -478,6 +479,13 @@ report (html): /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89
 evidence store: /out/evidence.db
 audit log:      /out/audit/acme-saas-external-2026-11.audit.jsonl
 ```
+
+When the run is closed, the report merges findings that state one fact: several tools
+identifying the same web server or PHP on one port, or OpenVAS version checks of one
+installed version. The merge follows the bundled rule file `finding_merge.json`; the
+report counts a merged finding once, says how many findings the tools reported, and
+lists each merged finding's members, while the evidence store keeps every tool finding
+unchanged. See [Merged findings](docs/operator-runbook.md#merged-findings).
 
 For an unattended run (a script, CI, or `docker run` without `-it`), add `--run-now`:
 it answers RUN NOW in advance, and the brief is still printed. Without a terminal and
@@ -766,9 +774,11 @@ src/op06d/
   audit.py               append-only, hash-chained per-engagement audit log
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
   cli.py                 the op06d command: run (engagement to report), runs (list stored runs, close a run left running) and report (re-render a stored run)
-  closing.py             closes a run on every exit path: severity rules, audit log hash, end, report
+  closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   engagement.py          engagement-file schema and loader (the authorization boundary)
-  evidence.py            SQLite evidence store: runs, actions and findings, for the report
+  evidence.py            SQLite evidence store: runs, actions, findings and merge groups, for the report
+  finding_merge.json     bundled finding merge rules: which tool findings state the same fact, per issue class
+  finding_merge.py       loads and checks the merge rules (fail closed) and merges duplicate findings for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
   interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
   limits.py              time-window and rate-cap primitives used by the gate

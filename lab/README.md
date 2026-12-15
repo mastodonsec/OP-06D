@@ -338,7 +338,7 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
   1000 TCP ports with service detection, the open ports httpx probed, the web services
   ffuf searched with its wordlist's files, commits, SHA-256s and entry counts, and
   nuclei's default tags, for each target), Findings, Assessment Activity (every action
-  and the gate's decision) and Limitations & Notes. The lab gives 38 findings, 32 Info,
+  and the gate's decision) and Limitations & Notes. The tools report 38 findings, 32 Info,
   4 Low and 2 Medium: an open-port finding for each target, with nmap's script output
   (such as the HTTP title) as lines on it, an httpx finding for each web port (`HTTP 200
   on 3000/tcp - OWASP Juice Shop`; `HTTP 302 on 80/tcp`, with `Server: Apache/2.4.25
@@ -365,11 +365,20 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
   `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a
   redirect to `login.php`: checks that read the base URL's response saw only the
   redirect. It also includes a `nuclei_default_vhost_not_scanned` note for each of the
-  two addresses.
+  two addresses. The report merges three of the findings into one: the two nuclei
+  findings on `dvwa.lab` (`php-detect`, and `tech-detect` matching `php`) and httpx's
+  `HTTP 302 on 80/tcp` (its technologies list PHP) are one Info finding, `PHP
+  detected`, on `172.31.77.11:80`, with **Source tools** `httpx, nuclei` and the three
+  listed under **3 underlying findings**. The Executive Summary and the severity counts
+  count it once and say how many findings the tools reported, and Methodology names the
+  rule file (`finding_merge.json`) with its version and SHA-256. The `dvwa.lab` port
+  finding stays its own (`Served over HTTP without TLS`), so Apache is not merged.
 - `audit/rc-lab-2026-11.audit.jsonl`: the audit log, one JSON entry per line. Look for
   `gate_decision` entries (each with `allowed` and a `reason`), the `action_executed`
   entry that follows each allowed one, the `dns_pinned` entries for the two
-  hostnames, and the `address_group` entry for each target listed by name and by IP.
+  hostnames, the `address_group` entry for each target listed by name and by IP, and
+  the `findings_merged` entry the run writes when it is closed (the rule file and the
+  merged finding's member ids).
 - `evidence.db`: the evidence store the report is rendered from.
 
 On Linux, the files the scanner writes under `lab/captures/` are owned by root. Take
@@ -762,10 +771,17 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   OpenVAS's GMP version and NVT feed version (`openvas_gmp=...`, `openvas_nvt_feed=...`).
 - **Assessment coverage** for openvas ends with `15 result(s) with a QoD of 70 or more;
   <n> below 70 not reported.`
-- **Findings** has one OpenVAS finding per result, never merged: the Critical OS end-of-life
-  finding (Debian 9), the two timestamp Lows and 12 Info results, each with its CVSS,
-  QoD, NVT and solution. No Apache HTTP Server CVE findings: those checks are in the Web
-  application abuses family, which the active tier leaves out.
+- **Findings** has the OpenVAS results, each with its CVSS, QoD, NVT and solution: the
+  Critical OS end-of-life finding (Debian 9), the two timestamp Lows and 12 Info
+  results. OpenVAS's Apache detection results (`Apache HTTP Server Detection
+  Consolidation`, and `HTTP Server type and version` and `HTTP Server Banner
+  Enumeration` when present) are merged with httpx's `HTTP 302 on 80/tcp` into one
+  `Apache HTTP Server 2.4.25 detected` finding, and `PHP Detection Consolidation` with
+  nuclei's two PHP findings into one `PHP <version> detected` finding; each lists its
+  tool findings under it. The nmap port finding (`Served over HTTP without TLS`), the
+  OS end-of-life finding and every other result stay their own. No Apache HTTP Server
+  CVE findings: those checks are in the Web application abuses family, which the
+  active tier leaves out.
   [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) lists what to expect.
 - **Limitations & Notes** has `openvas_rate_not_capped` and `openvas_may_disrupt`. If the
   scan did not run, it has `openvas_not_run` with gvmd's answer instead.
