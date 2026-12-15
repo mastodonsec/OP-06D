@@ -332,7 +332,11 @@ references. The report merges duplicates with the bundled rule file
   Detection Consolidation` (`1.3.6.1.4.1.25623.1.0.117232`) and `PHP Detection
   Consolidation` (`1.3.6.1.4.1.25623.1.0.171722`) join nmap's and nuclei's findings
   of the product named on their `CPE:` line on the same port, for example in one
-  `Apache HTTP Server <version> detected` finding. `HTTP Server type and version`
+  `Apache HTTP Server <version> detected` finding. gvmd reports these two on
+  `general/tcp`, with no port: they join the findings on the port their detection
+  text names in its one `Location: <port>/<tcp|udp>` line (for example `Location:
+  80/tcp`). With no Location, several, or one that does not parse, they merge only
+  with other results on the same host without a port. `HTTP Server type and version`
   (`1.3.6.1.4.1.25623.1.0.10107`) and `HTTP Server Banner Enumeration`
   (`1.3.6.1.4.1.25623.1.0.108708`) join only when their banner names the product.
   Each tool's version is shown; differing versions are kept, not resolved.

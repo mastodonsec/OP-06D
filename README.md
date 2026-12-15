@@ -469,7 +469,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 04:50:38Z  gate     [3/5] DENIED ffuf app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 04:50:38Z  gate     [4/5] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 04:50:38Z  gate     [5/5] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-04:50:38Z  merge    0 findings from the tools, reported as 0 (0 merged finding(s), finding_merge.json version 2)
+04:50:38Z  merge    0 findings from the tools, reported as 0 (0 merged finding(s), finding_merge.json version 3)
 04:50:38Z  report   html /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
 run_id: e8914a7f-dedc-4f45-b557-b019fee89f61
 status: completed

@@ -172,12 +172,13 @@ def _titles(groups, findings):
 def test_the_bundled_rule_file_loads_with_its_version_and_sha256():
     raw = Path(DEFAULT_FINDING_MERGE_PATH).read_bytes()
     assert RULES.sha256 == hashlib.sha256(raw).hexdigest()
-    assert RULES.version == json.loads(raw)["version"] == "2"
+    assert RULES.version == json.loads(raw)["version"] == "3"
     assert RULES.file == "finding_merge.json"
     assert [r.id for r in RULES.rules] == ["same-product", "apache-httpd-outdated", "php-outdated"]
     same = RULES.rules[0]
     assert same.openvas_cpe_oids == ("1.3.6.1.4.1.25623.1.0.117232", "1.3.6.1.4.1.25623.1.0.171722")
     assert same.openvas_banner_oids == ("1.3.6.1.4.1.25623.1.0.10107", "1.3.6.1.4.1.25623.1.0.108708")
+    assert same.openvas_cpe_port_from_location is True
 
 
 def _write(tmp_path, data) -> str:
@@ -226,6 +227,10 @@ def _check(d):
      "needs NVT OIDs"),
     (lambda d: d["rules"][0].update(openvas_banner_oids=["1.3.6.1.4.1.25623.1.0.117232"]),
      "in both openvas_cpe_oids and openvas_banner_oids"),
+    (lambda d: d["rules"][0].update(openvas_cpe_port_from_location="yes"), "must be true or false"),
+    (lambda d: d["rules"][0].update(openvas_cpe_port_from_location=1), "must be true or false"),
+    (lambda d: d["rules"][0].update(openvas_cpe_oids=[]), "needs openvas_cpe_oids"),
+    (lambda d: d["rules"][1].update(openvas_cpe_port_from_location=True), "unknown key"),
     (lambda d: _product(d).update(cpes=["cpe:/a:apache:http_server"]), "part:vendor:product"),
     (lambda d: _product(d, 1).update(cpes=["a:apache:http_server"]), "is in products"),
     (lambda d: _product(d, 1).update(nuclei_matchers=["apache"]), "is in products"),
@@ -480,6 +485,96 @@ def test_the_quick_start_merges_only_nucleis_two_php_findings():
     assert group.also_seen == (("httpx", httpx.finding_id, "PHP"),)
 
 
+# --- an OpenVAS detection result without a port joins by its Location ---------------------
+
+APACHE_CONSOLIDATION_TEXT = ("Detected Apache HTTP Server Version: 2.4.25 Location: 80/tcp CPE: "
+                             "cpe:/a:apache:http_server:2.4.25 Concluded from version/product identification "
+                             "result: Server: Apache/2.4.25 (Debian)")
+PHP_CONSOLIDATION_TEXT = ("Detected PHP Version: unknown Location: 80/tcp CPE: cpe:/a:php:php Concluded from "
+                          "version/product identification result: X-Powered-By: PHP")
+
+
+def _consolidation(product="PHP", *, location="Location: 80/tcp", port="general/tcp", n=20, host=DVWA):
+    """A Detection Consolidation result as the recorded DVWA OpenVAS run stores it: gvmd's general/tcp."""
+    spec = APACHE_DETECTION if product == "Apache" else PHP_DETECTION
+    text = APACHE_CONSOLIDATION_TEXT if product == "Apache" else PHP_CONSOLIDATION_TEXT
+    [found] = _openvas(_gmp_result(f"{product} Detection Consolidation", n=n, port=port, host=host,
+                                   **{**spec, "description": text.replace("Location: 80/tcp", location)}))
+    return found
+
+
+def _banners():
+    return _openvas(_gmp_result("HTTP Server type and version", n=2, **SERVER_TYPE),
+                    _gmp_result("HTTP Server Banner Enumeration", n=3, **BANNER_ENUM))
+
+
+def _lab_openvas_dvwa():
+    """The recorded DVWA OpenVAS lab run's product findings on port 80, with the rated nmap port finding."""
+    return [_nmap(rated=True), _httpx(), _nuclei("php-detect"), _nuclei("tech-detect", "php"), *_banners(),
+            _consolidation("Apache", n=1), _consolidation("PHP", n=4)]
+
+
+def test_a_portless_consolidation_joins_the_port_group_its_location_names():
+    found = _lab_openvas_dvwa()
+    by_title = {f.title: f for f in found}
+    apache, php = merge_findings(found, RULES)
+    assert _titles([apache, php], found) == {
+        "Apache HTTP Server 2.4.25 detected": ["openvas: Apache Detection Consolidation",
+                                               "openvas: HTTP Server Banner Enumeration",
+                                               "openvas: HTTP Server type and version"],
+        "PHP detected": ["nuclei: php-detect", "nuclei: tech-detect", "openvas: PHP Detection Consolidation"]}
+    for group in (apache, php):
+        assert (group.ip, group.port, group.protocol) == (DVWA, 80, "tcp")
+    assert php.sources == ("nuclei", "openvas") and php.severity == "info"
+    assert php.also_seen == (("httpx", by_title["HTTP 302 on 80/tcp"].finding_id, "PHP"),)
+    assert apache.also_seen == (("httpx", by_title["HTTP 302 on 80/tcp"].finding_id, "Apache HTTP Server:2.4.25"),)
+    assert ("openvas", "2.4.25", by_title["Apache Detection Consolidation"].finding_id) in apache.source_versions
+    assert by_title["Open 80/tcp"].finding_id not in apache.member_ids  # rated: its own issue
+    assert by_title["PHP Detection Consolidation"].asset.port is None  # the finding itself keeps no port
+
+
+@pytest.mark.parametrize("location", [
+    "",  # no Location
+    "Location: 80/tcp Location: 443/tcp",  # two
+    "Location: 0/tcp", "Location: 65536/tcp", "Location: 80/sctp", "Location: http/tcp", "Location: /",
+    "Location: 80",
+])
+def test_a_portless_consolidation_without_one_clean_location_stays_host_level(location):
+    php = _consolidation("PHP", location=location)
+    nuclei = [_nuclei("php-detect"), _nuclei("tech-detect", "php")]
+    [group] = merge_findings([*nuclei, php], RULES)
+    assert group.member_ids == tuple(sorted(f.finding_id for f in nuclei))
+
+
+def test_a_udp_location_does_not_join_a_tcp_port_group():
+    nuclei = [_nuclei("php-detect"), _nuclei("tech-detect", "php")]
+    [group] = merge_findings([*nuclei, _consolidation("PHP", location="Location: 80/udp")], RULES)
+    assert group.member_ids == tuple(sorted(f.finding_id for f in nuclei)) and group.protocol == "tcp"
+
+
+def test_a_result_with_its_own_port_never_uses_its_location():
+    nuclei = [_nuclei("php-detect"), _nuclei("tech-detect", "php")]
+    own = _consolidation("PHP", port="8080/tcp")  # its text still says Location: 80/tcp
+    [group] = merge_findings([*nuclei, own], RULES)
+    assert own.finding_id not in group.member_ids and group.port == 80
+
+
+def test_location_keying_is_off_when_the_rule_does_not_set_it(tmp_path):
+    rules = load_finding_merge(_write(tmp_path, _bad(lambda d: d["rules"][0].pop("openvas_cpe_port_from_location"))))
+    assert rules.rules[0].openvas_cpe_port_from_location is False
+    nuclei = [_nuclei("php-detect"), _nuclei("tech-detect", "php")]
+    [group] = merge_findings([*nuclei, _consolidation("PHP")], rules)
+    assert group.member_ids == tuple(sorted(f.finding_id for f in nuclei))
+
+
+def test_location_keying_gives_the_same_groups_in_any_order():
+    first = merge_findings(_lab_openvas_dvwa(), RULES)
+    for seed in range(5):
+        shuffled = _lab_openvas_dvwa()
+        random.Random(seed).shuffle(shuffled)
+        assert merge_findings(shuffled, RULES) == first
+
+
 def test_a_finding_the_severity_mapping_rated_is_never_merged():
     rated = _nmap(rated=True)
     assert merge_findings([rated, *_openvas(_gmp_result("Apache HTTP Server Detection Consolidation", n=1,
@@ -574,7 +669,7 @@ def test_closing_a_run_stores_the_groups_keeps_the_findings_and_audits_the_merge
 
     assert [r.model_dump() for r in store.list_findings(run_id)] == before  # originals unchanged
     merges = store.get_merges(run_id)
-    assert merges["rules"] == {"file": "finding_merge.json", "version": "2", "sha256": RULES.sha256}
+    assert merges["rules"] == {"file": "finding_merge.json", "version": "3", "sha256": RULES.sha256}
     expected = [g.as_dict() for g in merge_findings(store.list_findings(run_id), RULES)]
     assert merges["groups"] == expected and len(expected) == 4
 
@@ -617,7 +712,7 @@ def test_the_report_counts_merged_findings_and_lists_their_members(tmp_path):
         "Served over HTTP without TLS: Open 80/tcp - HTTP (Apache httpd 2.4.25)", "HTTP 302 on 80/tcp",
         "Cleartext Transmission of Sensitive Information via HTTP", "OS End Of Life Detection"}
     m = report.methodology.merge_note
-    assert f"finding_merge.json version 2 (SHA-256 {RULES.sha256})" in m
+    assert f"finding_merge.json version 3 (SHA-256 {RULES.sha256})" in m
     assert "22 findings from the tools are reported as 8" in m
 
     html = render_html(report)
