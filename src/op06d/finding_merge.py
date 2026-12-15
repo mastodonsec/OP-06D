@@ -19,7 +19,12 @@ Two kinds of rule:
   detection result named by OID, or, for a tool that gives none, from the
   rule's product table (a nuclei template or tech-detect matcher, an OpenVAS
   banner result whose banner names the product). Each source's version is
-  kept and shown; differing versions are never resolved.
+  kept and shown; differing versions are never resolved. When the rule sets
+  ``openvas_cpe_port_from_location``, an OpenVAS detection result named by
+  OID that has no port of its own (gvmd's ``general/tcp``) is keyed by the
+  port its detection text names in its one ``Location: <port>/<tcp|udp>``
+  line, so it joins the findings on that port; the stored finding keeps no
+  port.
 * ``version_check``: one tool's version-check results for the same product and
   installed version on the same host and port.
 
@@ -78,7 +83,8 @@ KIND_VERSION_CHECK = "version_check"
 _KINDS = (KIND_SAME_PRODUCT, KIND_VERSION_CHECK)
 _TOP_KEYS = {"description", "version", "rules"}
 _COMMON_RULE_KEYS = {"id", "kind", "category", "title", "description"}
-_SAME_PRODUCT_KEYS = _COMMON_RULE_KEYS | {"openvas_cpe_oids", "openvas_banner_oids", "products"}
+_SAME_PRODUCT_KEYS = _COMMON_RULE_KEYS | {"openvas_cpe_oids", "openvas_banner_oids", "openvas_cpe_port_from_location",
+                                          "products"}
 _VERSION_CHECK_KEYS = _COMMON_RULE_KEYS | {"product", "members"}
 _PRODUCT_KEYS = {"name", "cpes", "banner_pattern", "nuclei_templates", "nuclei_matchers", "httpx_technologies"}
 _LIST_KEYS = ("template_ids", "matcher_names", "oids", "families", "titles", "anchor_cpes")
@@ -91,6 +97,8 @@ _SEVERITY_RANK = {s.value: n for n, s in enumerate(Severity)}
 _CPE_RE = re.compile(r"cpe:(?:/|2\.3:)([aho]):([^:\s]+):([^:\s]+)(?::([^:\s]+))?", re.IGNORECASE)
 _CPE_KEY_RE = re.compile(r"[aho]:[a-z0-9._~%-]+:[a-z0-9._~%-]+")
 _DETECTION_CPE_RE = re.compile(r"CPE:\s*(cpe:\S+)")
+_LOCATION_RE = re.compile(r"(?<![A-Za-z])Location:[ \t]*(\S*)")
+_LOCATION_PORT_RE = re.compile(r"([0-9]{1,5})/(tcp|udp)")
 _REFUSAL = "refusing to run rather than report without the merge rules"
 
 
@@ -199,6 +207,7 @@ class MergeRule:
     # same_product
     openvas_cpe_oids: tuple[str, ...] = ()
     openvas_banner_oids: tuple[str, ...] = ()
+    openvas_cpe_port_from_location: bool = False
     products: tuple[Product, ...] = ()
 
     def product_of(self, cpe_key: str) -> Product | None:
@@ -401,7 +410,13 @@ def _rule(entry: Any, where: str, tools: frozenset[str]) -> MergeRule:
             raise FindingMergeError(f"{where}: an OID is in both openvas_cpe_oids and openvas_banner_oids")
         if banner_oids and not any(p.banner_pattern for p in table):
             raise FindingMergeError(f"{where}: openvas_banner_oids need a product with a banner_pattern")
-        return MergeRule(**common, openvas_cpe_oids=cpe_oids, openvas_banner_oids=banner_oids, products=table)
+        by_location = entry.get("openvas_cpe_port_from_location", False)
+        if not isinstance(by_location, bool):
+            raise FindingMergeError(f"{where}: 'openvas_cpe_port_from_location' must be true or false")
+        if by_location and not cpe_oids:
+            raise FindingMergeError(f"{where}: 'openvas_cpe_port_from_location' needs openvas_cpe_oids")
+        return MergeRule(**common, openvas_cpe_oids=cpe_oids, openvas_banner_oids=banner_oids,
+                         openvas_cpe_port_from_location=by_location, products=table)
     members = entry["members"]
     if not isinstance(members, list) or not members:
         raise FindingMergeError(f"{where} needs a non-empty 'members' list")
@@ -429,7 +444,9 @@ def load_finding_merge(path: str = DEFAULT_FINDING_MERGE_PATH,
     A ``same_product`` rule has a ``products`` table (``name``, ``cpes`` as
     ``part:vendor:product``, optional ``banner_pattern``, ``nuclei_templates``,
     ``nuclei_matchers`` and ``httpx_technologies``; no value in two products)
-    and optional ``openvas_cpe_oids`` and ``openvas_banner_oids`` (NVT OIDs).
+    and optional ``openvas_cpe_oids`` and ``openvas_banner_oids`` (NVT OIDs),
+    and ``openvas_cpe_port_from_location`` (true or false; true needs
+    ``openvas_cpe_oids``).
     A ``version_check`` rule has a ``product`` and ``members`` that all name one
     registered tool other than httpx, each with a ``version_pattern`` and at
     least one other key; ``template_ids`` and ``matcher_names`` are nuclei
@@ -539,6 +556,30 @@ def _where(f: Any) -> tuple[int | None, str | None]:
     return (port, (_asset(f, "protocol") or "tcp").lower()) if port is not None else (None, None)
 
 
+def _location(text: str) -> tuple[int, str] | None:
+    """(port, protocol) from the one ``Location: <port>/<tcp|udp>`` line of a
+    detection text; None for no Location, several, or one that does not parse."""
+    found = _LOCATION_RE.findall(text or "")
+    if len(found) != 1:
+        return None
+    m = _LOCATION_PORT_RE.fullmatch(found[0])
+    if m is None or not 1 <= int(m.group(1)) <= 65535:
+        return None
+    return int(m.group(1)), m.group(2)
+
+
+def _same_product_where(rule: MergeRule, f: Any) -> tuple[int | None, str | None]:
+    """Where a same_product candidate is keyed: its own port, or, for a portless
+    OpenVAS detection result named by OID when the rule says so, its Location."""
+    where = _where(f)
+    if (where[0] is None and rule.openvas_cpe_port_from_location and f.source_tool == "openvas"
+            and _evidence(f).get("oid") in rule.openvas_cpe_oids):
+        located = _location(finding_text(f))
+        if located is not None:
+            return located
+    return where
+
+
 def _banner(rule: MergeRule, text: str) -> tuple[Product, str | None] | None:
     """The one product whose banner pattern ``text`` matches; None for none or several."""
     hits = [(p, p.banner_pattern.search(text)) for p in rule.products if p.banner_pattern is not None]
@@ -640,8 +681,9 @@ def merge_findings(findings: Sequence[Any], rules: MergeRules) -> list[MergeGrou
     """The merge groups for ``findings`` (``FindingRow`` or ``Finding``). A
     group needs two members or more, all on one host and port (with the
     protocol, tcp when none is recorded), or on one host for findings
-    reported without a port. A same_product group's members name one product
-    (CPE); a version_check group's members are one tool's results for one
+    reported without a port (an OpenVAS detection result without a port is
+    keyed by its Location when the rule says so). A same_product group's
+    members name one product (CPE); a version_check group's members are one tool's results for one
     product and installed version on one port. A finding the severity mapping
     rated, httpx's service findings, and a finding two rules could take are
     never members. Groups come sorted by host, port, rule id and merged id."""
@@ -658,7 +700,7 @@ def merge_findings(findings: Sequence[Any], rules: MergeRules) -> list[MergeGrou
                 if hit is not None:
                     key, name, version = hit
                     candidates.setdefault(f.finding_id, []).append(
-                        (rule, (_host(f), *where, key), version, name, key))
+                        (rule, (_host(f), *_same_product_where(rule, f), key), version, name, key))
             else:
                 selector = next((s for s in rule.members if s.matches(f)), None)
                 version = selector.version(f) if selector is not None else None

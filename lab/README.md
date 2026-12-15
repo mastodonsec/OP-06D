@@ -307,7 +307,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 07:21:28Z  gate     [8/8] allowed nuclei dvwa.lab
 07:21:28Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
 07:22:16Z  done     [8/8] nuclei ok 48s findings: info=2
-07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 2)
+07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
 07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 run_id: bd51af29-941a-41d9-b826-0abf4c4e99c8
 status: completed
@@ -739,16 +739,22 @@ docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /ca
 `allowed openvas dvwa.lab (pre-approved by the engagement (...): openvas has no
 packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1)` with no
 approval prompt, a `remote task ... started` line with its limits, `still running` lines with OpenVAS's
-state and percent every minute, `remote task ... finished` and the summary. The OpenVAS
-scan of DVWA takes about 5 minutes; the whole run about 10.
+state and percent every minute, `remote task ... finished`, the `merge` line and the
+summary. The OpenVAS scan of DVWA takes about 5 minutes; the whole run about 10.
 
-The run executes 5 actions and reports 34 findings: `critical=1, low=3, info=30`. nmap,
-httpx, ffuf and nuclei give what they give without OpenVAS (`info=18, low=1`: nmap 1,
-httpx 1, ffuf 15, nuclei 2, with the HTTP-without-TLS rule raising DVWA's port 80 to
-Low). OpenVAS adds 15 results with a QoD of 70 or more: `critical=1` (Operating System (OS)
-End of Life Detection, Debian 9), `low=2` (ICMP Timestamp Reply Information Disclosure;
-TCP Timestamps Information Disclosure) and `info=12`.
-[PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) has the rows.
+The run executes 5 actions. The tools report 34 findings: nmap, httpx, ffuf and nuclei
+give what they give without OpenVAS (`info=18, low=1`: nmap 1, httpx 1, ffuf 15, nuclei
+2, with the HTTP-without-TLS rule raising DVWA's port 80 to Low), and OpenVAS adds 15
+results with a QoD of 70 or more: `critical=1` (Operating System (OS) End of Life
+Detection, Debian 9), `low=2` (ICMP Timestamp Reply Information Disclosure; TCP
+Timestamps Information Disclosure) and `info=12`. The report shows 30, and the stream's
+`merge` line reads `34 findings from the tools, reported as 30 (2 merged finding(s),
+finding_merge.json version 3)`. Both merged findings are Info, on `172.31.77.11:80/tcp`:
+`Apache HTTP Server 2.4.25 detected` (OpenVAS's `HTTP Server type and version`, `HTTP
+Server Banner Enumeration` and `Apache HTTP Server Detection Consolidation`) and `PHP
+detected` (nuclei's `php-detect` and `tech-detect` matching `php`, and OpenVAS's `PHP
+Detection Consolidation`). The summary reads `findings by severity: critical=1, info=26,
+low=3`. [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) has the rows.
 
 ### 9i. Read the report
 
@@ -778,7 +784,9 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   Consolidation`, and `HTTP Server type and version` and `HTTP Server Banner
   Enumeration` when their banner names Apache) are merged into one `Apache HTTP Server
   2.4.25 detected` finding, and `PHP Detection Consolidation` with nuclei's two PHP
-  findings into one `PHP <version> detected` finding; each lists its tool findings and
+  findings into one `PHP detected` finding (no source reports PHP's version); both are
+  on `80/tcp`, the port the Consolidation results name in their `Location:` line. Each
+  lists its tool findings and
   the version each reported, and cites httpx's technologies under **Also seen by
   httpx**. httpx's `HTTP 302 on 80/tcp`, the nmap port finding (`Served over HTTP
   without TLS`), the OS end-of-life finding and every other result stay their own. No Apache HTTP Server

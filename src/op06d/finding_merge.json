@@ -1,6 +1,6 @@
 {
-  "description": "Finding merge rules. Each rule is one issue class. A same_product rule joins findings that identify the same product, by its CPE part:vendor:product, on the same host and port (or on the same host for results reported without a port, such as gvmd's general/tcp): nmap's confirmed service CPE; the 'CPE: cpe:/...' line of the OpenVAS detection results listed in openvas_cpe_oids; and, for tools that give no CPE, the product table: nuclei templates and tech-detect matchers, and the OpenVAS banner results listed in openvas_banner_oids when their banner matches one product's banner_pattern. Each source's version is kept and shown. httpx's service findings are never members: the technologies listed for a product cite them on the merged finding of the same host and port. A version_check rule joins one tool's version-check results for one product and installed version on the same host and port; its members match by title_pattern and version_pattern on the result's detection text, and anchor_cpes, when the text names a CPE, must include it. A finding the severity mapping rated is never merged, and a finding two rules could take stays its own. Nothing is re-scored: the merged severity and CVSS are the highest of the members', the CVEs their union.",
-  "version": "2",
+  "description": "Finding merge rules. Each rule is one issue class. A same_product rule joins findings that identify the same product, by its CPE part:vendor:product, on the same host and port (or on the same host for results reported without a port, such as gvmd's general/tcp): nmap's confirmed service CPE; the 'CPE: cpe:/...' line of the OpenVAS detection results listed in openvas_cpe_oids (with openvas_cpe_port_from_location true, such a result reported without a port is keyed by the port its detection text names in its one 'Location: <port>/<tcp|udp>' line, so it joins the findings on that port; with no Location, several, or one that does not parse, it stays host-level, and a result with a port of its own keeps it); and, for tools that give no CPE, the product table: nuclei templates and tech-detect matchers, and the OpenVAS banner results listed in openvas_banner_oids when their banner matches one product's banner_pattern. Each source's version is kept and shown. httpx's service findings are never members: the technologies listed for a product cite them on the merged finding of the same host and port. A version_check rule joins one tool's version-check results for one product and installed version on the same host and port; its members match by title_pattern and version_pattern on the result's detection text, and anchor_cpes, when the text names a CPE, must include it. A finding the severity mapping rated is never merged, and a finding two rules could take stays its own. Nothing is re-scored: the merged severity and CVSS are the highest of the members', the CVEs their union.",
+  "version": "3",
   "rules": [
     {
       "id": "same-product",
@@ -12,6 +12,7 @@
         "1.3.6.1.4.1.25623.1.0.117232",
         "1.3.6.1.4.1.25623.1.0.171722"
       ],
+      "openvas_cpe_port_from_location": true,
       "openvas_banner_oids": [
         "1.3.6.1.4.1.25623.1.0.10107",
         "1.3.6.1.4.1.25623.1.0.108708"

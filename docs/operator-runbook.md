@@ -784,7 +784,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 07:17:58Z  running  [3/8] ffuf still running (2m)
 07:18:26Z  done     [3/8] ffuf ok 2m29s findings: medium=1, low=3, info=13
 ...
-07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 2)
+07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
 07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
 ```
 
@@ -812,7 +812,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
-| `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 2)` ([Merged findings](#merged-findings)) |
+| `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)` ([Merged findings](#merged-findings)) |
 | `report` | the report written (HTML, and PDF if asked for) |
 
 Every line except `plan`, the run brief, `start`, `running`, the approval request and `report` is an
@@ -1767,8 +1767,13 @@ findings with its bundled rule file,
   when their banner names the product. The file's product table lists CPE aliases
   (for example nginx under `f5`, `nginx` and `igor_sysoev`) and the product-specific
   matches for tools that give no CPE, such as nuclei `php-detect`; a CPE not in the
-  table still merges on its own vendor and product. Results on `general/tcp` merge
-  per host, never with a port's findings.
+  table still merges on its own vendor and product. An OpenVAS Detection
+  Consolidation result reported without a port (`general/tcp`) joins the findings
+  on the port its detection text names in its one `Location: <port>/<tcp|udp>`
+  line, for example `Location: 80/tcp`; the merged finding takes that port, and the
+  result itself is still stored without one. A result with no Location, several, or
+  one that does not parse, and every other result on `general/tcp`, merges per
+  host, never with a port's findings. A result reported on a port keeps its own port.
 - **Version checks of one product within one tool** (`version_check`): OpenVAS
   results that compare the same installed version of one product on the same host
   and port become one finding titled, for example, `Outdated Apache HTTP Server
