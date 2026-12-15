@@ -666,11 +666,13 @@ VT count and
 READY - OpenVAS can scan
 ```
 
-### 9g. Show that an out-of-scope target is refused
+### 9g. Show that an out-of-scope target, and OpenVAS without pre-approval, are refused
 
 This asks the real toolbox to run OpenVAS against Juice Shop, the OP-06D scanner,
 ospd-openvas and a public address. The gate must refuse each one before anything reaches
-gvmd.
+gvmd. Then it runs OpenVAS against DVWA, which is in scope, with the same engagement
+less its `intensity.allow_uncapped` list: OpenVAS has no packets-per-second cap, so it
+must be refused as `uncapped_not_authorized`, again before anything reaches gvmd.
 
 bash (Kali):
 
@@ -678,11 +680,16 @@ bash (Kali):
 docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/openvas_scope.py
 ```
 
-**Expected output:** four `REFUSED openvas <address> scope: deny: ...` lines,
-`GMP sessions opened: 0; approvals asked: 0; denied at the gate: 4; ...`, and
+**Expected output:** four `REFUSED openvas <address> scope: deny: ...` lines, then
 
 ```
-RESULT: PASS - every out-of-scope target was refused at the gate; nothing reached gvmd
+REFUSED  openvas 172.31.77.11    tool: deny: uncapped_not_authorized: openvas has no packets-per-second cap and the engagement does not list it in intensity.allow_uncapped
+```
+
+`GMP sessions opened: 0; approvals asked: 0; denied at the gate: 5; ...`, and
+
+```
+RESULT: PASS - every out-of-scope target was refused at the gate, and OpenVAS without intensity.allow_uncapped was refused; nothing reached gvmd
 ```
 
 ### 9h. Preview and run
@@ -701,12 +708,16 @@ plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
 [2/5] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [3/5] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [4/5] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
-[5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: needs approval (openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1)
-5 actions: 4 allowed, 1 need approval, 0 refused, 0 denied at the gate
+[5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed; pre-approved by the engagement (authorized_by thomas@mastodonsec.com, LAB-INTERNAL-NOT-A-CLIENT): openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1
+5 actions: 5 allowed, 0 need approval, 0 refused, 0 denied at the gate
 ```
 
-Run it attached to your terminal (no `-T`): type `run` at EXIT / RUN NOW, and `y` when
-it asks to approve the OpenVAS scan. OpenVAS asks every run.
+The `intensity:` line above it ends with `allow_uncapped=openvas`. `lab/engagement-openvas.yaml`
+lists OpenVAS in `intensity.allow_uncapped`: that is its approval, so the run asks
+nothing about it.
+
+Run it attached to your terminal (no `-T`) and type `run` at EXIT / RUN NOW. That is the
+only answer the run asks for.
 
 bash (Kali):
 
@@ -714,8 +725,10 @@ bash (Kali):
 docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-openvas.now.yaml --out /captures/openvas
 ```
 
-**Expected output:** the activity stream as in step 6, then for action 5 a
-`remote task ... started` line with its limits, `still running` lines with OpenVAS's
+**Expected output:** the activity stream as in step 6, then for action 5 a `gate` line
+`allowed openvas dvwa.lab (pre-approved by the engagement (...): openvas has no
+packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1)` with no
+approval prompt, a `remote task ... started` line with its limits, `still running` lines with OpenVAS's
 state and percent every minute, `remote task ... finished` and the summary. The OpenVAS
 scan of DVWA takes about 5 minutes; the whole run about 10.
 
@@ -740,7 +753,9 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   that safe checks on and virtual-host expansion off were set over GMP when the config
   was created and that gvmd does not report them back, the families of this feed the
   list does not name, the four feed versions and the GMP version (`(GMP 22.7)`),
-  `max_hosts=1, max_checks=2`, the QoD threshold (70) with how many results below it
+  `max_hosts=1, max_checks=2`, the pre-approval sentence (`Pre-approved by the
+  engagement (authorized_by ..., LAB-INTERNAL-NOT-A-CLIENT): openvas has no
+  packets-per-second cap; ...`), the QoD threshold (70) with how many results below it
   were not reported, and severity bands, and the Greenbone Community Feed's ODbL notice (and
   the CERT-Bund and DFN-CERT notices when their advisories appear).
 - **Methodology**'s tools list and Assessment Activity's tool versions line include
@@ -754,7 +769,11 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) lists what to expect.
 - **Limitations & Notes** has `openvas_rate_not_capped` and `openvas_may_disrupt`. If the
   scan did not run, it has `openvas_not_run` with gvmd's answer instead.
-- The audit log has `scan_started` (with the feed versions and the config), the
+- **Assessment Activity** lists the openvas action with a gate reason that ends with the
+  same pre-approval sentence.
+- The audit log has a `pre_approved` entry (the engagement, `authorized_by`,
+  `signed_scope_ref`, the target and the limits) after openvas's `gate_decision`, and no
+  `approval` entry; then `scan_started` (with the feed versions and the config), the
   `scan_progress` entries, `scan_finished` (with the count below QoD 70), `action_executed` and `scan_cleanup`: after
   the run, the task, target and port list are gone from gvmd; the scan config stays.
 

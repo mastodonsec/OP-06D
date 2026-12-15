@@ -18,6 +18,10 @@ scope:
 intensity:
   max_rps: 25             # OpenVAS: max_hosts=1, max_checks=2
   destructive: false
+  # OpenVAS cannot be held to a packets-per-second rate. List it only when the
+  # client's written authorization allows that; it then runs without asking.
+  # Not listed, every OpenVAS action is refused (uncapped_not_authorized).
+  allow_uncapped: [openvas]
 tool_credentials:
   openvas:
     ref: gvmd-admin                          # shown in the audit log and the report

@@ -889,6 +889,11 @@ def methodology(coverages: list[Mapping[str, Any]], findings: list[Any]) -> list
     if limits:
         lines.append(f"Load settings: max_hosts={limits.get('max_hosts')}, max_checks={limits.get('max_checks')} "
                      "(from the engagement's max_rps); OpenVAS has no packets-per-second cap.")
+    pre = next((c["pre_approved"] for c in coverages if isinstance(c.get("pre_approved"), dict)
+                and c["pre_approved"].get("text")), None)
+    if pre:
+        text = str(pre["text"])
+        lines.append(text[:1].upper() + text[1:] + ".")
     qod = facts.get("min_qod", MIN_QOD)
     below = [c["facts"].get("results_below_qod") for c in coverages if isinstance(c.get("facts"), dict)
              and "results_below_qod" in c["facts"]]

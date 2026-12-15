@@ -457,7 +457,9 @@ class ActivityStream:
         elif ev == "gate_decision":
             if e.allowed:
                 asked = _needs(p.get("approval"))
-                self._audit(e, "gate", f"{label} allowed {tool} {target}" + (f" {asked}" if asked else ""),
+                pre = p.get("pre_approved")
+                pre = f" ({clean(pre, 400)})" if isinstance(pre, str) and pre else ""
+                self._audit(e, "gate", f"{label} allowed {tool} {target}" + (f" {asked}" if asked else "") + pre,
                             outcome="allowed", colour="blue", **common)
             else:
                 why = reason[6:] if reason.startswith("deny: ") else reason

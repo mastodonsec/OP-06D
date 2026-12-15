@@ -448,6 +448,9 @@ class RemoteRun:
     grace: float = interrupt.TERMINATE_GRACE_S
     max_result_rows: int = MAX_RESULT_ROWS
     max_result_bytes: int = MAX_RESULT_BYTES
+    # A tool without a packets-per-second cap that the engagement pre-approved: who
+    # authorized it and the sentence the plan showed; kept with the coverage.
+    pre_approved: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -719,6 +722,8 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
     }
     if message:
         coverage["error"] = message  # kept with the action's coverage in the evidence store
+    if run.pre_approved:
+        coverage["pre_approved"] = dict(run.pre_approved)
     facts = check_facts(getattr(handle, "facts", None))
     if facts:
         coverage["facts"] = facts

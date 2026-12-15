@@ -29,7 +29,7 @@ from op06d import interrupt, remote
 from op06d.activity import ActivityStream
 from op06d.audit import AuditLog, read_log
 from op06d.cli import run_engagement
-from op06d.engagement import EngagementError, parse_engagement, read_credential
+from op06d.engagement import EngagementError, load_engagement, parse_engagement, read_credential
 from op06d.evidence import EvidenceStore
 from op06d.gate import Gate
 from op06d.redaction import REDACTED, scrub_text
@@ -37,8 +37,10 @@ from op06d.registry import SHIPPED_PLUGINS, build_tools
 from op06d.toolchain import TOOLCHAIN_ENV
 from op06d.toolplugin import PER_ADDRESS, BuildContext, LongRunning, PlanStep, Registry, ToolPlugin, active_registry
 from op06d.tools import (
+    PREVIEW_ALLOWED,
     PREVIEW_APPROVAL,
     PREVIEW_REFUSED,
+    Risk,
     GatedToolbox,
     Outcome,
     ToolAction,
@@ -76,7 +78,7 @@ def _fast(monkeypatch, *, poll: float = 0.01, stop_lead: int = remote.MIN_STOP_L
 
 
 def _data(start: datetime, end: datetime, *, max_rps: int = 50, credentials: bool = True,
-          in_scope: list[str] | None = None) -> dict:
+          in_scope: list[str] | None = None, allow_uncapped: bool = True) -> dict:
     data = {
         "engagement": "remote-test",
         "authorization": {
@@ -87,6 +89,8 @@ def _data(start: datetime, end: datetime, *, max_rps: int = 50, credentials: boo
         "intensity": {"max_rps": max_rps, "destructive": False},
         "objective": "recon",
     }
+    if allow_uncapped:  # the fake tool has no packets-per-second cap
+        data["intensity"]["allow_uncapped"] = [fake.NAME]
     if credentials:
         data["tool_credentials"] = {fake.NAME: {"ref": "gmp-admin", "source": f"env:{ENV}"}}
     return data
@@ -119,10 +123,12 @@ class Box:
 
 
 def _box(tmp_path, *, seconds_left: float = 3600, max_rps: int = 50, duration_s: float = 600,
-         approver: Approver | None = None, sleep_hook=None, submit=None, service=None) -> Box:
+         approver: Approver | None = None, sleep_hook=None, submit=None, service=None,
+         allow_uncapped: bool = True, threshold: Risk = Risk.INTRUSIVE) -> Box:
     clock = fake.FakeClock()
     eng = parse_engagement(yaml.safe_dump(_data(clock() - timedelta(hours=1),
-                                                clock() + timedelta(seconds=seconds_left), max_rps=max_rps)))
+                                                clock() + timedelta(seconds=seconds_left), max_rps=max_rps,
+                                                allow_uncapped=allow_uncapped)))
     service = service or fake.FakeService(clock=clock, duration_s=duration_s)
     service.clock = clock
     [tool] = [t for t in build_tools(eng, options={fake.NAME: {"service": service, "submit": submit}})
@@ -136,7 +142,7 @@ def _box(tmp_path, *, seconds_left: float = 3600, max_rps: int = 50, duration_s:
             sleep_hook()
 
     approver = approver or Approver()
-    box = GatedToolbox(eng, gate, log, [tool], approver=approver, sleep=sleep)
+    box = GatedToolbox(eng, gate, log, [tool], approver=approver, sleep=sleep, approval_threshold=threshold)
     return Box(box, log, clock, service, approver, tool)
 
 
@@ -154,6 +160,7 @@ def test_a_long_running_plugin_must_be_fixed_plan_only():
 
 def test_a_long_running_plugin_lists_its_rate_floor_refusal_under_a_limitation():
     assert fake.PLUGIN.refusal_limitations["rate_below_floor"] == "fakescan_not_run"
+    assert fake.PLUGIN.refusal_limitations["uncapped_not_authorized"] == "fakescan_not_run"  # no rate cap
     custom = dataclasses.replace(fake.PLUGIN, refusal_limitations={"rate_below_floor": "fakescan_skipped"})
     assert custom.refusal_limitations["rate_below_floor"] == "fakescan_skipped"
 
@@ -214,7 +221,7 @@ def test_a_finished_scan_is_audited_in_order_and_keeps_every_result(with_fake, t
     assert result.findings["partial"] is False and result.findings["coverage"]["partial"] is False
     events = b.events()
     kinds = _kinds(events)
-    assert kinds[:3] == ["gate_decision", "approval", "scan_started"]
+    assert kinds[:3] == ["gate_decision", "pre_approved", "scan_started"]
     assert kinds[-2:] == ["scan_finished", "action_executed"]
     assert set(kinds[3:-2]) == {"scan_progress"}
     started = next(e for e in events if e.event == "scan_started")
@@ -321,7 +328,7 @@ def test_the_window_check_includes_the_stop_lead(with_fake, tmp_path, seconds_le
         assert preview.decision == PREVIEW_REFUSED
         assert "needs 300s to run plus its 10s stop lead (310s) and 309s are left" in preview.reason
     else:
-        assert preview.decision == PREVIEW_APPROVAL  # not refused: it goes on to its approval
+        assert preview.decision == PREVIEW_ALLOWED  # not refused: pre-approved, it goes on to the gate
 
 
 # --- rate ---------------------------------------------------------------------------------------
@@ -338,16 +345,63 @@ def test_a_rate_below_the_floor_is_refused_before_the_gate_with_a_limitation(wit
     assert kind == "fakescan_not_run" and text.startswith("fakescan runs at max_rps 5")
 
 
-def test_a_tool_without_a_rate_cap_always_asks_and_shows_its_limits(with_fake, tmp_path):
+PRE_APPROVED = ("pre-approved by the engagement (authorized_by ops@example.com, SOW-1): fakescan has no "
+                "packets-per-second cap; max_rps=5 sets its limits to max_checks=1,max_hosts=1")
+
+
+def test_a_tool_without_a_rate_cap_listed_in_allow_uncapped_runs_pre_approved(with_fake, tmp_path):
     b = _box(tmp_path, max_rps=5, approver=Approver(answer=False))
     preview = b.box.preview(ToolAction(fake.NAME, IP, {}))
-    assert preview.decision == PREVIEW_APPROVAL
-    assert preview.approval_reasons == ("fakescan has no packets-per-second cap; max_rps=5 sets its limits to "
-                                        "max_checks=1,max_hosts=1",)
+    assert preview.decision == PREVIEW_ALLOWED and preview.approval_reasons == ()
+    assert preview.pre_approved == PRE_APPROVED
     result = b.run()
-    assert result.outcome is Outcome.DECLINED and b.service.calls == []
+    assert result.outcome is Outcome.EXECUTED and b.approver.requests == []  # nobody was asked
+    assert result.decision.reason.endswith("; " + PRE_APPROVED)
+    events = b.events()
+    [gate] = [e for e in events if e.event == "gate_decision"]
+    assert gate.allowed is True and gate.parameters["pre_approved"] == PRE_APPROVED
+    [pre] = [e for e in events if e.event == "pre_approved"]
+    assert pre.allowed is True and pre.tool == fake.NAME and pre.target == repr(IP) and pre.reason == PRE_APPROVED
+    assert {k: pre.parameters[k] for k in ("engagement", "authorized_by", "signed_scope_ref", "limits")} == {
+        "engagement": "remote-test", "authorized_by": "ops@example.com", "signed_scope_ref": "SOW-1",
+        "limits": {"max_checks": 1, "max_hosts": 1}}
+    assert not [e for e in events if e.event == "approval"]
+    names = [e.event for e in events]
+    assert names.index("gate_decision") < names.index("pre_approved") < names.index("scan_started")
+    assert result.findings["coverage"]["pre_approved"]["text"] == PRE_APPROVED
+
+
+def test_a_tool_without_a_rate_cap_not_listed_is_refused_before_anything_reaches_its_service(with_fake, tmp_path):
+    b = _box(tmp_path, max_rps=5, allow_uncapped=False)
+    preview = b.box.preview(ToolAction(fake.NAME, IP, {}))
+    reason = ("deny: uncapped_not_authorized: fakescan has no packets-per-second cap and the engagement does "
+              "not list it in intensity.allow_uncapped")
+    assert preview.decision == PREVIEW_REFUSED and preview.reason == reason
+    result = b.run()
+    assert result.outcome is Outcome.DENIED and result.decision.reason == reason
+    assert b.service.calls == [] and b.approver.requests == []
+    assert [e.event for e in b.events()][-1] == "gate_decision"  # refused, nothing else written
+    assert active_registry().refusal_limitation(fake.NAME, reason) == (
+        "fakescan_not_run", "fakescan has no packets-per-second cap and the engagement does not list it in "
+        "intensity.allow_uncapped")
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_another_approval_reason_is_still_asked_when_the_tool_is_pre_approved(with_fake, tmp_path, answer):
+    b = _box(tmp_path, max_rps=5, approver=Approver(answer=answer), threshold=Risk.ACTIVE_RECON)
+    preview = b.box.preview(ToolAction(fake.NAME, IP, {}))
+    assert preview.decision == PREVIEW_APPROVAL and preview.approval_reasons == ("risk ACTIVE_RECON",)
+    assert preview.pre_approved == PRE_APPROVED
+    result = b.run()
     [request] = b.approver.requests
-    assert "no packets-per-second cap" in request.approval_reasons[0] and "max_checks=1" in request.approval_reasons[0]
+    assert request.approval_reasons == ("risk ACTIVE_RECON",)  # the missing rate cap is not asked
+    assert result.outcome is (Outcome.EXECUTED if answer else Outcome.DECLINED)
+    events = b.events()
+    [approval] = [e for e in events if e.event == "approval"]
+    assert approval.parameters["approval"] == ["risk ACTIVE_RECON"]
+    assert [e.event for e in events].count("pre_approved") == 1
+    if not answer:
+        assert b.service.calls == []
 
 
 # --- the target list -------------------------------------------------------------------------------
@@ -544,6 +598,11 @@ def test_a_whole_run_reports_the_scan_and_verifies(monkeypatch, tmp_path):
                for line in lines), lines
     assert any("remote task task-0001 finished; 3 result(s)" in line for line in lines), lines
     assert _remote_rows(tmp_path) == []  # finished: the record is cleared
+    # The gate line says it is pre-approved, and nothing waits for the operator.
+    pre = ("pre-approved by the engagement (authorized_by ops@example.com, SOW-1): fakescan has no "
+           "packets-per-second cap; max_rps=50 sets its limits to max_checks=10,max_hosts=1")
+    assert any(f"allowed fakescan {IP} ({pre})" in line for line in lines), lines
+    assert not any("waiting for the operator" in line or "needs approval" in line for line in lines), lines
     for leak in (summary.audit_log_path.read_bytes(), (tmp_path / "out" / "evidence.db").read_bytes(),
                  text.encode(), "\n".join(lines).encode()):
         assert fake.SECRET.encode() not in leak
@@ -894,7 +953,7 @@ def test_a_whole_run_reports_the_truncation(monkeypatch, tmp_path):
 
 def _creds_yaml(entry: object, name: str = fake.NAME) -> str:
     now = datetime.now(timezone.utc)
-    data = _data(now - timedelta(hours=1), now + timedelta(hours=1), credentials=False)
+    data = _data(now - timedelta(hours=1), now + timedelta(hours=1), credentials=False, allow_uncapped=False)
     data["tool_credentials"] = {name: entry}
     return yaml.safe_dump(data)
 
@@ -1014,3 +1073,30 @@ def test_the_fake_plugins_network_scopes_are_its_handle_and_recovery_stop():
     tree = ast.parse(Path(fake.__file__).read_text(encoding="utf-8"))
     _annotate(tree, None, "", None)
     assert remote_scopes(tree) == {"FakeHandle", "recovery_stop"}
+
+
+# --- op06d plan and the run brief ------------------------------------------------------------------
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_the_plan_says_pre_approved_or_refused(monkeypatch, tmp_path, listed):
+    from op06d.cli import preflight_engagement
+    from op06d.preflight import render_preflight
+
+    _fast(monkeypatch)
+    now = datetime.now(timezone.utc)
+    path = tmp_path / "engagement.yaml"
+    path.write_text(yaml.safe_dump(_data(now - timedelta(hours=1), now + timedelta(hours=2), allow_uncapped=listed)),
+                    encoding="utf-8")
+    eng = load_engagement(path)
+    [tool] = [t for t in build_tools(eng, options={fake.NAME: {"service": fake.FakeService()}}) if t.name == fake.NAME]
+    for run in (False, True):  # op06d plan, and the run brief
+        lines = render_preflight(preflight_engagement(path, tools=[tool], resolver=lambda h: [IP]), run=run)
+        [line] = [ln for ln in lines if f"] {fake.NAME} {IP}" in ln]
+        if listed:
+            assert line.endswith(": allowed; pre-approved by the engagement (authorized_by ops@example.com, SOW-1): "
+                                 "fakescan has no packets-per-second cap; max_rps=50 sets its limits to "
+                                 "max_checks=10,max_hosts=1"), line
+        else:
+            assert line.endswith(": refused: uncapped_not_authorized: fakescan has no packets-per-second cap and "
+                                 "the engagement does not list it in intensity.allow_uncapped"), line
+        assert "need approval" in " ".join(lines) and "needs approval (" not in line

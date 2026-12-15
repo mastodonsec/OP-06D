@@ -1017,21 +1017,26 @@ until it is understood, and keep the full output.
 **Purpose.** This step proves the openvas plugin against the lab: Greenbone's
 ospd-openvas on the lab network, gvmd on no network and reached only through
 its socket, the Greenbone-mode isolation gate, gvmd's readiness, the gate
-refusing out-of-scope OpenVAS targets, and one approved OpenVAS scan of DVWA
-with its report and cleanup. It needs a Linux host (Kali) with about 9 GB for
+refusing out-of-scope OpenVAS targets and OpenVAS itself when the engagement
+does not pre-approve it, and one OpenVAS scan of DVWA, pre-approved by the
+engagement (`intensity.allow_uncapped`), with its report and cleanup. It needs a Linux host (Kali) with about 9 GB for
 Greenbone's images.
 
 **Run** the steps of [lab/README.md, step 9](README.md#9-optional-openvas-greenbone)
 in order: 9a to 9d bring Greenbone up with the overlays and set gvmd's
 password (9b pulls with the upstream tags and freezes the feed on this host the
 first time, then every Greenbone command uses `feed-pin.local.yaml`); 9e is the isolation gate (`--greenbone`, PASS only); 9f waits for
-readiness; 9g shows the out-of-scope refusal; 9h runs
+readiness; 9g shows the out-of-scope refusal and the refusal without
+`allow_uncapped`; 9h runs
 `lab/engagement-openvas.yaml`; 9i reads the report; 9j tears Greenbone down.
 
 **How to read it.** 9e ends with `RESULT: PASS`; 9f ends with
-`READY - OpenVAS can scan`; 9g ends with `RESULT: PASS` and shows four gate
-refusals with no GMP session opened; the run completes with the OpenVAS action
-approved, and its report and audit log hold what 9i lists, including the scan
+`READY - OpenVAS can scan`; 9g ends with `RESULT: PASS` and shows four scope
+refusals and one `uncapped_not_authorized` refusal, with no GMP session opened;
+9h's plan shows the OpenVAS action `allowed; pre-approved by the engagement ...`,
+the run asks only EXIT / RUN NOW, it completes with the OpenVAS action executed
+(a `pre_approved` audit entry, no `approval` entry), and its report and audit log
+hold what 9i lists, including the scan
 config's full name (`OP-06D active v2 <short hash>`) and id. If the OpenVAS
 action fails, the report's `openvas_not_run` entry and the `action_executed`
 audit entry carry gvmd's answer. What OpenVAS should

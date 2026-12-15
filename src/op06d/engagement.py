@@ -147,6 +147,12 @@ class Intensity(_Frozen):
     # An nmap call scanning more ports per host than this needs operator
     # approval, whatever its risk.
     approve_ports_over: int = DEFAULT_APPROVE_PORTS_OVER
+    # Tools without a packets-per-second cap (ToolPlugin long_running with
+    # has_packet_rate_cap False) that the client's written authorization allows to
+    # run: pre-approved, never asked at run time. A tool without a cap that is not
+    # listed is refused before anything reaches its service. Each entry is a tool
+    # name; the list form leaves room for a later per-tool entry with options.
+    allow_uncapped: list[NonEmptyStr] = Field(default_factory=list)
 
     @field_validator("approve_ports_over", mode="before")
     @classmethod
@@ -407,6 +413,28 @@ class Engagement(_Frozen):
             except ValueError as exc:
                 raise ValueError(f"tool_options.{name}: {exc}") from None
         self._tool_options = checked
+        return self
+
+    @model_validator(mode="after")
+    def _check_allow_uncapped(self) -> Engagement:
+        from op06d.toolplugin import active_registry
+
+        registry = active_registry()
+        uncapped = sorted(p.name for p in registry
+                          if p.long_running is not None and not p.long_running.has_packet_rate_cap)
+        accepted = ", ".join(uncapped) or "none: every tool in this build holds to max_rps"
+        seen: set[str] = set()
+        for name in self.intensity.allow_uncapped:
+            plugin = registry.get(name)
+            if plugin is None:
+                raise ValueError(f"intensity.allow_uncapped: no tool named {name!r} (tools without a "
+                                 f"packets-per-second cap: {accepted})")
+            if name not in uncapped:
+                raise ValueError(f"intensity.allow_uncapped: {name} holds to max_rps, so it is never "
+                                 f"pre-approved; list only tools without a packets-per-second cap ({accepted})")
+            if name in seen:
+                raise ValueError(f"intensity.allow_uncapped: {name} is listed twice")
+            seen.add(name)
         return self
 
     @model_validator(mode="after")

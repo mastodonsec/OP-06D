@@ -213,8 +213,9 @@ uv run --extra dev pytest tests/test_gate.py
   packets per second. A `cost` parameter could be added if needed. A
   long-running remote tool with no packets-per-second cap gets its own limits
   mapped from `max_rps`, is refused below its rate floor
-  (`rate_below_floor`), and always asks for operator approval
-  ([long-running-tools.md](long-running-tools.md)).
+  (`rate_below_floor`), and runs only when the engagement lists it in
+  `intensity.allow_uncapped` (pre-approved); otherwise it is refused as
+  `uncapped_not_authorized` ([long-running-tools.md](long-running-tools.md)).
 - Gate state is in memory: restarting the process resets the rate history.
 - The hard stop at the deadline reaches tool processes started through the
   shared runner (`op06d.tools.run_subprocess`) and long-running remote tasks

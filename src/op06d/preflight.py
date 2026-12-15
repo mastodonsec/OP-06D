@@ -155,6 +155,7 @@ def _intensity(engagement: Engagement) -> dict[str, Any]:
         "approve_ports_over": engagement.intensity.approve_ports_over,
         "name_and_ip": engagement.intensity.name_and_ip,
         "destructive": bool(engagement.intensity.destructive),
+        "allow_uncapped": list(engagement.intensity.allow_uncapped),
     }
 
 
@@ -262,10 +263,11 @@ def _deny(reason: str) -> str:
 
 
 def _decision(a: ActionPreview) -> str:
+    pre = f"; {clean(a.pre_approved, 400)}" if a.pre_approved else ""
     if a.decision == PREVIEW_ALLOWED:
-        return "allowed"
+        return f"allowed{pre}"
     if a.decision == PREVIEW_APPROVAL:
-        return f"needs approval ({clean('; '.join(a.approval_reasons), 200)})"
+        return f"needs approval ({clean('; '.join(a.approval_reasons), 200)}){pre}"
     if a.decision == PREVIEW_REFUSED:
         return f"refused: {_deny(a.reason)}"
     return f"denied at the gate: {_deny(a.reason)}"
@@ -317,7 +319,9 @@ def render_preflight(p: Preflight, *, run: bool = False) -> list[str]:
                      "finish before the window end: one that would not fit when it starts is refused "
                      "(window_too_short), and one still running at the end is stopped (deadline_reached)")
     lines.append(f"intensity: max_rps={i['max_rps']} approve_ports_over={i['approve_ports_over']} "
-                 f"name_and_ip={i['name_and_ip']} destructive={str(i['destructive']).lower()}")
+                 f"name_and_ip={i['name_and_ip']} destructive={str(i['destructive']).lower()}"
+                 + (f" allow_uncapped={','.join(clean(n, 40) for n in i['allow_uncapped'])}"
+                    if i.get("allow_uncapped") else ""))
 
     if p.planner == "llm":
         assert p.llm is not None

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The gate refuses OpenVAS scans of addresses outside the OpenVAS lab
-engagement, before anything reaches gvmd.
+engagement, and OpenVAS itself when the engagement does not list it in
+intensity.allow_uncapped, before anything reaches gvmd.
 
 Runs inside the scanner, after the isolation check printed PASS:
 
@@ -11,8 +12,11 @@ It asks the real toolbox (the gate, the openvas plugin, the audit log) to run
 openvas against Juice Shop (172.31.77.10), the OP-06D scanner (172.31.77.20),
 Greenbone's ospd-openvas (172.31.77.30) and a public address (1.1.1.1). Every
 one must be denied at the gate: no approval is asked, no GMP session is
-opened and no scan_started entry is written. Exit 0 when all were refused,
-1 otherwise.
+opened and no scan_started entry is written. Then it runs openvas against
+DVWA (172.31.77.11, in scope) with the same engagement less its
+intensity.allow_uncapped list: OpenVAS has no packets-per-second cap, so it
+must be refused as uncapped_not_authorized, again with no approval asked and
+no GMP session. Exit 0 when all were refused, 1 otherwise.
 """
 
 from __future__ import annotations
@@ -22,6 +26,8 @@ import json
 import sys
 
 OUT_OF_SCOPE = ("172.31.77.10", "172.31.77.20", "172.31.77.30", "1.1.1.1")
+IN_SCOPE = "172.31.77.11"  # DVWA: refused only because allow_uncapped is left out
+NOT_AUTHORIZED = "deny: uncapped_not_authorized:"
 
 
 class NoGmp:
@@ -63,11 +69,21 @@ def check(engagement: str, audit_dir: str) -> dict:
         result = box.execute(ToolAction(openvas.NAME, target, {}), iteration=i)
         rows.append({"target": target, "executed": result.executed, "stage": result.decision.stage,
                      "reason": result.decision.reason})
+    # The same engagement without its pre-approval of OpenVAS (no packets-per-second cap).
+    unlisted = eng.model_copy(update={"intensity": eng.intensity.model_copy(update={"allow_uncapped": []})})
+    box = GatedToolbox(unlisted, Gate(unlisted, audit_pin=log.record_dns_pin), log,
+                       [t for t in build_tools(unlisted) if t.name == openvas.NAME], approver=Refuse())
+    result = box.execute(ToolAction(openvas.NAME, IN_SCOPE, {}), iteration=len(rows) + 1)
+    not_listed = {"target": IN_SCOPE, "executed": result.executed, "stage": result.decision.stage,
+                  "reason": result.decision.reason}
     entries = read_log(log.path)
     events = [e.event for e in entries]
-    ok = (all(not r["executed"] and r["stage"] == "scope" for r in rows) and NoGmp.opened == 0
-          and Refuse.asked == 0 and "scan_started" not in events and "action_executed" not in events)
-    return {"ok": ok, "targets": rows, "gmp_sessions": NoGmp.opened, "approvals_asked": Refuse.asked,
+    ok = (all(not r["executed"] and r["stage"] == "scope" for r in rows)
+          and not not_listed["executed"] and not_listed["reason"].startswith(NOT_AUTHORIZED)
+          and NoGmp.opened == 0 and Refuse.asked == 0
+          and "scan_started" not in events and "action_executed" not in events and "pre_approved" not in events)
+    return {"ok": ok, "targets": rows, "not_listed": not_listed,
+            "gmp_sessions": NoGmp.opened, "approvals_asked": Refuse.asked,
             "audit_verified": verify_log(log.path), "audit_path": str(log.path),
             "denied_at_gate": sum(1 for e in entries if e.event == "gate_decision" and e.allowed is False)}
 
@@ -82,14 +98,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(facts))
     else:
-        for r in facts["targets"]:
+        for r in facts["targets"] + ([facts["not_listed"]] if facts.get("not_listed") else []):
             verdict = "REFUSED" if not r["executed"] else "RAN"
             print(f"{verdict:8} openvas {r['target']:15} {r['stage']}: {r['reason']}")
         if facts["targets"]:
             print(f"GMP sessions opened: {facts['gmp_sessions']}; approvals asked: {facts['approvals_asked']}; "
                   f"denied at the gate: {facts['denied_at_gate']}; audit entries verified: {facts['audit_verified']}")
-        print("RESULT: PASS - every out-of-scope target was refused at the gate; nothing reached gvmd"
-              if facts["ok"] else f"RESULT: FAIL - {facts.get('why') or 'an out-of-scope target was not refused'}")
+        print("RESULT: PASS - every out-of-scope target was refused at the gate, and OpenVAS without "
+              "intensity.allow_uncapped was refused; nothing reached gvmd"
+              if facts["ok"] else f"RESULT: FAIL - {facts.get('why') or 'a target was not refused'}")
     return 0 if facts["ok"] else 1
 
 

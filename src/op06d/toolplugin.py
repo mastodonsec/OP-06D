@@ -92,8 +92,10 @@ class LongRunning:
     intensity to the tool's own limits (``{"max_hosts": 1, "max_checks": 4}``).
     ``rate_floor``: the lowest ``max_rps`` it runs at; below it the action is
     refused as ``rate_below_floor``. ``has_packet_rate_cap``: False when the
-    tool cannot be held to a packets-per-second rate; then every action asks
-    for operator approval. ``credential_names``: the ``tool_credentials``
+    tool cannot be held to a packets-per-second rate; then it runs only when
+    the engagement lists it in ``intensity.allow_uncapped`` (pre-approved, no
+    prompt for that reason), and is refused as ``uncapped_not_authorized``
+    otherwise. ``credential_names``: the ``tool_credentials``
     names it accepts. ``recovery_stop(request)``: stops a remote task a
     run left behind (``op06d runs --close``) and says how it ended.
     ``poll_interval_s``: seconds between status polls. ``max_result_rows`` and
@@ -140,6 +142,9 @@ class LongRunning:
 
 
 RATE_BELOW_FLOOR = "rate_below_floor"  # refusal code: max_rps under a long-running tool's floor
+# Refusal code: a tool without a packets-per-second cap that the engagement does not
+# list in intensity.allow_uncapped.
+UNCAPPED_NOT_AUTHORIZED = "uncapped_not_authorized"
 
 
 Normalizer = Callable[..., tuple[list[Any], list[Any]]]
@@ -196,8 +201,9 @@ class ToolPlugin:
     action of the tool covers: the report leaves them out of a run in which
     one completed); ``long_running`` (a ``LongRunning``: the tool is a remote
     service the toolbox drives through a remote handle; it must be
-    ``fixed_plan_only``, and its ``rate_below_floor`` refusal is listed under
-    ``<name>_not_run`` unless ``refusal_limitations`` names another kind);
+    ``fixed_plan_only``, and its ``rate_below_floor`` refusal, and without a
+    packets-per-second cap its ``uncapped_not_authorized`` refusal, are listed
+    under ``<name>_not_run`` unless ``refusal_limitations`` names another kind);
     ``check_options`` (``(options, credential names) -> options``: checks the
     engagement file's ``tool_options.<name>`` entry, given the names under
     ``tool_credentials``, and raises ``ValueError`` for a bad one; a plugin
@@ -254,6 +260,8 @@ class ToolPlugin:
             if not self.fixed_plan_only:
                 raise ValueError(f"plugin {self.name}: a long-running plugin must be fixed_plan_only")
             refusals.setdefault(RATE_BELOW_FLOOR, f"{self.name}_not_run")
+            if not self.long_running.has_packet_rate_cap:
+                refusals.setdefault(UNCAPPED_NOT_AUTHORIZED, f"{self.name}_not_run")
         object.__setattr__(self, "refusal_limitations", MappingProxyType(refusals))
         for key in ("plan_steps", "toolchain_keys", "version_keys", "severity_rule_keys", "performs"):
             object.__setattr__(self, key, tuple(getattr(self, key)))

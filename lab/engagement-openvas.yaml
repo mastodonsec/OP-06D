@@ -33,6 +33,9 @@ intensity:
   # 25 maps to OpenVAS max_hosts=1, max_checks=2.
   max_rps: 25
   destructive: false
+  # OpenVAS has no packets-per-second cap: listing it pre-approves it for this
+  # engagement (no prompt at run time). Without it, OpenVAS is refused at the gate.
+  allow_uncapped: [openvas]
 tool_credentials:
   openvas:
     ref: gvmd-admin
