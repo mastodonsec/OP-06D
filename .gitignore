@@ -279,3 +279,6 @@ CONTEXT.md
 lab/greenbone/compose.yaml
 # This host's feed freeze, written by lab/greenbone/freeze_feed.py
 lab/greenbone/feed-pin.local.yaml
+
+# OpenVAS lab captures (reports, evidence, audit logs) - never committed
+lab/captures/openvas*/
