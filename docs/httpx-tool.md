@@ -174,12 +174,13 @@ subject, issuer, expiry and whether it is self-signed or does not match the
 name requested. A redirect is also described in the finding: "It redirects to
 login.php; the redirect was recorded, not followed."
 
-In the report, a port's finding whose technologies or `Server` header name Apache
-HTTP Server merges with nmap's, nuclei's and OpenVAS's findings of Apache on the same
-port into one `Apache HTTP Server <version> detected` finding; when no other tool
-reported Apache there and its technologies list PHP, it merges with nuclei's and
-OpenVAS's PHP findings instead. The merged finding lists the httpx finding with its
-id ([Merged findings](operator-runbook.md#merged-findings)).
+In the report, a port's finding (`HTTP <status> on <port>`) is never merged: it
+states the service's response, not one product. When other tools' findings of a
+product on the same host and port are merged, for example into `Apache HTTP Server
+<version> detected` or `PHP <version> detected`, and httpx's technologies name that
+product, the merged finding cites them under **Also seen by httpx** with the httpx
+finding's id, and the httpx finding is still reported on its own
+([Merged findings](operator-runbook.md#merged-findings)).
 
 Limitations notes from httpx:
 

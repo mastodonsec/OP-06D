@@ -207,6 +207,7 @@ class MemberView(_Frozen):
     protocol: str | None = None
     cvss_score: float | None = None
     cve: list[str] = Field(default_factory=list)
+    version: str | None = None  # the version this finding reported, when the merge read one
 
 
 class FindingView(_Frozen):
@@ -1054,10 +1055,18 @@ def _merged_view(g: dict[str, Any], rows: dict[str, Any]) -> FindingView:
     members = sorted((rows[i] for i in g["member_ids"]),
                      key=lambda f: (f.source_tool, f.port or -1, f.title, f.finding_id))
     sources = [str(t) for t in g.get("sources") or sorted({f.source_tool for f in members})]
-    versions = [str(v) for v in g.get("versions") or []]
+    by_member = {str(v[2]): str(v[1]) for v in g.get("source_versions") or []
+                 if isinstance(v, list) and len(v) == 3}
     details = [("Sources", ", ".join(sources)), ("Underlying findings", f"{len(members)} underlying findings")]
-    if versions:
-        details.append(("Versions reported", ", ".join(versions)))
+    reported = sorted({(f.source_tool, by_member[f.finding_id]) for f in members if f.finding_id in by_member})
+    if reported:
+        differ = len({v for _, v in reported}) > 1
+        details.append(("Versions reported", ", ".join(f"{t} {v}" for t, v in reported)
+                        + ("; the sources report different versions" if differ else "")))
+    for seen in g.get("also_seen") or []:
+        if isinstance(seen, list) and len(seen) == 3:
+            details.append((f"Also seen by {seen[0]}",
+                            f"{seen[2]} (finding {seen[1]}, reported on its own)"))
     return FindingView(
         finding_id=g["merged_id"], title=str(g.get("title") or g["merged_id"]),
         severity=str(g.get("severity") or "info"), category=str(g.get("category") or "other"),
@@ -1068,7 +1077,7 @@ def _merged_view(g: dict[str, Any], rows: dict[str, Any]) -> FindingView:
         members=[MemberView(finding_id=f.finding_id, source_tool=f.source_tool,
                             title=_finding_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)[0],
                             severity=f.severity, port=f.port, protocol=f.protocol, cvss_score=f.cvss_score,
-                            cve=list(f.cve))
+                            cve=list(f.cve), version=by_member.get(f.finding_id))
                  for f in members],
     )
 
@@ -1386,10 +1395,11 @@ def merged_findings(section: FindingsSection) -> list[FindingView]:
     return [f for g in section.groups for f in g.findings if f.members]
 
 
-def member_rows(f: FindingView) -> list[tuple[str, str, str, str, str]]:
-    """(finding id, tool, severity, port, title) per member, shared by both renderers."""
+def member_rows(f: FindingView) -> list[tuple[str, str, str, str, str, str]]:
+    """(finding id, tool, severity, port, version, title) per member, shared by both renderers."""
     return [(m.finding_id, m.source_tool, m.severity,
-             f"{m.port}/{m.protocol or 'tcp'}" if m.port is not None else "-", m.title) for m in f.members]
+             f"{m.port}/{m.protocol or 'tcp'}" if m.port is not None else "-", m.version or "-", m.title)
+            for m in f.members]
 
 
 def _render_merge_appendix(section: FindingsSection) -> list[str]:
@@ -1398,11 +1408,12 @@ def _render_merge_appendix(section: FindingsSection) -> list[str]:
         return []
     lines = ["## Appendix: merged findings", "",
              "The tool findings each merged finding stands for, as the tools reported them.", "",
-             "| Merged finding | Finding ID | Tool | Severity | Port | Title |", "|---|---|---|---|---|---|"]
+             "| Merged finding | Finding ID | Tool | Severity | Port | Version | Title |",
+             "|---|---|---|---|---|---|---|"]
     for f in merged:
-        for finding_id, tool, severity, port, title in member_rows(f):
+        for finding_id, tool, severity, port, version, title in member_rows(f):
             lines.append(f"| `{f.finding_id}` {_md_escape(f.title)} | `{finding_id}` | {tool} | {severity} | "
-                         f"{port} | {_md_escape(title)} |")
+                         f"{port} | {_md_escape(version)} | {_md_escape(title)} |")
     lines.append("")
     return lines
 

@@ -357,11 +357,13 @@ Normalization takes a finding's port from `matched_at`: the port of a URL
 `host:port`, such as `app.acme.com:22`. The port is part of the finding's
 `finding_id`.
 
-In the report, `php-detect` and `tech-detect`'s `php` match merge with httpx's and
-OpenVAS's PHP findings on the same host and port (the port of `matched_at`, 80 or
-443 when the URL names none) into one `PHP <version> detected` finding, and
-`apache-detect` and `tech-detect`'s `apache` match with the other tools' Apache
-findings ([Merged findings](operator-runbook.md#merged-findings)). A finding the
+In the report, `php-detect` and `tech-detect`'s `php` match merge with OpenVAS's
+PHP findings on the same host and port (the port of `matched_at`, 80 or 443 when the
+URL names none) into one `PHP <version> detected` finding; `apache-detect`,
+`nginx-version`, `openssh-detect` and `tech-detect`'s `apache` and `nginx` matches
+merge with nmap's and OpenVAS's findings of that product's CPE the same way. The
+rule file maps each of these to a CPE; other templates are not merged
+([Merged findings](operator-runbook.md#merged-findings)). A finding the
 severity mapping raised, such as a banner that shows a version, stays its own.
 
 ### References in the report

@@ -328,11 +328,14 @@ references. The report merges duplicates with the bundled rule file
   `Installed version: <version>`) become one finding, for example `Outdated
   Apache HTTP Server 2.4.25`, with the union of their CVEs, the highest severity
   and CVSS of them, and the results listed under it.
-- `Apache HTTP Server Detection Consolidation`, and `HTTP Server type and version`
-  or `HTTP Server Banner Enumeration` when their text shows an Apache banner, join
-  nmap's, httpx's and nuclei's findings of Apache on the same port in one `Apache
-  HTTP Server <version> detected` finding; `PHP Detection Consolidation` joins
-  nuclei's and httpx's PHP findings the same way.
+- Detection results are matched by NVT OID, not by name. `Apache HTTP Server
+  Detection Consolidation` (`1.3.6.1.4.1.25623.1.0.117232`) and `PHP Detection
+  Consolidation` (`1.3.6.1.4.1.25623.1.0.171722`) join nmap's and nuclei's findings
+  of the product named on their `CPE:` line on the same port, for example in one
+  `Apache HTTP Server <version> detected` finding. `HTTP Server type and version`
+  (`1.3.6.1.4.1.25623.1.0.10107`) and `HTTP Server Banner Enumeration`
+  (`1.3.6.1.4.1.25623.1.0.108708`) join only when their banner names the product.
+  Each tool's version is shown; differing versions are kept, not resolved.
 - Every other result, such as `OS End Of Life Detection` (reported on
   `general/tcp`) or `Cleartext Transmission of Sensitive Information via HTTP`,
   stays its own finding.

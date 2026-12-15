@@ -365,11 +365,11 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement 
   `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a
   redirect to `login.php`: checks that read the base URL's response saw only the
   redirect. It also includes a `nuclei_default_vhost_not_scanned` note for each of the
-  two addresses. The report merges three of the findings into one: the two nuclei
-  findings on `dvwa.lab` (`php-detect`, and `tech-detect` matching `php`) and httpx's
-  `HTTP 302 on 80/tcp` (its technologies list PHP) are one Info finding, `PHP
-  detected`, on `172.31.77.11:80`, with **Source tools** `httpx, nuclei` and the three
-  listed under **3 underlying findings**. The Executive Summary and the severity counts
+  two addresses. The report merges two of the findings into one: the two nuclei
+  findings on `dvwa.lab` (`php-detect`, and `tech-detect` matching `php`) are one Info
+  finding, `PHP detected`, on `172.31.77.11:80`, with **Source tools** `nuclei`, the two
+  listed under **2 underlying findings**, and **Also seen by httpx** `PHP` citing httpx's
+  `HTTP 302 on 80/tcp`, which stays its own finding. The Executive Summary and the severity counts
   count it once and say how many findings the tools reported, and Methodology names the
   rule file (`finding_merge.json`) with its version and SHA-256. The `dvwa.lab` port
   finding stays its own (`Served over HTTP without TLS`), so Apache is not merged.
@@ -775,11 +775,12 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   Critical OS end-of-life finding (Debian 9), the two timestamp Lows and 12 Info
   results. OpenVAS's Apache detection results (`Apache HTTP Server Detection
   Consolidation`, and `HTTP Server type and version` and `HTTP Server Banner
-  Enumeration` when present) are merged with httpx's `HTTP 302 on 80/tcp` into one
-  `Apache HTTP Server 2.4.25 detected` finding, and `PHP Detection Consolidation` with
-  nuclei's two PHP findings into one `PHP <version> detected` finding; each lists its
-  tool findings under it. The nmap port finding (`Served over HTTP without TLS`), the
-  OS end-of-life finding and every other result stay their own. No Apache HTTP Server
+  Enumeration` when their banner names Apache) are merged into one `Apache HTTP Server
+  2.4.25 detected` finding, and `PHP Detection Consolidation` with nuclei's two PHP
+  findings into one `PHP <version> detected` finding; each lists its tool findings and
+  the version each reported, and cites httpx's technologies under **Also seen by
+  httpx**. httpx's `HTTP 302 on 80/tcp`, the nmap port finding (`Served over HTTP
+  without TLS`), the OS end-of-life finding and every other result stay their own. No Apache HTTP Server
   CVE findings: those checks are in the Web application abuses family, which the
   active tier leaves out.
   [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) lists what to expect.

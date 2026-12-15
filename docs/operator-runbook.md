@@ -811,7 +811,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
-| `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 36 (1 merged finding(s), finding_merge.json version 1)` ([Merged findings](#merged-findings)) |
+| `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 2)` ([Merged findings](#merged-findings)) |
 | `report` | the report written (HTML, and PDF if asked for) |
 
 Every line except `plan`, the run brief, `start`, `running`, the approval request and `report` is an
@@ -1426,7 +1426,7 @@ record.
 
 Read the report's Executive Summary first: it gives the finding count, the highest
 severity rated, when duplicates were merged how many findings the tools reported (for
-example `38 findings from the tools, reported as 36`) and, when an action's results
+example `38 findings from the tools, reported as 37`) and, when an action's results
 are missing or cut, a "Coverage is incomplete" sentence. Then read Assessment coverage, for what was and was not
 assessed, and Limitations & Notes
 ([Read Limitations before calling a target clean](#read-limitations-before-calling-a-target-clean)).
@@ -1750,27 +1750,45 @@ list
 
 ### Merged findings
 
-One fact often reaches the tools several times: nmap, httpx and OpenVAS each
-identify the Apache web server on a port, nuclei and httpx each see PHP, and
-OpenVAS reports one version check per vulnerability fixed in a later Apache
-release. When the run is closed, OP-06D merges such findings with its bundled rule
-file, [`finding_merge.json`](../src/op06d/finding_merge.json):
+One product often reaches the tools several times: nmap, nuclei and OpenVAS each
+identify the web server or PHP on a port, and OpenVAS reports one version check per
+vulnerability fixed in a later release. When the run is closed, OP-06D merges such
+findings with its bundled rule file,
+[`finding_merge.json`](../src/op06d/finding_merge.json):
 
-- **The same fact from several tools** (rule kind `same_fact`): findings of one
-  product on the same host and port become one finding titled, for example,
-  `Apache HTTP Server 2.4.25 detected`, listing every tool that reported it and every
-  version they saw.
+- **The same product from several tools** (rule kind `same_product`): findings that
+  identify one product on the same host and port become one finding titled, for
+  example, `Apache HTTP Server 2.4.25 detected`. The product is keyed on its CPE
+  vendor and product (part `a`, else `o`): nmap's confirmed service CPE, the `CPE:`
+  line of the OpenVAS detection results the rule names by NVT OID, and the nuclei
+  templates and `tech-detect` matches the rule maps to a CPE. OpenVAS banner results
+  (`HTTP Server type and version`, `HTTP Server Banner Enumeration`, by OID) join only
+  when their banner names the product. The file's product table lists CPE aliases
+  (for example nginx under `f5`, `nginx` and `igor_sysoev`) and the product-specific
+  matches for tools that give no CPE, such as nuclei `php-detect`; a CPE not in the
+  table still merges on its own vendor and product. Results on `general/tcp` merge
+  per host, never with a port's findings.
 - **Version checks of one product within one tool** (`version_check`): OpenVAS
   results that compare the same installed version of one product on the same host
   and port become one finding titled, for example, `Outdated Apache HTTP Server
-  2.4.25`, with the union of their CVEs.
+  2.4.25`, with the union of their CVEs. These are matched by name, anchored on the
+  product's CPE when the detection text names one.
+
+When the tools report different versions of the product, the title names none and
+**Versions reported** shows each tool's version, for example `nmap 7.4p1, openvas
+7.9p1; the sources report different versions`; OP-06D does not choose between them.
+
+httpx's per-service finding (`HTTP <status> on <port>`) is never merged: it states
+the service's response, not one product. When its technologies name the merged
+product, the merged finding cites it under **Also seen by httpx** (the technology
+and the httpx finding id), and the httpx finding is still reported on its own.
 
 A merged finding has the highest severity and CVSS of its members, never a new
 score. Its **Source tools** line names the tools, **Underlying findings** says how
 many tool findings it stands for, and an expandable list (open in the PDF) gives
-each one: finding id, tool, severity, port and title. The Executive Summary, its
-severity counts and the run's summary count a merged finding once; the Executive
-Summary says how many findings the tools reported (`Total findings: 36 (from 38 tool
+each one: finding id, tool, severity, port, version and title. The Executive Summary,
+its severity counts and the run's summary count a merged finding once; the Executive
+Summary says how many findings the tools reported (`Total findings: 37 (from 38 tool
 findings)`). Methodology names the rule file, its
 version and its SHA-256 under **Duplicate findings**.
 
@@ -1778,9 +1796,10 @@ A merge never joins findings of two rules, two hosts or two ports, and never a
 finding the severity mapping rated, which carries an issue of its own: the
 `Served over HTTP without TLS` port finding stays separate even when its nmap
 service is the merged web server. ffuf paths, OpenVAS results without a rule (such as
-`OS End Of Life Detection`) and every other finding are reported as before. Each
-finding joins one merged finding at most, the first rule in the file's order that
-it fits. The evidence store keeps every tool finding unchanged; the merge groups
+`OS End Of Life Detection` and `Cleartext Transmission of Sensitive Information via
+HTTP`) and every other finding are reported as before. A finding that two rules could
+take joins neither, so the result does not depend on the order of the rules. The
+evidence store keeps every tool finding unchanged; the merge groups
 are stored beside them, and the `findings_merged` audit entry records each group's
 rule and member finding ids. `op06d report` renders a run with the groups stored when
 it was closed; a run closed without them is rendered finding by finding. If the

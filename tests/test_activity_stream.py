@@ -237,7 +237,7 @@ def test_fixed_planner_stream_has_every_event_in_order(tmp_path):
     assert f"[2/3] DENIED nmap {OUT}:" in lines[6]
     assert re.search(r"error    \[3/3\] nmap timeout \d+s$", lines[10])
     assert lines[11].endswith("merge    1 findings from the tools, reported as 1 (0 merged finding(s), "
-                              "finding_merge.json version 1)")
+                              "finding_merge.json version 2)")
     assert lines[12].endswith(str(summary.report_html_path))
 
 
