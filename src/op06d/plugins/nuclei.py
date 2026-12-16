@@ -22,6 +22,7 @@ from op06d.normalize import (
 )
 from op06d.report import NOT_RECORDED
 from op06d.severity_mapping import SeverityMappingError
+from op06d.target_health import KIND_HOST, KIND_REQUESTS, failed_connection
 from op06d.toolplugin import PER_ENTRY, PlanStep, ToolPlugin
 
 NAME = "nuclei"
@@ -138,6 +139,25 @@ def http_observation(finding: Any) -> dict[str, Any] | None:
     return {"scheme": scheme, "port": port, "panel": "panel" in finding.tags}
 
 
+def health_signals(findings: object) -> list[dict[str, Any]]:
+    """What one nuclei result says about the target (``ToolPlugin.health_signals``):
+    the host skipped as unresponsive (its max-host-error skip), and the
+    requests it sent and how many failed, from its stats. A nuclei run that
+    failed with a connection error is ``connection_failed``. Pure: reads the
+    result only."""
+    if not isinstance(findings, dict):
+        return []
+    out = failed_connection(findings)
+    summary = findings.get("summary") if isinstance(findings.get("summary"), dict) else {}
+    if summary.get("unresponsive") is True:
+        out.append({"kind": KIND_HOST, "detail": "nuclei skipped the host as unresponsive (max host errors)"})
+    sent, errors = summary.get("requests"), summary.get("errors")
+    if isinstance(sent, int) and isinstance(errors, int):
+        out.append({"kind": KIND_REQUESTS, "sent": sent, "errors": errors, "planned": None,
+                    "stopped_at_time_limit": False, "paced": False})
+    return out
+
+
 PLUGIN = ToolPlugin(
     name=NAME,
     plan_order=20,
@@ -160,4 +180,5 @@ PLUGIN = ToolPlugin(
     severity_rule_keys=RULE_KEYS,
     severity_rule=severity_rule,
     http_observation=http_observation,
+    health_signals=health_signals,
 )

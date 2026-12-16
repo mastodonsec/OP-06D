@@ -39,11 +39,11 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # The bundled write-method exclusion list, false-positive list, severity
-# mapping and finding merge rules must ship with the package, or nuclei runs fail closed
-# (method_exclusions_unavailable / false_positive_list_unavailable) and
-# op06d run refuses to start (severity mapping, finding merge rules).
+# mapping, finding merge rules and target health thresholds must ship with the package,
+# or nuclei runs fail closed (method_exclusions_unavailable / false_positive_list_unavailable)
+# and op06d run refuses to start (severity mapping, finding merge rules, target health).
 op06d = ["nuclei_write_method_exclusions.json", "nuclei_false_positives.json", "severity_mapping.json",
-         "finding_merge.json"]
+         "finding_merge.json", "target_health.json"]
 # The ffuf plugin's bundled wordlist (unedited SecLists files, sha256-pinned) and its licence.
 # The openvas plugin's versioned scan-config family list.
 "op06d.plugins" = ["ffuf_wordlists/*.txt", "ffuf_wordlists/SecLists-LICENSE", "openvas_families.json"]

@@ -47,6 +47,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
 
 from op06d.audit import AuditEntry
 from op06d.redaction import scrub_text
+from op06d.target_health import probe_text
 
 __all__ = ["ANSWER_CHARS", "clip_answer", "say_answer", "MODES", "ActivityEvent", "ActivityStream", "clean", "format_line", "paint", "use_colour"]
 
@@ -454,6 +455,31 @@ class ActivityStream:
                 self._audit(e, "planner", f"{label} objective met", outcome="objective_met", **common)
             else:
                 self._audit(e, "planner", f"{label} {reason}", outcome="planner_error", colour="red", **common)
+        elif ev == "gate_decision" and p.get("probe"):
+            ports = ",".join(clean(x, 6) for x in p.get("ports") or [])
+            what = f"confirmation probe of {clean(p.get('address'), 64)} (tcp connect to {ports or 'no port'})"
+            if e.allowed:
+                self._audit(e, "probe", f"{label} allowed {what}", outcome="allowed", colour="blue", **common)
+            else:
+                why = reason[6:] if reason.startswith("deny: ") else reason
+                self._audit(e, "probe", f"{label} DENIED {what}: {why}", outcome="denied", colour="red", **common)
+        elif ev in ("target_degraded", "target_suspect"):
+            address = clean(p.get("address"), 64)
+            named = f"{address} ({target})" if target and target != address else address
+            signals = [x for x in p.get("signals") or [] if isinstance(x, dict)]
+            said = clean("; ".join(str(x.get("text")) for x in signals), 600)
+            probe = p.get("probe") if isinstance(p.get("probe"), dict) else None
+            tried = clean(probe_text(probe), 200) if probe else ""
+            fields = {"address": address or None, "signals": [x.get("code") for x in signals], **common}
+            if ev == "target_degraded":
+                self._audit(e, "health", f"TARGET DEGRADED {named} during {label} {tool}: {said}"
+                            + (f"; {tried}" if tried else "") + ". Quarantined: OP-06D sends it nothing more in "
+                            "this run. Call the client's stop contact now.", outcome="degraded", colour="red",
+                            **fields)
+            else:
+                self._audit(e, "health", f"target suspect: {named} after {label} {tool}: {said}"
+                            + (f"; {tried}" if tried else "") + ". Testing continues; the next such signal "
+                            "quarantines it.", outcome="suspect", colour="magenta", **fields)
         elif ev == "gate_decision":
             if e.allowed:
                 asked = _needs(p.get("approval"))

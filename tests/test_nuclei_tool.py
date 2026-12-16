@@ -571,7 +571,8 @@ def test_a_result_from_a_redirect_to_an_out_of_scope_host_is_not_accepted():
     out = tool(runner=Runner(stdout=OFF_TARGET)).run(HOST, {})
     assert out.status == "off_target_activity"
     f = out.findings
-    assert f["summary"] == {"findings": 3, "off_target": 1, "unparsed_lines": 0, "templates_loaded": None}
+    assert f["summary"] == {"findings": 3, "off_target": 1, "unparsed_lines": 0, "templates_loaded": None,
+                            "requests": None, "errors": None, "unresponsive": False}
     assert all("evil.example.net" not in x["matched_at"] for x in f["findings"])
     assert f["off_target_hosts"] == ["https://evil.example.net/landing"]
     assert f["error"]["code"] == "off_target_activity"
