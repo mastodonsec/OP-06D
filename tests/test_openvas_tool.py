@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+import fake_egress
 import fake_gmp
 import op06d.registry
 from fake_remote_tool import FakeClock
@@ -144,8 +145,9 @@ def _box(tmp_path, *, seconds_left: float = 7200, max_rps: int = 25, ports=(22, 
     log = AuditLog.for_engagement(eng, tmp_path / "audit", clock=clock)
     gate = Gate(eng, resolver=lambda h: [IP], audit_pin=log.record_dns_pin, now=clock)
     approver = approver or Approver()
+    egress, _, _, _ = fake_egress.opened([IP])
     box = GatedToolbox(eng, gate, log, [FakeNmap(ports), tool], approver=approver,
-                       sleep=lambda s: clock.advance(s))
+                       sleep=lambda s: clock.advance(s), egress=egress)
     return Box(box, log, clock, approver)
 
 
@@ -209,7 +211,8 @@ def test_tool_options_for_a_plugin_that_takes_none_are_refused():
 def test_the_username_defaults_to_admin_and_the_endpoint_holds_no_secret():
     eng = _engagement()
     assert eng.tool_options_for(openvas.NAME) == {"gmp_socket": fake_gmp.SOCKET, "credential": "openvas",
-                                                  "gmp_username": "admin"}
+                                                  "gmp_username": "admin", "egress_gateway_socket": None,
+                                                  "egress_probe_socket": None}
     [tool] = [t for t in build_tools(eng) if t.name == openvas.NAME]
     assert tool.endpoint == "gmp:admin@unix:/run/gvmd/gvmd.sock"
     assert openvas.parse_endpoint(tool.endpoint) == ("/run/gvmd/gvmd.sock", "admin")
@@ -250,14 +253,15 @@ def test_no_feed_at_all_is_not_ready(gvmd, tmp_path):
 
 # --- what is created --------------------------------------------------------------------------
 
-def test_the_port_list_target_and_task_are_exactly_the_pinned_address_and_its_open_ports(gvmd, tmp_path):
+def test_the_port_list_target_and_task_are_exactly_the_stand_in_and_its_open_ports(gvmd, tmp_path):
     b = _box(tmp_path, ports=(80, 22, 443))
     result = b.scan()
     assert result.executed and result.status == "ok", result.findings.get("error")
     [pl] = gvmd.args("create_port_list")
     assert pl["port_range"] == "T:22,80,443"
     [target] = gvmd.args("create_target")
-    assert target["hosts"] == [IP]
+    # the pinned address's stand-in on the egress gateway, never the address itself
+    assert target["hosts"] == [fake_egress.STAND_IN]
     assert target["alive_test"] == "Consider Alive"
     assert target["reverse_lookup_only"] is False and target["reverse_lookup_unify"] is False
     assert target["allow_simultaneous_ips"] is False
@@ -299,9 +303,10 @@ def test_targets_are_exactly_the_pinned_address():
 
 
 def _request(ports=(80,)):
-    from op06d.remote import RemoteRequest
+    from op06d.remote import EgressRoute, RemoteRequest
     return RemoteRequest(target=IP, hostname=None, parameters={}, limits={"max_hosts": 1, "max_checks": 2},
-                         deadline=datetime.now(timezone.utc) + timedelta(hours=1), open_ports=tuple(ports))
+                         deadline=datetime.now(timezone.utc) + timedelta(hours=1), open_ports=tuple(ports),
+                         egress=EgressRoute(fake_egress.STAND_IN, fake_egress.INSIDE_ADDRESS))
 
 
 # --- the scan config --------------------------------------------------------------------------
@@ -602,7 +607,7 @@ def test_the_failure_reaches_the_output_evidence_audit_and_report(gvmd, tmp_path
     [tool] = [t for t in build_tools(load_engagement(path)) if t.name == openvas.NAME]
     summary = run_engagement(
         path, tmp_path / "out", tools=[FakeNmap((22, 80)), tool], resolver=lambda h: [IP], non_interactive=True,
-        run_now=True, approver=Approver(), notice=lambda line: None,
+        run_now=True, approver=Approver(), notice=lambda line: None, egress=fake_egress.guard(),
         planner=lambda e: [ToolAction("nmap", IP, {"profile": "service"}), ToolAction(openvas.NAME, IP, {})])
     assert "start_task" not in gvmd.names()
     # the audit's action_executed reason
@@ -985,7 +990,7 @@ def test_a_whole_run_reports_the_scan_cleans_up_after_the_store_and_never_leaks(
     [tool] = [t for t in build_tools(load_engagement(path)) if t.name == openvas.NAME]
     summary = run_engagement(
         path, tmp_path / "out", tools=[FakeNmap((22, 80)), tool], resolver=lambda h: [IP], non_interactive=True,
-        run_now=True, approver=Approver(), notice=lambda line: None,
+        run_now=True, approver=Approver(), notice=lambda line: None, egress=fake_egress.guard(),
         planner=lambda e: [ToolAction("nmap", IP, {"profile": "service"}), ToolAction(openvas.NAME, IP, {})])
     assert summary.status == "completed" and summary.executed == 2
     events = read_log(summary.audit_log_path)
@@ -1023,6 +1028,7 @@ def test_a_whole_run_without_allow_uncapped_refuses_openvas_with_a_limitation(gv
         path, tmp_path / "out", tools=[FakeNmap((22, 80))] + [t for t in build_tools(_engagement(allow_uncapped=False))
                                                                if t.name == openvas.NAME],
         resolver=lambda h: [IP], non_interactive=True, run_now=True, approver=Approver(), notice=lambda line: None,
+        egress=fake_egress.guard(),
         planner=lambda e: [ToolAction("nmap", IP, {"profile": "service"}), ToolAction(openvas.NAME, IP, {})])
     assert summary.status == "completed" and summary.executed == 1 and gvmd.calls == []
     [html] = list((tmp_path / "out").glob("*.html"))

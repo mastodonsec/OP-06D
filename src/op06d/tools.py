@@ -147,6 +147,7 @@ from op06d.audit import (
     AuditError,
     AuditLog,
 )
+from op06d.egress import EGRESS_ALLOWLIST_MISMATCH, EGRESS_NOT_CONFIGURED, EgressGuard
 from op06d.engagement import Engagement
 from op06d.gate import ALLOWED, DENIED_AUDIT, DENIED_RATE, Gate, GateDecision
 from op06d.redaction import scrub
@@ -666,12 +667,17 @@ class GatedToolbox:
         approval_threshold: Risk = Risk.INTRUSIVE,
         activity: Any = None,
         sleep: Callable[[float], None] | None = None,
+        egress: EgressGuard | None = None,
     ) -> None:
         """``activity`` (``op06d.activity.ActivityStream``) is told when an
         approval is requested (and holds its lines while the prompt waits) and
         when a tool starts; it gets only redacted parameters. ``sleep`` is the
         wait between a remote tool's status polls (tests pass one that moves
-        a fake clock); it is always interruptible by an operator stop."""
+        a fake clock); it is always interruptible by an operator stop.
+        ``egress`` is the run's OpenVAS egress gateway (``op06d.egress``): a
+        tool whose plugin sets ``egress_gateway`` is refused without it, and
+        with it unless the gateway holds this run's allowlist and the egress
+        check passed."""
         self.__activity = activity
         self.__tools: dict[str, Tool] = {}
         for t in tools:
@@ -693,6 +699,10 @@ class GatedToolbox:
         # Long-running remote tools, by tool name: their plugin's declaration.
         registry = active_registry()
         self.__remote: dict[str, LongRunning] = {}
+        self.__egress_tools: frozenset[str] = frozenset(
+            name for name in self.__tools
+            if (plugin := registry.get(name)) is not None and plugin.egress_gateway)
+        self.__egress = egress
         for name in self.__tools:
             plugin = registry.get(name)
             if plugin is not None and plugin.long_running is not None:
@@ -770,6 +780,8 @@ class GatedToolbox:
         inputs = _inputs_from_run(tool)
         approved_by_engagement = self.__pre_approval(tool)
         pre = approved_by_engagement["text"] if approved_by_engagement else ""
+        if not refusal and tool is not None and tool.name in self.__egress_tools:
+            refusal = self.__egress_refusal(action, live=False)
         if refusal:
             return ActionPreview(tool_name, target, params, PREVIEW_REFUSED, refusal, risk, stage=STAGE_TOOL,
                                  inputs=inputs)
@@ -1034,6 +1046,21 @@ class GatedToolbox:
                                      inputs.get("http_services"))
         return f"deny: {late}" if late else None
 
+    def __egress_refusal(self, action: ToolAction, *, live: bool) -> str | None:
+        """Before the gate, for a tool whose packets leave through the egress
+        gateway: why it is refused (no gateway, not this run's allowlist, the
+        egress check not PASS), or None. A target the gate would deny is left
+        to the gate. ``live`` asks the gateway for its active list."""
+        decision = self.__gate.preview_decision(action.target)
+        if not decision.allowed:
+            return None
+        address = decision.resolved_ips[0] if decision.resolved_ips else action.target
+        if self.__egress is None:
+            return (f"deny: {EGRESS_NOT_CONFIGURED}: this run has no egress gateway, so nothing confines "
+                    "where the tool's packets go")
+        why = self.__egress.refusal(address, live=live)
+        return f"deny: {clip(why, 400)}" if why else None
+
     def __note_open_ports(self, tool: Tool, findings: object) -> None:
         for address, ports in _open_ports_found(tool, findings).items():
             by, known = self.__open_ports.get(address, ((), frozenset()))
@@ -1049,6 +1076,8 @@ class GatedToolbox:
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
         if not refusal and tool is not None and _inputs_from_run(tool):
             refusal = self.__run_inputs_refusal(action, tool, not_after)
+        if not refusal and tool is not None and tool.name in self.__egress_tools:
+            refusal = self.__egress_refusal(action, live=True)
         if refusal:
             return self.__refuse(action, sink, refusal)
         assert tool is not None and risk is not None
@@ -1119,6 +1148,20 @@ class GatedToolbox:
             inputs = (f"open_tcp_ports={','.join(map(str, open_ports))}" if open_ports
                       else f"http_services={_services_text(http_services, scan_target)}" if http_services
                       else "")
+            egress_route: remote.EgressRoute | None = None
+            if tool.name in self.__egress_tools:
+                # The gate allowed it: one TCP connect from ospd-openvas's network through the
+                # gateway to the first open port, once per address, before anything reaches the
+                # scanner; then the stand-in the scanner is given in place of the address.
+                why = (self.__egress.reach(scan_target, open_ports, target=action.target, iteration=iteration)
+                       if self.__egress is not None else f"{EGRESS_NOT_CONFIGURED}: no egress gateway")
+                route = self.__egress.route(scan_target) if self.__egress is not None and not why else None
+                if route is None and not why:
+                    why = f"{EGRESS_ALLOWLIST_MISMATCH}: {scan_target} has no stand-in on the egress gateway"
+                if why:
+                    return self.__deny_after_gate(action, sink, decision, f"deny: {clip(why, 400)}", risk)
+                assert route is not None
+                egress_route = remote.EgressRoute(*route)
 
             # A long-running remote tool: its handle, and its exact target list against the pin.
             remote_run: remote.RemoteRun | None = None
@@ -1130,7 +1173,7 @@ class GatedToolbox:
                 try:
                     handle = long_running.handle_factory(tool, remote.RemoteRequest(
                         scan_target, hostname, dict(action.parameters), dict(limits), deadline,
-                        tuple(open_ports or ())))
+                        tuple(open_ports or ()), egress_route))
                     if not isinstance(handle, remote.RemoteHandle):
                         raise TypeError("the handle factory did not return a RemoteHandle")
                     listed = remote.planned_targets(handle)

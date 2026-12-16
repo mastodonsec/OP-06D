@@ -132,11 +132,12 @@ beside OP-06D with Greenbone's own compose file (about 9 GB of images, plus the
 feed data). The image holds python-gvm, the client that drives gvmd over GMP on
 gvmd's Unix socket. An engagement enables OpenVAS with `tool_options.openvas`
 ([openvas-tool.md](openvas-tool.md#enabling-it)), and the container then needs
-two more mounts:
+three more mounts:
 
 | Mount | Mode | In the container |
 |---|---|---|
 | gvmd's socket volume (`greenbone-community-edition_gvmd_socket_vol` with Greenbone's compose file) | read-only | `/run/gvmd` (`gmp_socket: /run/gvmd/gvmd.sock`) |
+| the egress sockets' volume (`op06d-egress-socket`) | read-only | `/run/op06d-egress` (`egress_gateway_socket: /run/op06d-egress/gateway.sock`, `egress_probe_socket: /run/op06d-egress/probe.sock`) |
 | a file holding the GMP password, mode 0600 | read-only | for example `/run/secrets/gmp-password` (`tool_credentials.openvas.source: file:/run/secrets/gmp-password`) |
 
 The user the container runs as must be able to open the socket and read the
@@ -153,14 +154,40 @@ docker run --rm -it \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
   -v greenbone-community-edition_gvmd_socket_vol:/run/gvmd:ro \
+  -v op06d-egress-socket:/run/op06d-egress:ro \
   -v "$PWD/gmp-password:/run/secrets/gmp-password:ro" \
   ghcr.io/mastodonsec/op06d@sha256:<digest> \
   run --engagement engagement.yaml --out /out
 ```
 
 OpenVAS's scanner, ospd-openvas, sends the scan's packets from its own
-container, not from OP-06D's: put it where the scan has to start from. The lab
-attaches it to the lab network ([lab/README.md](../lab/README.md#9-optional-openvas-greenbone)).
+container, not from OP-06D's, and only through the OP-06D egress gateway
+([openvas-tool.md](openvas-tool.md#egress-gateway)). Bring Greenbone up with
+the overlay [`docker/openvas-egress.yaml`](../docker/openvas-egress.yaml) on
+top of Greenbone's compose file, with `OP06D_IMAGE` set to this image by
+digest:
+
+```bash
+OP06D_IMAGE=ghcr.io/mastodonsec/op06d@sha256:<digest> docker compose -p greenbone-community-edition -f compose.yaml -f docker/openvas-egress.yaml up -d
+```
+
+The overlay puts ospd-openvas on an internal network of its own
+(`op06d-egress-inside`), with the egress gateway as that network's only other
+member, and gvmd on no network. It adds two containers from this image:
+
+| Container | Command | Capabilities | Networks |
+|---|---|---|---|
+| `op06d-egress-gateway` | `op06d egress-gateway --socket /run/op06d-egress/gateway.sock --inside 172.31.78.0/24 --stand-ins 172.31.78.128/25` | NET_ADMIN only; `net.ipv4.ip_forward=1`, `net.ipv4.icmp_ratelimit=0`, IPv6 off | `op06d-egress-inside` and `op06d-egress-outside` |
+| `op06d-egress-probe` | `op06d egress-probe --socket /run/op06d-egress/probe.sock` | none | ospd-openvas's network namespace |
+
+Both run read-only, with `no-new-privileges`, and keep their sockets on the
+`op06d-egress-socket` volume. The image carries nftables (`nft`) for the
+gateway. `op06d-egress-outside` is an ordinary bridge
+network: the scan's packets leave the gateway there, so put it where the scan
+has to start from, or replace it with the network that does. `op06d run`
+never starts either container, and the OP-06D container needs no Docker
+access and no leg on these networks. The lab replaces the outside leg with
+the lab network ([lab/README.md](../lab/README.md#9-optional-openvas-greenbone)).
 
 ## Windows and macOS (Docker Desktop)
 

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Download Greenbone's Community Edition compose file at a pinned commit and
 check it against its SHA-256 before writing it. OP-06D does not change the
-file: the overlays next to it (vt-metadata.yaml, lab-attach.yaml, and this
-host's feed-pin.local.yaml from freeze_feed.py) are applied on top with extra
-``-f`` arguments.
+file: the overlays next to it (vt-metadata.yaml, openvas-egress-lab.yaml, and
+this host's feed-pin.local.yaml from freeze_feed.py) are applied on top with
+extra ``-f`` arguments.
 
 Run from the repository root, on a machine with internet access:
 

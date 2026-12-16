@@ -271,11 +271,21 @@ included, and never import the code they check. Every allowlist is a
 module-level constant at the top of `tests/test_gate_chokepoint.py`, with a
 comment on why each entry is there; a stale entry fails too.
 
+The entries outside the tool layer are fixed by operator configuration, never
+chosen by the planner: `llm.py` talks to the planner's model endpoint,
+`resolve.py` resolves a hostname once for the gate's pin, and `egress.py` sends
+one request on the OpenVAS egress gateway's or probe's Unix socket.
+`egress_service.py` runs in the gateway and probe containers, not in a run: it
+serves their Unix sockets, reads the gateway's own addresses, adds the stand-in
+pool's local route over rtnetlink, runs `nft` to apply the ruleset, and makes
+the probe's one TCP connect per request
+([openvas-tool.md](openvas-tool.md#egress-gateway)).
+
 | Check | What fails |
 |---|---|
 | `check_layout` | a subpackage of `src/op06d` other than `plugins/` |
-| `check_process` | process creation outside `tools.run_subprocess`, by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
-| `check_network` | a network import or use outside a tool's `run` scopes, a long-running plugin's remote handle and recovery stop, and the `llm.py` and `resolve.py` functions |
+| `check_process` | process creation outside `tools.run_subprocess` and the egress gateway's `nft` call (`egress_service._run_command`), by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
+| `check_network` | a network import or use outside a tool's `run` scopes, a long-running plugin's remote handle and recovery stop, and the `llm.py`, `resolve.py`, `egress.py` and `egress_service.py` functions |
 | `check_remote_references` | a remote handle class or recovery stop named in a tool module outside the remote scopes, the `run` scopes and the `LongRunning(...)` declaration (a hook or normalizer that would reach the service) |
 | `check_tool_runner` | the process runner touched outside `run` scopes in a tool module, including in a hook; a method that reaches `run` |
 | `check_wrapper_references` | a plugin module imported outside `registry.py`'s module level and other plugin modules; a tool class named outside its own module; a plugin's `build` called outside `TOOL_CONSTRUCTORS`; `build_tools` called outside `default_tools` |

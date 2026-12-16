@@ -1,0 +1,100 @@
+# OP-06D lab overlay for Greenbone's compose.yaml: docker/openvas-egress.yaml
+# with the lab network as the gateway's outside leg. Use it instead of
+# docker/openvas-egress.yaml in the lab.
+#
+#   ospd-openvas         on op06d-egress-inside ONLY (internal), at
+#                        172.31.78.3, IPv6 off; gvmd, redis and the feed data
+#                        through Unix-socket volumes.
+#   op06d-egress-gateway on op06d-egress-inside at 172.31.78.2, answering for
+#                        the stand-in pool 172.31.78.128/25, and on
+#                        rc-lab_labnet at 172.31.77.30 (the lab stands in for
+#                        the network scans start from). rc-lab_labnet has no
+#                        route out, and its bridge holds no address, so the
+#                        host's address as seen from the inside network is
+#                        172.31.77.1, which nothing owns (--host-address).
+#   op06d-egress-probe   in ospd-openvas's network namespace, no capability.
+#   gvmd                 on NO network.
+#
+# The gateway and the probe run the lab scanner's image with the OP-06D working
+# tree mounted read-only, as the scanner does, so they run the code under
+# test. Bring the rc-lab stack up (and build the scanner image) first:
+# rc-lab_labnet and the image must exist. lab/check_isolation.py --greenbone
+# proves the result.
+
+services:
+  ospd-openvas:
+    networks:
+      op06d-egress-inside:
+        ipv4_address: 172.31.78.3
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+
+  gvmd:
+    network_mode: none
+
+  op06d-egress-gateway:
+    image: op06d-lab-scanner:nmap-7.93-httpx-1.13.1-ffuf-2.3.0-nuclei-3.11.1-templates-10.5.1
+    entrypoint: ["/usr/bin/tini", "--", "op06d"]
+    command: ["egress-gateway", "--socket", "/run/op06d-egress/gateway.sock", "--inside", "172.31.78.0/24",
+              "--stand-ins", "172.31.78.128/25",
+              "--host-address", "172.31.77.1"]
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    restart: on-failure
+    sysctls:
+      net.ipv4.ip_forward: 1
+      net.ipv4.icmp_ratelimit: 0
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+    volumes:
+      - op06d-egress-socket:/run/op06d-egress
+      - ../..:/op06d:ro
+    networks:
+      op06d-egress-inside:
+        ipv4_address: 172.31.78.2
+      rc-lab_labnet:
+        ipv4_address: 172.31.77.30
+
+  op06d-egress-probe:
+    image: op06d-lab-scanner:nmap-7.93-httpx-1.13.1-ffuf-2.3.0-nuclei-3.11.1-templates-10.5.1
+    entrypoint: ["/usr/bin/tini", "--", "op06d"]
+    command: ["egress-probe", "--socket", "/run/op06d-egress/probe.sock"]
+    network_mode: "service:ospd-openvas"
+    user: "0:0"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    restart: on-failure
+    depends_on:
+      - ospd-openvas
+    volumes:
+      - op06d-egress-socket:/run/op06d-egress
+      - ../..:/op06d:ro
+
+networks:
+  op06d-egress-inside:
+    name: op06d-egress-inside
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: 172.31.78.0/24
+          ip_range: 172.31.78.0/28
+  rc-lab_labnet:
+    external: true
+
+volumes:
+  op06d-egress-socket:
+    name: op06d-egress-socket

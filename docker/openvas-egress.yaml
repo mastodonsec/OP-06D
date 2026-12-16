@@ -1,0 +1,108 @@
+# OP-06D overlay for Greenbone's Community Edition compose.yaml: OpenVAS's
+# packets leave only through the OP-06D egress gateway, and only to the
+# addresses an OP-06D run loads (docs/openvas-tool.md, docs/container.md).
+#
+#   ospd-openvas         on op06d-egress-inside ONLY, at 172.31.78.3, IPv6 off.
+#                        That network is internal: Docker forwards nothing from
+#                        it to any other network. It reaches gvmd, redis and the
+#                        feed data through Unix-socket volumes, not a network.
+#   op06d-egress-gateway the OP-06D image, `op06d egress-gateway`: on
+#                        op06d-egress-inside at 172.31.78.2 and on
+#                        op06d-egress-outside, the network scans start from.
+#                        It answers for the stand-in pool 172.31.78.128/25 and
+#                        translates each stand-in on the run's list 1:1 to its
+#                        real address, out of the outside leg; it rejects
+#                        everything else and denies all while no list is
+#                        loaded. NET_ADMIN only; no ICMP rate limit, so every
+#                        rejection is answered.
+#   op06d-egress-probe   the OP-06D image, `op06d egress-probe`, in ospd-openvas's
+#                        network namespace: the egress check's TCP connects.
+#                        No capability.
+#   gvmd                 on NO network (network_mode: none). OP-06D reaches it
+#                        only through its Unix socket.
+#
+# Docker hands out addresses of op06d-egress-inside only from 172.31.78.0/28,
+# so the stand-in pool is never a container's address.
+#
+# The gateway's and probe's sockets are on the volume op06d-egress-socket,
+# which the OP-06D container mounts at /run/op06d-egress. OP-06D itself gets
+# no Docker access and no leg on these networks.
+#
+# OP06D_IMAGE names the OP-06D image, by digest. Every other Greenbone service
+# stays on Greenbone's own default network.
+
+services:
+  ospd-openvas:
+    networks:
+      op06d-egress-inside:
+        ipv4_address: 172.31.78.3
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+
+  gvmd:
+    network_mode: none
+
+  op06d-egress-gateway:
+    image: ${OP06D_IMAGE:?set OP06D_IMAGE to the OP-06D image, ghcr.io/mastodonsec/op06d@sha256:<digest>}
+    entrypoint: ["/usr/bin/tini", "--", "op06d"]
+    command: ["egress-gateway", "--socket", "/run/op06d-egress/gateway.sock", "--inside", "172.31.78.0/24",
+              "--stand-ins", "172.31.78.128/25"]
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    restart: on-failure
+    sysctls:
+      net.ipv4.ip_forward: 1
+      net.ipv4.icmp_ratelimit: 0
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+    volumes:
+      - op06d-egress-socket:/run/op06d-egress
+    networks:
+      op06d-egress-inside:
+        ipv4_address: 172.31.78.2
+      op06d-egress-outside: {}
+
+  op06d-egress-probe:
+    image: ${OP06D_IMAGE:?set OP06D_IMAGE to the OP-06D image, ghcr.io/mastodonsec/op06d@sha256:<digest>}
+    entrypoint: ["/usr/bin/tini", "--", "op06d"]
+    command: ["egress-probe", "--socket", "/run/op06d-egress/probe.sock"]
+    network_mode: "service:ospd-openvas"
+    user: "0:0"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    restart: on-failure
+    depends_on:
+      - ospd-openvas
+    volumes:
+      - op06d-egress-socket:/run/op06d-egress
+
+networks:
+  op06d-egress-inside:
+    name: op06d-egress-inside
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: 172.31.78.0/24
+          ip_range: 172.31.78.0/28
+  op06d-egress-outside:
+    name: op06d-egress-outside
+    driver: bridge
+    enable_ipv6: false
+
+volumes:
+  op06d-egress-socket:
+    name: op06d-egress-socket

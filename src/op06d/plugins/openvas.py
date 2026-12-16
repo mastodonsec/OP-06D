@@ -31,15 +31,24 @@ run's port scans found there (``open_ports_from_run``):
   families added; one of that name that differs is refused, never changed or
   deleted. Its name, id, families and hash go into ``scan_started`` and the
   report.
+* **Egress gateway.** The scanner reaches the pinned address only through
+  the OP-06D egress gateway (``op06d.egress``): the toolbox gives each action
+  the address's stand-in on the scanner's network (``RemoteRequest.egress``),
+  which the gateway translates 1:1 to the pinned address for this run.
+  Without one the action fails before anything is created.
 * **What is created.** A port list of exactly those ports, a target of
-  exactly the pinned address (alive test ``Consider Alive``, no reverse
-  lookups), and a task with ``max_hosts`` and ``max_checks`` from the rate
-  mapping. After the action is stored, ``cleanup`` deletes the task, the
-  target and the port list; the config stays.
+  exactly the stand-in (alive test ``Consider Alive``, no reverse lookups),
+  and a task with ``max_hosts`` and ``max_checks`` from the rate mapping.
+  After the action is stored, ``cleanup`` deletes the task, the target and
+  the port list; the config stays.
 * **Results.** Results with a QoD of 70 or more (Greenbone's default filter),
   one finding each, rated by Greenbone's CVSS score in Greenbone's bands. The
   results below 70 are counted (one more ``get_results``, one row) and the
-  count is reported, or ``not counted`` when that call fails.
+  count is reported, or ``not counted`` when that call fails. Every result is
+  mapped back before the toolbox sees it (``map_back``): its host and every
+  mention of the stand-in in its text become the pinned address, and a result
+  whose text shows the gateway (a traceroute) is labelled as seen through
+  the OP-06D egress gateway.
 * **Versions.** gvmd's ``get_version`` answers the GMP protocol version; it
   and the NVT feed version go into the report's tool versions.
 
@@ -60,6 +69,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from op06d.egress import GATEWAY_SOCKET_OPTION, PROBE_SOCKET_OPTION
 from op06d.normalize import (
     Asset,
     Category,
@@ -350,22 +360,60 @@ def parse_result(result: ET.Element) -> dict[str, Any]:
     }
 
 
+def _address_re(address: str) -> re.Pattern[str]:
+    """``address`` as a whole IPv4 address in text, not part of a longer one."""
+    return re.compile(r"(?<![\d.])" + re.escape(address) + r"(?!\d|\.\d)")
+
+
+GATEWAY_LABEL = "Seen through the OP-06D egress gateway"
+
+
+def map_back(row: Mapping[str, Any], stand_in: str, address: str, gateway: str | None) -> dict[str, Any]:
+    """A result of a scan of ``stand_in`` as one of ``address``: the host, and
+    every mention of the stand-in in its text, become ``address``; a result
+    whose text names the gateway's address gets ``GATEWAY_LABEL`` before its
+    detection text, and the gateway's address is marked where it appears."""
+    standin_re = _address_re(stand_in)
+    gateway_re = _address_re(gateway) if gateway else None
+    out: dict[str, Any] = {}
+    through = False
+    for key, value in row.items():
+        if isinstance(value, str):
+            value = standin_re.sub(address, value)
+            if gateway_re is not None and gateway_re.search(value):
+                through = True
+                value = gateway_re.sub(f"{gateway} (the OP-06D egress gateway)", value)
+        out[key] = value
+    if out.get("host") == stand_in:
+        out["host"] = address
+    if through:
+        out["detection"] = f"{GATEWAY_LABEL} ({gateway}). " + str(out.get("detection") or "")
+    return out
+
+
 # --- options -------------------------------------------------------------------------------
 
 _USERNAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")
-_OPTION_KEYS = ("gmp_socket", "credential", "gmp_username")
+_OPTION_KEYS = ("gmp_socket", "credential", "gmp_username", GATEWAY_SOCKET_OPTION, PROBE_SOCKET_OPTION)
+
+
+def _socket_path(value: object) -> bool:
+    return (isinstance(value, str) and PurePosixPath(value).is_absolute() and value.isprintable()
+            and len(value) <= 200 and "@" not in value)
 
 
 def check_options(options: Mapping[str, Any], credentials: frozenset[str]) -> dict[str, Any]:
     """``tool_options.openvas``: ``gmp_socket`` (gvmd's socket, an absolute
-    path), ``credential`` (the ``tool_credentials`` name of the GMP password)
-    and optionally ``gmp_username`` (default ``admin``)."""
+    path), ``credential`` (the ``tool_credentials`` name of the GMP password),
+    optionally ``gmp_username`` (default ``admin``), and ``egress_gateway_socket``
+    and ``egress_probe_socket`` (the egress gateway's and probe's sockets,
+    absolute paths; without both every OpenVAS action is refused,
+    ``egress_not_configured``)."""
     unknown = sorted(set(options) - set(_OPTION_KEYS))
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(unknown)} (accepted: {', '.join(_OPTION_KEYS)})")
     socket_path = options.get("gmp_socket")
-    if not isinstance(socket_path, str) or not PurePosixPath(socket_path).is_absolute() \
-            or not socket_path.isprintable() or len(socket_path) > 200 or "@" in socket_path:
+    if not _socket_path(socket_path):
         raise ValueError("gmp_socket must be the absolute path of gvmd's Unix socket, such as /run/gvmd/gvmd.sock")
     credential = options.get("credential")
     if credential != CREDENTIAL:
@@ -375,7 +423,16 @@ def check_options(options: Mapping[str, Any], credentials: frozenset[str]) -> di
     username = options.get("gmp_username", DEFAULT_USERNAME)
     if not isinstance(username, str) or not _USERNAME_RE.fullmatch(username):
         raise ValueError("gmp_username must be 1-64 characters of [A-Za-z0-9._@-]")
-    return {"gmp_socket": socket_path, "credential": credential, "gmp_username": username}
+    checked = {"gmp_socket": socket_path, "credential": credential, "gmp_username": username}
+    for key, example in ((GATEWAY_SOCKET_OPTION, "/run/op06d-egress/gateway.sock"),
+                         (PROBE_SOCKET_OPTION, "/run/op06d-egress/probe.sock")):
+        value = options.get(key)
+        if value is not None and not _socket_path(value):
+            raise ValueError(f"{key} must be the absolute path of a Unix socket, such as {example}")
+        checked[key] = value
+    if checked[GATEWAY_SOCKET_OPTION] is not None and checked[GATEWAY_SOCKET_OPTION] == checked[PROBE_SOCKET_OPTION]:
+        raise ValueError(f"{GATEWAY_SOCKET_OPTION} and {PROBE_SOCKET_OPTION} must be different sockets")
+    return checked
 
 
 def endpoint_ref(socket_path: str, username: str) -> str:
@@ -519,6 +576,9 @@ class OpenvasHandle(RemoteHandle):
     def create(self, targets: tuple[str, ...]) -> str:
         if not self._ports:
             raise ValueError("no open TCP ports were given to scan")
+        egress = self._request.egress
+        if egress is None:
+            raise ValueError("no stand-in address on the egress gateway was given: OpenVAS scans only through it")
         gmp = self._session()
         feeds, base = self._readiness(gmp)
         config = self._ensure_config(gmp, base)
@@ -534,7 +594,7 @@ class OpenvasHandle(RemoteHandle):
             label, "T:" + ",".join(map(str, self._ports)), comment="created by OP-06D for one scan"),
             "create_port_list").get("id")
         self.target_id = _xml(gmp.create_target(
-            label, hosts=[targets[0]], port_list_id=self.port_list_id, alive_test=ALIVE_TEST,
+            label, hosts=[egress.stand_in], port_list_id=self.port_list_id, alive_test=ALIVE_TEST,
             reverse_lookup_only=False, reverse_lookup_unify=False, allow_simultaneous_ips=False,
             comment="created by OP-06D for one scan"), "create_target").get("id")
         self.task_id = _xml(gmp.create_task(
@@ -657,6 +717,9 @@ class OpenvasHandle(RemoteHandle):
             self.facts["results_total"] = total
         self.facts["results_below_qod"] = self._count_below_qod(gmp, total if total is not None and total >= 0
                                                                 else len(rows))
+        egress = self._request.egress
+        if egress is not None:
+            rows = [map_back(r, egress.stand_in, self._request.target, egress.gateway) for r in rows]
         return rows[:MAX_RESULT_ROWS + 1]
 
     def _count_below_qod(self, gmp: Any, kept: int) -> int | str:
@@ -982,4 +1045,5 @@ PLUGIN = ToolPlugin(
     methodology=methodology,
     version_display=version_display,
     run_versions=run_versions,
+    egress_gateway=True,
 )

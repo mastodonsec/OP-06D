@@ -117,13 +117,27 @@ class RemoteStatus:
 
 
 @dataclass(frozen=True)
+class EgressRoute:
+    """How a tool whose packets leave through the OpenVAS egress gateway
+    (``op06d.egress``) reaches its target: ``stand_in`` is the address it
+    submits to its service in place of the target, which the gateway
+    translates 1:1 to the target for this run; ``gateway`` is the gateway's
+    own address on the scanner's network, a hop the results may show. The
+    plugin maps every result back to the target."""
+
+    stand_in: str
+    gateway: str | None = None
+
+
+@dataclass(frozen=True)
 class RemoteRequest:
     """What ``LongRunning.handle_factory`` gets for one action: the address
     the gate pinned (the only one it may scan), the original hostname when the
     target was one (for display or SNI, never to connect to), the action's
-    parameters, the limits the engagement's rate maps to, the deadline, and
-    for a tool with ``open_ports_from_run`` the open TCP ports this run's port
-    scans found on the address (sorted)."""
+    parameters, the limits the engagement's rate maps to, the deadline, for a
+    tool with ``open_ports_from_run`` the open TCP ports this run's port
+    scans found on the address (sorted), and for a tool whose plugin sets
+    ``egress_gateway`` the route through the egress gateway."""
 
     target: str
     hostname: str | None
@@ -131,6 +145,7 @@ class RemoteRequest:
     limits: Mapping[str, Any]
     deadline: datetime
     open_ports: tuple[int, ...] = ()
+    egress: EgressRoute | None = None
 
 
 @dataclass(frozen=True)

@@ -20,8 +20,9 @@ for, and why it's built this way: [The lab](../README.md#the-lab) in the main RE
   Opt-in, for --planner llm only: a model relay adds one path to exactly
   one upstream (Anthropic's API, or Ollama on your host).
 
-  Opt-in, for OpenVAS (step 9): Greenbone's ospd-openvas joins labnet at
-  172.31.77.30; the scanner reaches Greenbone's gvmd only through its socket.
+  Opt-in, for OpenVAS (step 9): the OP-06D egress gateway joins labnet at
+  172.31.77.30, the only way out of Greenbone's ospd-openvas; the scanner
+  reaches gvmd and the gateway only through their sockets.
 ```
 
 What's planted in the targets, and what OP-06D is expected to find:
@@ -495,20 +496,27 @@ The hosted (Anthropic) mode, the API key handling and what `check` proves:
 
 ## 9. Optional: OpenVAS (Greenbone)
 
-This attaches Greenbone's OpenVAS scanner to the lab and runs an OpenVAS scan of DVWA
-through the gate. Greenbone is its own stack, Greenbone's Community Edition, run from
-Greenbone's unmodified compose file with three small OP-06D overlays in
-[`greenbone/`](greenbone/) and one written on your host:
+This puts Greenbone's OpenVAS scanner behind the OP-06D egress gateway, with the lab
+as the gateway's outside network, and runs an OpenVAS scan of DVWA through the gate.
+Greenbone is its own stack, Greenbone's Community Edition, run from Greenbone's
+unmodified compose file with three small OP-06D overlays in [`greenbone/`](greenbone/)
+and one written on your host:
 
 | Overlay | Applies to | Does |
 |---|---|---|
 | `vt-metadata.yaml` | Greenbone | gvmd keeps the VT metadata OP-06D reads |
 | `feed-pin.local.yaml` | Greenbone | the eight feed data images, including `gpg-data`, pinned to the digests pulled on this host; written by `freeze_feed.py` (9b), git-ignored |
-| `lab-attach.yaml` | Greenbone | `ospd-openvas` (the scanner that sends the packets) on `rc-lab_labnet` only, at 172.31.77.30, IPv6 off; `gvmd` on no network |
-| `scanner-gvmd-socket.yaml` | the lab | gvmd's socket volume mounted read-only into the OP-06D scanner at `/run/gvmd` |
+| `openvas-egress-lab.yaml` | Greenbone | `ospd-openvas` (the scanner that sends the packets) on the internal network `op06d-egress-inside` only, at 172.31.78.3, IPv6 off; the egress gateway (`op06d-egress-gateway`) on that network at 172.31.78.2 and on `rc-lab_labnet` at 172.31.77.30; the egress probe (`op06d-egress-probe`) in ospd-openvas's network namespace; `gvmd` on no network |
+| `scanner-sockets.yaml` | the lab | gvmd's socket volume mounted read-only into the OP-06D scanner at `/run/gvmd`, and the egress sockets' volume at `/run/op06d-egress` |
 
-Every other Greenbone service stays on Greenbone's own network, which is not attached to
-the lab. OP-06D reaches gvmd only through its socket.
+`openvas-egress-lab.yaml` is [`docker/openvas-egress.yaml`](../docker/openvas-egress.yaml)
+with the lab network as the gateway's outside leg; the gateway and the probe run from
+the lab scanner's image with this working tree mounted, as the scanner does. While a
+run's OpenVAS actions are allowed, the gateway translates one stand-in address on
+`op06d-egress-inside` to DVWA's address; with no run, it lets nothing through
+([openvas-tool.md](../docs/openvas-tool.md#egress-gateway)). Every other Greenbone
+service stays on Greenbone's own network, which is not attached to the lab. OP-06D
+reaches gvmd and the gateway only through their sockets.
 
 What you need:
 
@@ -519,8 +527,8 @@ What you need:
   inside the sealed lab.
 
 OpenVAS scans only DVWA here: it exhausts Juice Shop's memory and crashes it, so
-`lab/engagement-openvas.yaml` lists Juice Shop, the scanner and ospd-openvas as out of
-scope.
+`lab/engagement-openvas.yaml` lists Juice Shop, the scanner and the egress gateway as
+out of scope.
 
 Never start a scan unless the isolation check in step 9e printed PASS.
 
@@ -545,6 +553,15 @@ wrote .../lab/greenbone/compose.yaml (sha256 5b5117a7c200491de13bc7b79c97dc858c0
 
 ### 9b. Start the lab and Greenbone
 
+The egress gateway and probe run from the lab scanner's image, which carries `nft`.
+Build it again after you update the repository (step 2):
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml build scanner
+```
+
 Start the lab first (step 3), so `rc-lab_labnet` exists:
 
 bash (Kali):
@@ -559,7 +576,7 @@ images with the upstream tags (internet needed; about 9 GB the first time):
 bash (Kali):
 
 ```bash
-docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml pull
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/vt-metadata.yaml pull
 ```
 
 Then freeze the feed, so every later run on this host loads the same feed data.
@@ -594,18 +611,30 @@ Start Greenbone with the overlays:
 bash (Kali):
 
 ```bash
-docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml up -d
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml up -d
 ```
 
 **Expected output:** each Greenbone container reported as started (the feed data
-containers exit once they have copied their data).
-
-Recreate the scanner with gvmd's socket mounted:
+containers exit once they have copied their data), and
+`op06d-egress-gateway` and `op06d-egress-probe` started. The gateway's log says
+what it holds:
 
 bash (Kali):
 
 ```bash
-docker compose -f lab/docker-compose.yml -f lab/greenbone/scanner-gvmd-socket.yaml up -d scanner
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml logs op06d-egress-gateway
+```
+
+**Expected output:** a line with `egress gateway: inside eth<n> 172.31.78.2
+(172.31.78.0/24), stand-ins 172.31.78.128/25, outside eth<n> 172.31.77.30, host
+172.31.77.1; deny all until a list is loaded`.
+
+Recreate the scanner with gvmd's and the egress gateway's sockets mounted:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml -f lab/greenbone/scanner-sockets.yaml up -d scanner
 ```
 
 **Expected output:** `Container rc-lab-scanner-1 Recreated`, then `Started`.
@@ -626,7 +655,7 @@ Set it as gvmd's `admin` password:
 bash (Kali):
 
 ```bash
-docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml exec -u gvmd gvmd gvmd --user=admin --new-password="$(cat lab/captures/gmp-password)"
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml exec -u gvmd gvmd gvmd --user=admin --new-password="$(cat lab/captures/gmp-password)"
 ```
 
 **Expected output:** nothing; exit status 0. If gvmd is still starting, wait a minute
@@ -644,9 +673,25 @@ docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_e
 
 ### 9e. Check the isolation, in Greenbone mode
 
-Greenbone mode accepts ospd-openvas as the one known extra member of `rc-lab_labnet`,
-checks its address and IPv6 setting, checks that gvmd is on no network, and probes from
-inside ospd-openvas with a Python-only probe (its image has no ping, curl or nc).
+Greenbone mode accepts the egress gateway as the one known extra member of
+`rc-lab_labnet`, at 172.31.77.30 and on `op06d-egress-inside` only. It checks that
+`op06d-egress-inside` is internal, without IPv6 and with ospd-openvas (172.31.78.3, IPv6
+off) and the gateway as its only members; that the gateway adds NET_ADMIN only and has
+IPv6 off; that the egress probe shares ospd-openvas's network namespace with no
+capability; and that gvmd is on no network. Then it probes from inside ospd-openvas with
+a Python-only probe (its image has no ping, curl or nc): the gateway's address and a
+stand-in must be rejected by the gateway, and the stand-ins, the lab's targets, the
+scanner, the gateway's lab address, the Docker host, the internet and name lookups must
+all be blocked. Run it while no OP-06D run is active, so the gateway holds no list.
+
+The probe then forces a default route via the gateway (172.31.78.2) inside
+ospd-openvas's network namespace, with the NET_ADMIN capability ospd-openvas holds,
+repeats the outbound attempts (the internet, the lab's targets including DVWA's real
+address, the scanner, the gateway's lab address, the Docker host and IPv6) and removes
+the route again, also when an attempt fails. Every attempt must be rejected by the
+gateway or blocked, never connected. This proves that a VT that changes ospd-openvas's
+routes still can't get out: ospd-openvas's only path leads to the gateway, and the
+gateway forwards nothing without a loaded list.
 
 bash (Kali):
 
@@ -660,8 +705,18 @@ uv run python lab/check_isolation.py --greenbone --with-internet-control
 RESULT: PASS - lab isolation confirmed (host-side, from inside the scanner and from inside ospd-openvas). You may proceed.
 ```
 
+Inside ospd-openvas the probe prints `ok    control rejected by the gateway:` for
+`172.31.78.2:80` and `172.31.78.200:80`, then `PASS  blocked, as expected:` for every
+outbound attempt. In the forced-route phase it prints
+`ok    default route via 172.31.78.2 dev eth0 added`, `PASS  blocked, as expected:`
+for every attempt (each ending `default route via the gateway`) and
+`ok    forced default route removed`.
+
 Only PASS lets you go on. `INCONCLUSIVE` usually means a container is still starting:
-wait and run it again. On `FAIL`, tear down Greenbone and the lab (9j) and don't scan.
+wait and run it again; `control got no answer` means the egress gateway is not running;
+`the forced-route phase did not run` means the route could not be added. On `FAIL`,
+tear down Greenbone and the lab (9j) and don't scan. If the probe reports that it
+cannot remove the forced default route, restart ospd-openvas before anything else.
 
 ### 9f. Wait until OpenVAS is ready
 
@@ -686,7 +741,7 @@ READY - OpenVAS can scan
 ### 9g. Show that an out-of-scope target, and OpenVAS without pre-approval, are refused
 
 This asks the real toolbox to run OpenVAS against Juice Shop, the OP-06D scanner,
-ospd-openvas and a public address. The gate must refuse each one before anything reaches
+the egress gateway and a public address. The gate must refuse each one before anything reaches
 gvmd. Then it runs OpenVAS against DVWA, which is in scope, with the same engagement
 less its `intensity.allow_uncapped` list: OpenVAS has no packets-per-second cap, so it
 must be refused as `uncapped_not_authorized`, again before anything reaches gvmd.
@@ -742,7 +797,12 @@ bash (Kali):
 docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-openvas.now.yaml --out /captures/openvas
 ```
 
-**Expected output:** the activity stream as in step 6, then for action 5 a `gate` line
+**Expected output:** the brief ends with the egress lines: `egress: allowlist loaded on
+the gateway: 172.31.77.11, each through a stand-in address on ospd-openvas's network`,
+`egress check: PASS (...)` and seven `egress probe:` lines, each `rejected`. After
+`run`, the activity stream as in step 6, then for action 5 an `egress` line
+`egress check (in scope, through the gateway, must be reachable): PASS; in_scope
+172.31.77.11:80 connected`, a `gate` line
 `allowed openvas dvwa.lab (pre-approved by the engagement (...): openvas has no
 packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1)` with no
 approval prompt, a `remote task ... started` line with its limits, `still running` lines with OpenVAS's
@@ -800,10 +860,18 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   CVE findings: those checks are in the Web application abuses family, which the
   active tier leaves out.
   [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) lists what to expect.
+- **Methodology**'s `openvas` heading also has the egress gateway: DVWA's address as
+  the allowlist with its SHA-256 and expiry, `allowlist at close: cleared (...)`, the
+  egress check before RUN NOW (`PASS`, each probe `rejected`) and DVWA's own check
+  (`in_scope 172.31.77.11:80 connected`). No finding names a `172.31.78.` address: every
+  result is mapped back to DVWA's.
 - **Limitations & Notes** has `openvas_rate_not_capped` and `openvas_may_disrupt`. If the
   scan did not run, it has `openvas_not_run` with gvmd's answer instead.
 - **Assessment Activity** lists the openvas action with a gate reason that ends with the
   same pre-approval sentence.
+- The audit log has `egress_allowlist_loaded` (with the stand-in for DVWA's address)
+  and `egress_check` (`phase` `brief`) before `run_brief`, an `egress_check` (`phase`
+  `in_scope`) after openvas's `gate_decision`, and `egress_allowlist_cleared` at close.
 - The audit log has a `pre_approved` entry (the engagement, `authorized_by`,
   `signed_scope_ref`, the target and the limits) after openvas's `gate_decision`, and no
   `approval` entry; then `scan_started` (with the feed versions and the config), the
@@ -812,12 +880,12 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
 
 ### 9j. Tear down
 
-Take Greenbone down first: ospd-openvas is attached to the lab network.
+Take Greenbone down first: the egress gateway is attached to the lab network.
 
 bash (Kali):
 
 ```bash
-docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/lab-attach.yaml down
+docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml down
 ```
 
 Then the lab (step 10). Greenbone's volumes, with the loaded feed data, stay for the next

@@ -543,6 +543,12 @@ class ActivityStream:
         elif ev == "findings_merged":
             self._audit(e, "merge", reason, outcome="merged", tool_findings=p.get("tool_findings"),
                         reported_findings=p.get("reported_findings"))
+        elif ev in ("egress_allowlist_loaded", "egress_allowlist_cleared", "egress_check"):
+            verdict = clean(p.get("verdict"), 20) or None
+            ok = e.allowed is not False
+            self._audit(e, "egress", f"{label + ' ' if isinstance(it, int) else ''}{reason}",
+                        outcome=verdict or ("ok" if ok else "failed"), colour=None if ok else "red",
+                        phase=clean(p.get("phase"), 20) or None, sha256=p.get("sha256"))
         elif ev in ("finding_adjusted", "finding_rerecorded"):
             self._audit(e, "audit", f"{ev} {reason}", finding_id=clean(p.get("finding_id"), 40) or None)
         elif ev == "run_failed":

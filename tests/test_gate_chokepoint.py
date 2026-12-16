@@ -5,12 +5,13 @@ Static (AST) checks over every module in ``src/op06d/``, subpackages included:
 
 1. layout - ``src/op06d`` is flat except for the ``plugins`` subpackage, whose
    modules are tool modules;
-2. process creation - only the tool layer may start a process;
+2. process creation - only the tool layer (and the egress gateway and probe,
+   in their own containers) may start a process;
    aliased imports, attribute access, dynamic imports and third-party
    process launchers are all detected;
 3. network use - only a tool's ``run`` (and private helpers reachable only
    from it), a long-running plugin's remote handle class and recovery-stop
-   function, and the allowlisted model and DNS functions may open a
+   function, and the allowlisted model, DNS and egress-gateway functions may open a
    connection; the same alias and attribute detection as for processes;
    nothing else in a tool module reaches the handle or the recovery stop;
 4. tool hooks - in a tool module the process runner and the network are
@@ -84,7 +85,12 @@ SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     # the wrappers only catch the runner's timeout exception
     "nmap_tool.py": {"*": frozenset({"TimeoutExpired"})},
     "nuclei_tool.py": {"*": frozenset({"TimeoutExpired"})},
+    # The OpenVAS egress gateway (op06d egress-gateway) runs nft in its own
+    # container, never in an OP-06D run, and reaches no target.
+    "egress_service.py": {"_run_command": frozenset({"run", "TimeoutExpired"})},
 }
+# Modules outside the tool layer in SUBPROCESS_USE_ALLOWLIST: the egress services.
+EGRESS_SERVICE_MODULES = frozenset({"egress_service.py"})
 # What a plugin module may use from subprocess, anywhere in the module: it
 # starts processes through tools.run_subprocess and only catches its timeout.
 PLUGIN_SUBPROCESS_ATTRIBUTES = frozenset({"TimeoutExpired"})
@@ -129,6 +135,23 @@ NETWORK_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     "resolve.py": {
         "": frozenset({"socket"}),                # the module-level import
         "system_resolver": frozenset({"socket"}),  # socket.getaddrinfo for the pin
+    },
+    # egress.py is the run's client of the OpenVAS egress gateway and probe: one
+    # request and answer on a Unix socket on a mounted volume, never a scan target.
+    "egress.py": {
+        "": frozenset({"socket"}),           # the module-level import
+        "_exchange": frozenset({"socket"}),  # AF_UNIX connect, send, receive
+    },
+    # egress_service.py runs in the gateway and probe containers, not in a run: it
+    # serves their Unix sockets, and the probe makes one TCP connect per request,
+    # which the egress check sends (docs/openvas-tool.md) to see what ospd-openvas's
+    # network namespace reaches.
+    "egress_service.py": {
+        "": frozenset({"socket"}),                   # the module-level import
+        "serve": frozenset({"socket"}),              # AF_UNIX listen and accept
+        "tcp_connect": frozenset({"socket"}),        # the probe's one TCP connect
+        "interfaces": frozenset({"socket"}),         # the gateway's own addresses (SIOCGIFADDR)
+        "add_local_route": frozenset({"socket"}),    # the gateway's stand-in pool route (rtnetlink)
     },
 }
 
@@ -1235,7 +1258,7 @@ def test_only_the_wrapper_layer_can_start_a_process():
 
 def test_process_allowlists_are_not_stale():
     modules = src_modules()
-    assert set(SUBPROCESS_USE_ALLOWLIST) == WRAPPER_LAYER
+    assert set(SUBPROCESS_USE_ALLOWLIST) == WRAPPER_LAYER | EGRESS_SERVICE_MODULES
     for filename, scopes in SUBPROCESS_USE_ALLOWLIST.items():
         attrs = {
             (n._scope, n.attr) for n in ast.walk(modules[filename])
@@ -1265,7 +1288,7 @@ def test_only_allowed_places_use_the_network():
 
 def test_network_allowlist_is_not_stale():
     modules = src_modules()
-    assert set(NETWORK_USE_ALLOWLIST) == {"llm.py", "resolve.py"}
+    assert set(NETWORK_USE_ALLOWLIST) == {"llm.py", "resolve.py", "egress.py", "egress_service.py"}
     for filename, scopes in NETWORK_USE_ALLOWLIST.items():
         uses = network_uses(modules[filename])
         for scope, allowed in scopes.items():

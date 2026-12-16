@@ -15,7 +15,10 @@ Checks, each in a throwaway container with no network:
     is not a key. A failure names the file and the kind of match;
   * the capability-carrying nmap holds exactly cap_net_admin and cap_net_raw,
     and the plain nmap holds none;
-  * the entrypoint is tini running op06d (`op06d version` runs through it).
+  * the entrypoint is tini running op06d (`op06d version` runs through it);
+  * the OpenVAS egress gateway and probe can run from it: nft is installed,
+    and `op06d egress-gateway --help` and `op06d egress-probe --help` run
+    through the entrypoint.
 Exit 0 when every check passes, 1 otherwise.
 """
 
@@ -31,6 +34,8 @@ import sys
 EXPECTED_PINS = ("nmap 7.93", "httpx 1.13.1 (ProjectDiscovery)", "ffuf 2.3.0", "nuclei 3.11.1",
                  "nuclei-templates v10.5.1")
 TINI_ENTRYPOINT = ["/usr/bin/tini", "--", "op06d"]
+EGRESS_BINARIES = (("/usr/sbin/nft", "--version"),)
+EGRESS_COMMANDS = ("egress-gateway", "egress-probe")
 SECRET_NAME = r"(?i)(api_?key|token|secret|passw|credential)"
 SCANNED = ("/opt/op06d", "/usr/share/op06d", "/usr/share/doc/op06d", "/work", "/usr/lib/op06d")
 
@@ -163,6 +168,21 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"FAIL  entrypoint {entrypoint} (expected {TINI_ENTRYPOINT})")
         failed = True
+
+    problems = []
+    for binary, flag in EGRESS_BINARIES:
+        b = run(args.image, args.platform, binary, flag)
+        if b.returncode != 0:
+            problems.append(f"{binary} {flag} (exit {b.returncode}) {b.stderr.strip()[:200]}")
+    for command in EGRESS_COMMANDS:
+        h = run(args.image, args.platform, None, command, "--help")
+        if h.returncode != 0 or "--socket" not in h.stdout:
+            problems.append(f"op06d {command} --help (exit {h.returncode}) {h.stderr.strip()[:200]}")
+    if problems:
+        print(f"FAIL  egress gateway and probe: {'; '.join(problems)}")
+        failed = True
+    else:
+        print("PASS  egress gateway and probe: nft installed, op06d egress-gateway and egress-probe run")
     return 1 if failed else 0
 
 

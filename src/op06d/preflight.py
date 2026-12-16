@@ -128,6 +128,7 @@ class Preflight:
     tools: tuple[dict[str, Any], ...]  # what the toolbox offers (the LLM planner's tools)
     llm: dict[str, Any] | None = None  # LLM planner: provider, model, endpoint, context, limits
     time_left: float | None = None  # seconds an action starting now has (window open or not open yet)
+    egress: tuple[str, ...] = ()  # the run brief's egress gateway lines (op06d.egress.EgressGuard.open)
 
     def counts(self) -> dict[str, int]:
         out = {PREVIEW_ALLOWED: 0, PREVIEW_APPROVAL: 0, PREVIEW_REFUSED: 0, PREVIEW_DENIED: 0}
@@ -178,11 +179,13 @@ def preflight_for(
     pins: Sequence[tuple[str, Sequence[str]]] = (),
     plan: TargetPlan | None = None,
     llm: dict[str, Any] | None = None,
+    egress: Sequence[str] = (),
 ) -> Preflight:
     """The preview from a toolbox the caller built: the fixed planner's
     ``plan`` (each action through ``box.preview``), or the LLM planner's
     ``llm`` summary (``llm_summary``). ``pins`` are the gate's resolve-once
-    pins so far, in order; ``at`` the time the window is judged at."""
+    pins so far, in order; ``at`` the time the window is judged at;
+    ``egress`` the run's egress gateway lines (allowlist and check)."""
     if (plan is None) == (llm is None):
         raise ValueError("pass the fixed planner's plan or the LLM planner's summary")
     state, text = window_state(engagement, at)
@@ -192,7 +195,7 @@ def preflight_for(
         actions = tuple(box.preview(a) for a in plan.actions)
         return Preflight(engagement, at, "fixed", state, text, _intensity(engagement), state == WINDOW_OPEN,
                          tuple((h, tuple(ips)) for h, ips in pins), plan, actions, described,
-                         time_left=left)
+                         time_left=left, egress=tuple(egress))
     return Preflight(engagement, at, "llm", state, text, _intensity(engagement), False, (), None, (),
                      described, llm, time_left=left)
 
@@ -354,6 +357,7 @@ def render_preflight(p: Preflight, *, run: bool = False) -> list[str]:
         lines.append("dns: not resolved: the window is not open, so no name was resolved and "
                      "entries are not grouped by address")
     lines.extend(clean(g.notice(), 400) for g in p.plan.groups)
+    lines.extend(clean(line, 600) for line in p.egress)
     lines.append(p.plan.plan_line())
     total = len(p.actions)
     lines.extend(_action_line(n, total, a, p.resolved) for n, a in enumerate(p.actions, start=1))

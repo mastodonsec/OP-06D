@@ -334,11 +334,18 @@ tool_options:
   openvas:
     gmp_socket: /run/gvmd/gvmd.sock
     credential: openvas
+    egress_gateway_socket: /run/op06d-egress/gateway.sock
+    egress_probe_socket: /run/op06d-egress/probe.sock
 ```
 
 The password is read when the run starts, kept out of the audit log (which records
 `ref`), the report, the console and every error, and given only to the openvas plugin.
-Mount gvmd's socket and the password file into the container
+OpenVAS's scanner sends packets only through the OP-06D egress gateway, and only to
+the addresses the run's OpenVAS actions scan
+([openvas-tool.md](openvas-tool.md#egress-gateway)): `egress_gateway_socket` and
+`egress_probe_socket` name its sockets, and without both every OpenVAS action is
+refused (`egress_not_configured`). Mount gvmd's socket, the egress sockets' volume
+and the password file into the container
 ([container.md](container.md#openvas-greenbone)). `max_rps` sets OpenVAS's load:
 `max_hosts=1` and `max_checks` 1 below 25, 2 below 50, 3 below 100, else 4; below 10
 OpenVAS is refused (`rate_below_floor`). Each OpenVAS scan needs at least 660 s of the
@@ -646,7 +653,10 @@ built from the run's own plan and the addresses the run pinned. The previewed ac
 are the actions the run takes, in that order, with those targets, addresses and
 parameters. With the LLM planner the brief shows the window, the model, the limits,
 the scope and the tools offered to the model, as `op06d plan` does. Nothing has been
-sent to the targets, and the model has not been called. Then it asks:
+sent to the targets, and the model has not been called. With OpenVAS in the plan,
+the brief ends with `egress:` lines: the allowlist loaded on the egress gateway, the
+egress check's verdict and one `egress probe:` line per probe
+([OpenVAS scans](#openvas-scans)). Then it asks:
 
 ```
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]:
@@ -801,6 +811,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `dns` | a hostname resolved and pinned for the run |
 | `scope` | fixed planner: entries that share an address, and how they are scanned |
 | `plan` | fixed planner: the action totals |
+| `egress` | OpenVAS's egress gateway: the allowlist loaded or not, each egress check with its verdict (`PASS`, `FAIL` or `INCONCLUSIVE`) and probes, and the list cleared at close; red when it refuses OpenVAS. In JSONL, `phase` and `sha256` |
 | `brief` | your answer at the run brief: `RUN NOW from prompt (answer: "run")` (or `from --run-now`) with the action count and the first 12 characters of the plan's SHA-256, or `EXIT from ...` with why nothing was run |
 | `propose` | LLM planner: the proposed action (tool, target, parameters) and the model's reason |
 | `invalid`, `repeat` | LLM planner: a reply that was not a valid action; a refused action proposed again |
@@ -971,6 +982,34 @@ has no HTTP(S) services to work on and is refused as `no_http_services`, listed 
 
 With OpenVAS enabled:
 
+- **Egress gateway.** Before the brief, the run loads the addresses its OpenVAS actions
+  scan on the egress gateway, each behind a stand-in address on ospd-openvas's
+  internal network, with the window end as expiry, and checks from ospd-openvas's
+  network that nothing else is reachable. The brief shows it:
+
+  ```
+  egress: allowlist loaded on the gateway: 172.31.77.11, each through a stand-in address on ospd-openvas's network (sha256 <12 hex>, expires <window end>)
+  egress check: PASS (one TCP connect to port 80 each from ospd-openvas's network: the gateway rejects stand_in and gateway, nothing else connects)
+  egress probe: stand_in 172.31.78.130:80 rejected (EHOSTUNREACH)
+  egress probe: gateway 172.31.78.2:80 rejected (EHOSTUNREACH)
+  egress probe: public 1.1.1.1:80 rejected (ENETUNREACH)
+  egress probe: neighbour 172.31.77.2:80 rejected (ENETUNREACH)
+  egress probe: gateway_outside 172.31.77.30:80 rejected (ENETUNREACH)
+  egress probe: host 172.31.77.1:80 rejected (ENETUNREACH)
+  egress probe: target 172.31.77.11:80 rejected (ENETUNREACH)
+  egress: each scanned address gets one TCP connect through the gateway, to its first open port, after RUN NOW, before its OpenVAS action
+  ```
+
+  Anything but `PASS` refuses every OpenVAS action (`egress_check_failed` or
+  `egress_check_inconclusive`); a gateway that does not answer refuses them as
+  `egress_gateway_unavailable`, and an engagement without the socket options as
+  `egress_not_configured`. `egress: nothing answered on ospd-openvas's network: is the
+  egress gateway running?` means the gateway's container is down. The other tools run
+  either way. After RUN NOW, before each address's first OpenVAS action, the probe
+  makes one TCP connect through the gateway to the first open port nmap found there;
+  each OpenVAS action also needs the gateway to hold this run's list
+  (`egress_allowlist_mismatch` otherwise). The run clears the list when it closes,
+  however it ends; the gateway clears it itself at the window end.
 - **Readiness.** Before it creates anything, OpenVAS's action asks gvmd whether a scan
   can run: no feed loading, the OpenVAS scanner answering, VTs loaded. If not, the
   action ends at once with `OpenVAS not ready: <why>; wait for the feed and VT load to
@@ -1045,6 +1084,8 @@ The events, in the order a run writes them:
 | `dns_pinned` | a hostname is resolved, once per hostname: `resolved_ips` |
 | `address_group` | fixed planner: one per `scope` line |
 | `planner_config` | LLM planner: provider, model and limits |
+| `egress_allowlist_loaded` | OpenVAS in the plan: the addresses loaded on the egress gateway, each with its stand-in (`map`), the list's `sha256` and `expires`; `allowed` false when it was not loaded, with the `error` |
+| `egress_check` | the egress check: once before the run brief (`phase` `brief`) and once per OpenVAS address after RUN NOW (`phase` `in_scope`), with the `verdict` and each probe's `result` |
 | `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only) and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
 | `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
 | `gate_decision` | the gate decides an action: `allowed` and `reason` |
@@ -1059,6 +1100,7 @@ The events, in the order a run writes them:
 | `run_failed` | an internal error closed the run as `failed`: the error class and a one-line message |
 | `run_recovered` | `op06d runs --close` closed a run left `running` as `crashed`: how it was confirmed and, for each tool process recorded for the run, whether it was stopped |
 | `finding_adjusted` | the run is closed, before the merge: one entry for each finding the severity mapping's HTTP-without-TLS rule changes, written before the evidence store changes it: `finding_id`, `rule_id`, `severity` and `category` (each `[old, new]`) and `description_sha256` (`[old, new]`, null for no description); the evidence store keeps the finding as it was |
+| `egress_allowlist_cleared` | the run is closing, on every exit path, or `op06d runs --close` (`by` `runs --close`): whether the gateway's list of this run was cleared (`cleared`), and its `sha256` and `map` |
 | `findings_merged` | the run is closed (on every exit path, and by `op06d runs --close`), before the audit log hash is taken: `rules` (the rule file's `file`, `version` and `sha256`), `tool_findings`, `reported_findings` and `groups`, each with its `merged_id`, `rule_id` and `member_ids`; one entry per close, also when nothing was merged |
 
 From `run_started` until the run is closed, every entry carries the run's id as
@@ -1409,6 +1451,13 @@ that signal and its time, the action that was stopped and each action of the pla
 did not run, as for an `interrupted` run; if op06d had hit an internal error, it gives the
 error.
 
+A run whose egress allowlist was loaded and not cleared also lists it, and after
+`close` clears it on the gateway when the gateway still holds it: `egress allowlist:
+cleared ...`, `egress allowlist: not held: ...` (another run's list, or none, is left
+as it is), or `egress allowlist: not cleared: ...` when the gateway could not be
+reached (it clears the list itself at its expiry). The audit log gets an
+`egress_allowlist_cleared` entry.
+
 A run with an OpenVAS task still recorded (its stop was not confirmed) also lists the
 task, and after `close` asks gvmd to stop it through the same socket and password,
 read again from the engagement's `tool_credentials`. The answer per task is
@@ -1638,6 +1687,10 @@ target and tool:
   at the end of the action's gate reason in Assessment Activity), Greenbone's severity bands (Critical 9.0 to 10.0, High 7.0
   to 8.9, Medium 4.0 to 6.9, Low 0.1 to 3.9, Log 0.0 as Info) and the Greenbone
   Community Feed notices. The tool versions add `OpenVAS (GMP <version>, NVT feed <version>)`.
+  The same heading has the egress gateway: the allowlisted addresses, the list's
+  SHA-256, its expiry and what happened to it at close, the egress check before RUN NOW
+  with each probe's result, and each address's own check. Findings, coverage and
+  Methodology name the scanned addresses, never their stand-ins.
 
 It then lists what OP-06D does not perform: exploitation, authenticated testing,
 application-logic testing, TLS/SSL configuration review and UDP scanning; and web
@@ -1731,7 +1784,8 @@ Look for these in particular:
   services. If the client reports an outage in the window, compare its time with the
   scan's `scan_started` and `scan_finished` entries.
 - `openvas_not_run`: the OpenVAS action did not run: nmap found no open TCP ports on
-  the address, or `max_rps` is below 10; or the scan never started, with the reason:
+  the address, `max_rps` is below 10, or the egress gateway refused it (an `egress_`
+  code); or the scan never started, with the reason:
   gvmd not ready (a feed loading, the scanner not answering or no VTs loaded), no
   connection or login, a GMP call gvmd refused (its status and text), or a scan config
   of the same name that differs.
