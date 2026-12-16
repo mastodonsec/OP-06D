@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import pathlib
 import re
 import sys
 from typing import Any
@@ -117,13 +118,17 @@ def main(argv: list[str] | None = None) -> int:
     from op06d.gate import Gate
     from op06d.orchestrator import Orchestrator
     from op06d.tools import GatedToolbox, default_tools
+    from op06d.writer_lock import acquire
 
     eng = load_engagement(args.engagement)
-    log = AuditLog.for_engagement(eng, args.audit_dir)
-    box = GatedToolbox(eng, Gate(eng, audit_pin=log.record_dns_pin), log,
-                       default_tools(eng, nuclei_template_dir="/opt/nuclei-templates", nuclei_templates_pin="v10.5.1"))
-    llm = ScriptedLLM(scripted_replies())
-    result = Orchestrator(eng, llm, box, log, max_iterations=10).run()
+    pathlib.Path(args.audit_dir).mkdir(parents=True, exist_ok=True)
+    with acquire(args.audit_dir, command="lab/steps/end_to_end.py", engagement=eng.engagement):  # one writer
+        log = AuditLog.for_engagement(eng, args.audit_dir)
+        box = GatedToolbox(eng, Gate(eng, audit_pin=log.record_dns_pin), log,
+                           default_tools(eng, nuclei_template_dir="/opt/nuclei-templates",
+                                         nuclei_templates_pin="v10.5.1"))
+        llm = ScriptedLLM(scripted_replies())
+        result = Orchestrator(eng, llm, box, log, max_iterations=10).run()
     entries = read_log(log.path)
     f = facts(result, entries, verify_log(log.path), log.path, llm.seen)
     print(json.dumps(f) if args.json else format_report(f, entries))

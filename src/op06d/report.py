@@ -319,11 +319,18 @@ class ActionView(_Frozen):
     observed_at: str
 
 
+class AuditSegmentView(_Frozen):
+    path: str
+    sha256: str
+
+
 class AuditTrailSection(_Frozen):
     actions: list[ActionView]
     tool_versions: dict[str, Any]
     audit_log_path: str | None = None
     audit_log_sha256: str | None = None
+    # A run whose entries span a recovery of the audit log: every segment, in order.
+    audit_log_segments: list[AuditSegmentView] = []
 
 
 class IssueView(_Frozen):
@@ -1206,6 +1213,8 @@ def build_report(run: ReconstructedRun) -> Report:
         ],
         tool_versions={**r.tool_versions, **{k: v for found in reported.values() for k, v in found.items()}},
         audit_log_path=r.audit_log_path, audit_log_sha256=r.audit_log_sha256,
+        audit_log_segments=[AuditSegmentView(path=str(x.get("path")), sha256=str(x.get("sha256")))
+                            for x in r.audit_segments if x.get("path") and x.get("sha256")],
     )
 
     limitations = LimitationsSection(
@@ -1430,7 +1439,12 @@ def _render_audit_trail(a: AuditTrailSection) -> list[str]:
     if a.tool_versions:
         versions = ", ".join(f"{k}={v}" for k, v in sorted(a.tool_versions.items()))
         lines += [f"**Tool versions:** {versions}", ""]
-    if a.audit_log_path:
+    if a.audit_log_segments:
+        lines.append("**Audit log:** this run spans a recovery of the audit log; its segments, in order:")
+        lines.append("")
+        lines += [f"- `{seg.path}` (sha256 `{seg.sha256}`)" for seg in a.audit_log_segments]
+        lines.append("")
+    elif a.audit_log_path:
         lines.append(f"**Audit log:** `{a.audit_log_path}`"
                       + (f" (sha256 `{a.audit_log_sha256}`)" if a.audit_log_sha256 else ""))
         lines.append("")

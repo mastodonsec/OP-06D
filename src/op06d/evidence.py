@@ -4,7 +4,9 @@
 **Role (read this first).** This is NOT a second source of truth. The
 audit log (``op06d.audit.AuditLog``: append-only, hash-chained JSONL)
 remains the tamper-evident liability record. This store only *references*
-that log - ``runs.audit_log_path`` / ``runs.audit_log_sha256`` - and is
+that log - ``runs.audit_log_path`` / ``runs.audit_log_sha256`` (and, for a
+run whose entries span a recovery of the log, ``runs.audit_segments_json``:
+every segment it spans, with its SHA-256) - and is
 itself rebuildable from the audit log plus the normalized findings. Its
 job is reporting-shaped queries: list a run's actions, filter findings by
 severity/category, reconstruct a whole run as one nested object for the
@@ -80,7 +82,8 @@ CREATE TABLE IF NOT EXISTS runs (
     status              TEXT NOT NULL,
     tool_versions_json  TEXT NOT NULL,
     audit_log_path      TEXT,
-    audit_log_sha256    TEXT
+    audit_log_sha256    TEXT,
+    audit_segments_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS actions (
@@ -258,6 +261,7 @@ CREATE TABLE IF NOT EXISTS finding_history (
 _UPGRADE_COLUMNS = (
     ("actions", "gate_seq", "INTEGER"),
     ("actions", "executed_seq", "INTEGER"),
+    ("runs", "audit_segments_json", "TEXT"),
 )
 
 # finding_history.kind values.
@@ -324,6 +328,9 @@ class RunRow(_Frozen):
     tool_versions: dict[str, Any]
     audit_log_path: str | None = None
     audit_log_sha256: str | None = None
+    # A run whose entries span a recovery of the log: every segment it spans, in
+    # order, as {"path", "sha256"}; empty for a run that stayed in one segment.
+    audit_segments: list[dict[str, Any]] = []
 
 
 class ActionRow(_Frozen):
@@ -459,6 +466,8 @@ def _run_row(row: sqlite3.Row) -> RunRow:
         objective=row["objective"], started_at=row["started_at"], ended_at=row["ended_at"],
         status=row["status"], tool_versions=_loads(row["tool_versions_json"], {}),
         audit_log_path=row["audit_log_path"], audit_log_sha256=row["audit_log_sha256"],
+        audit_segments=[x for x in _loads(row["audit_segments_json"], []) if isinstance(x, dict)]
+        if "audit_segments_json" in row.keys() else [],
     )
 
 
@@ -955,13 +964,18 @@ class EvidenceStore:
                 credentials=[c for c in creds if isinstance(c, dict)] if isinstance(creds, list) else []))
         return out
 
-    def finish_run(self, run_id: str, *, status: str, audit_log_sha256: str | None = None) -> None:
+    def finish_run(self, run_id: str, *, status: str, audit_log_sha256: str | None = None,
+                   audit_segments: list[dict[str, Any]] | None = None) -> None:
+        """Close a run. ``audit_segments`` (a run spanning a recovery of the log):
+        every segment it spans, as ``{"path", "sha256"}``."""
         ended_at = _iso(_utcnow())
+        segments = json.dumps(audit_segments) if audit_segments else None
         with self._write() as conn:
             cur = conn.execute(
                 "UPDATE runs SET ended_at=?, status=?, "
-                "audit_log_sha256=COALESCE(?, audit_log_sha256) WHERE run_id=?",
-                (ended_at, status, audit_log_sha256, run_id),
+                "audit_log_sha256=COALESCE(?, audit_log_sha256), "
+                "audit_segments_json=COALESCE(?, audit_segments_json) WHERE run_id=?",
+                (ended_at, status, audit_log_sha256, segments, run_id),
             )
             if cur.rowcount == 0:
                 raise EvidenceError(f"no such run {run_id!r}")

@@ -745,6 +745,8 @@ the egress gateway and a public address. The gate must refuse each one before an
 gvmd. Then it runs OpenVAS against DVWA, which is in scope, with the same engagement
 less its `intensity.allow_uncapped` list: OpenVAS has no packets-per-second cap, so it
 must be refused as `uncapped_not_authorized`, again before anything reaches gvmd.
+It writes its audit log to `/captures/openvas-scope` and, like `op06d run`, takes that
+folder's writer lock first: a second copy started while it runs is refused.
 
 bash (Kali):
 

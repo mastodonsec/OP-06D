@@ -525,6 +525,17 @@ OpenVAS egress allowlist if the gateway still holds it, and writes its report. S
 left running](docs/operator-runbook.md#closing-a-run-left-running) in the operator
 runbook.
 
+One op06d process writes to an `out` directory at a time: `op06d run`, `op06d runs
+--close` and `op06d audit recover` hold a lock on `out/op06d.lock`, and a second run
+with the same `out` is refused before it sends or writes anything. `op06d run` and
+`op06d runs --close` also refuse an audit log that does not verify (for example a last
+line cut off when the process was killed), naming the file, the line and the kind of
+damage. `op06d audit recover --out /out --engagement <id> --reason "<why>"` then starts
+the next segment of the log, `<engagement>.audit.2.jsonl`, beside the damaged file,
+which is never changed; `op06d audit verify --out /out --engagement <id>` checks every
+segment. See [One run per output folder](docs/operator-runbook.md#one-run-per-output-folder)
+and [Recover a damaged audit log](docs/operator-runbook.md#recover-a-damaged-audit-log).
+
 To let a model propose the actions instead (through the same gate), add
 `--planner llm --llm-provider local` (or `anthropic`); see
 [docs/llm-planner.md](docs/llm-planner.md). The brief then shows the window, scope,
@@ -777,9 +788,9 @@ src/op06d/
   __init__.py            package marker
   activity.py            the live activity stream: one console line per audit entry and run event
   approval.py            interactive operator approval prompt (default deny, timeout)
-  audit.py               append-only, hash-chained per-engagement audit log
+  audit.py               append-only, hash-chained per-engagement audit log; segments, verification and recovery
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
-  cli.py                 the op06d command: run (engagement to report), runs (list stored runs, close a run left running) and report (re-render a stored run)
+  cli.py                 the op06d command: run (engagement to report), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   engagement.py          engagement-file schema and loader (the authorization boundary)
   evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups
@@ -815,6 +826,7 @@ src/op06d/
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools
+  writer_lock.py         one writer per output folder: the OS file lock on out/op06d.lock
 examples/
   demo_gate.py           the scope-check demo above
   engagement.yaml        example engagement file

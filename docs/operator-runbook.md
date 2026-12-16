@@ -184,7 +184,9 @@ nmap_raw /usr/lib/op06d/nmap-raw
 and an empty `out` directory owned by your user. If Docker creates `out`, it is owned by
 root and the run is refused. Never reuse an `out` directory: a second run with the same
 `out` appends to the same audit log and evidence store, which breaks the audit check in
-step 6.
+step 6. While one op06d process uses an `out` directory, a second run with the same `out`
+is refused before it sends or writes anything
+([One run per output folder](#one-run-per-output-folder)).
 
 Create `out`.
 
@@ -1057,7 +1059,10 @@ The activity stream is built from the audit log, so you do not need to follow th
 monitor a run. To see the raw entries as well, follow the log in a second terminal. Its
 name is your engagement ID followed by `.audit.jsonl`; both commands below can be started
 before the run, and pick the file up when the run creates it. Replace
-`acme-saas-external-2026-11` with your engagement ID.
+`acme-saas-external-2026-11` with your engagement ID. After a recovery of the log
+([Recover a damaged audit log](#recover-a-damaged-audit-log)), the run writes to the
+highest-numbered segment, for example `acme-saas-external-2026-11.audit.2.jsonl`: follow
+that file instead.
 
 PowerShell 7:
 
@@ -1099,6 +1104,7 @@ The events, in the order a run writes them:
 | `run_interrupted` | a stop closed the run as `interrupted` |
 | `run_failed` | an internal error closed the run as `failed`: the error class and a one-line message |
 | `run_recovered` | `op06d runs --close` closed a run left `running` as `crashed`: how it was confirmed and, for each tool process recorded for the run, whether it was stopped |
+| `log_recovered` | `op06d audit recover` started this segment beside a damaged one; it is the first entry of every segment after the first: `previous_segment`, its `previous_sha256` and `previous_size`, `last_valid_seq` and `last_valid_hash` (the chain continues from that entry), the `damage` (`kind`, `line`, and the `offset` and `length` of the unreadable part), the new `segment`, the `reason` and who ran it (`operator`: `user`, `host`, `pid`) |
 | `finding_adjusted` | the run is closed, before the merge: one entry for each finding the severity mapping's HTTP-without-TLS rule changes, written before the evidence store changes it: `finding_id`, `rule_id`, `severity` and `category` (each `[old, new]`) and `description_sha256` (`[old, new]`, null for no description); the evidence store keeps the finding as it was |
 | `egress_allowlist_cleared` | the run is closing, on every exit path, or `op06d runs --close` (`by` `runs --close`): whether the gateway's list of this run was cleared (`cleared`), and its `sha256` and `map` |
 | `findings_merged` | the run is closed (on every exit path, and by `op06d runs --close`), before the audit log hash is taken: `rules` (the rule file's `file`, `version` and `sha256`), `tool_findings`, `reported_findings` and `groups`, each with its `merged_id`, `rule_id` and `member_ids`; one entry per close, also when nothing was merged |
@@ -1352,7 +1358,9 @@ out. `op06d runs --close` closes such a run as `crashed` and writes its report.
 
 A run that is still going is also recorded as `running`. Before you close a run, check
 that no op06d container is still using the store: `docker ps` must not list an op06d
-container with this `out` directory mounted.
+container with this `out` directory mounted. `op06d runs --close` also refuses while
+another op06d process holds the `out` directory
+([One run per output folder](#one-run-per-output-folder)).
 
 Set `RUN` to the run's `run_id` (from `op06d runs`, the first line the run printed, or
 the `notice:` line a later run prints):
@@ -1410,8 +1418,14 @@ It first checks the run and its audit log, and changes nothing if either check f
 - a run that is not `running` and has no remote task still recorded:
   `error: run <run_id> is <status>, not running`; a
   `run_id` the store does not hold: `error: no run <run_id> in /out/evidence.db`;
-- the audit log's hash chain must verify. If it does not (for example its last line
-  was cut off when the process was killed while writing it), the error says why.
+- another op06d process holds `out` (`out/op06d.lock`): `error: another op06d process is
+  writing to /out: held by op06d run, ...`. When that is the run you are closing, it is
+  still going ([One run per output folder](#one-run-per-output-folder));
+- the audit log must verify. If it does not (for example its last line was cut off
+  when the process was killed while writing it), the error names the file, the line
+  and the kind of damage, and gives the `op06d audit recover` command. Recover the log
+  ([Recover a damaged audit log](#recover-a-damaged-audit-log)), then close the run: its
+  report lists every segment of the log it spans.
 
 It then shows the run (run_id, engagement, start time, audit log, the number of
 actions stored and of tool processes recorded as running) and asks you to type
@@ -1475,6 +1489,137 @@ after it), and that no further traffic is being sent. If you start again within 
 window, use a new working directory and keep the stopped run's `out` as part of the
 record.
 
+### One run per output folder
+
+Only one op06d process writes to an `out` directory at a time. `op06d run` takes a
+lock on `out/op06d.lock` before it opens the audit log, so before anything is sent to
+a target or to the OpenVAS egress gateway, and holds it until the run is closed and its
+report written. `op06d runs --close` and `op06d audit recover` take the same lock.
+Reading needs no lock: `op06d audit verify`, `op06d runs` and `op06d report` work while
+a run is going.
+
+A second run with the same `out` is refused at once, with exit status 2:
+
+```
+error: another op06d process is writing to /out: held by op06d run, pid 7, on host 3f2a9c1b7d4e, engagement acme-saas-external-2026-11, run 6c1f0b9e-4a52-4d7e-9a43-0f5e2c8d1b77, since 2026-11-10T02:30:00Z (from /out/op06d.lock). One writer per output folder: wait for it to finish, or give this run another --out. Nothing was sent and nothing was written.
+```
+
+Nothing is sent, and nothing is written to the audit log or the evidence store. The
+lock belongs to the operating system: a process that stops, however it stops, releases
+it. The lock file also records who took the lock last; once that process has released
+the lock, the record is shown as `last held by` and does not hold the lock.
+
+### Recover a damaged audit log
+
+`op06d run` and `op06d runs --close` verify the audit log before they write to it. A
+log that does not verify is refused, with exit status 2, before anything is sent:
+
+```
+error: the audit log does not verify; nothing was sent and nothing was written to it.
+  file:   /out/audit/acme-saas-external-2026-11.audit.jsonl
+  line:   412
+  damage: torn last line (an unfinished write: no line end): 37 byte(s) at offset 98213 without a line end
+The damaged file stays as it is. To go on, start a new segment of the log beside it:
+  op06d audit recover --out /out --engagement acme-saas-external-2026-11 --reason "<why>"
+```
+
+The kinds of damage:
+
+| `damage:` | What it means |
+|---|---|
+| `torn last line` | the last line has no line end: a write was cut off (the process was killed while writing, or the disk was full) |
+| `malformed entry` | a line is not an audit entry |
+| `hash mismatch` | an entry's content does not match its hash: it was changed |
+| `hash chain break` | an entry does not link to the entry before it |
+| `seq gap or reorder` | an entry is missing, or entries are out of order |
+| `entry of another engagement` | an entry belongs to another engagement's log |
+
+A stopped or killed op06d leaves at most a torn last line. Any other kind means the
+file was changed after op06d wrote it: copy `out` as it is before you recover, and
+record what happened.
+
+Recovery is never automatic. `op06d audit recover` starts the next segment of the log
+beside the damaged one: `<engagement>.audit.2.jsonl` beside
+`<engagement>.audit.jsonl`, then `.3`, and so on. The damaged file is never changed,
+truncated or renamed. The new segment's first entry, `log_recovered`, records the
+damaged segment's name, SHA-256 and size, the last valid entry's `seq` and hash, where
+the unreadable part starts and how long it is, the kind of damage, your reason and who
+ran the command. The chain continues from the last valid entry, so every segment
+verifies as one log; the unreadable part stays in the damaged file, sealed, and is not
+part of the chain.
+
+Set `ENGAGEMENT` to your engagement ID:
+
+bash (Linux):
+
+```bash
+ENGAGEMENT=<engagement ID>
+```
+
+PowerShell 7:
+
+```powershell
+$ENGAGEMENT = '<engagement ID>'
+```
+
+bash / zsh (macOS):
+
+```bash
+ENGAGEMENT=<engagement ID>
+```
+
+Then run it with the reason, which is recorded in the log:
+
+bash (Linux):
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  audit recover --out /out --engagement "$ENGAGEMENT" --reason "<why>"
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  -v "${PWD}/out:/out" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  audit recover --out /out --engagement $ENGAGEMENT --reason "<why>"
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  audit recover --out /out --engagement "$ENGAGEMENT" --reason "<why>"
+```
+
+**Expected output:**
+
+```
+audit log:   /out/audit/acme-saas-external-2026-11.audit.jsonl
+damaged:     acme-saas-external-2026-11.audit.jsonl, line 412: torn last line (an unfinished write: no line end): 37 byte(s) at offset 98213 without a line end
+sealed:      37 byte(s) at offset 98213, kept in acme-saas-external-2026-11.audit.jsonl as they are
+previous:    acme-saas-external-2026-11.audit.jsonl  98250 bytes  sha256 <sha256> (not changed)
+new segment: /out/audit/acme-saas-external-2026-11.audit.2.jsonl
+log_recovered: seq 412, continues the chain from seq 411 (hash <first 12 characters>)
+verified:    412 entries
+```
+
+It refuses, with exit status 2 and nothing written, a log that verifies (`nothing to
+recover`), an `out` directory another op06d process holds, and damage a recovery
+cannot seal: a segment that was changed or removed after it was written (`a recovery
+cannot seal this`). Keep such an `out` directory as evidence and use a new one for the
+next run.
+
+After the recovery, the next run and `op06d runs --close` write to the new segment. A
+run left `running` when its log was damaged is closed with `op06d runs --close` after
+the recovery; its report then lists every segment of the log it spans. If the new
+segment is damaged later, recovery starts the next one the same way.
+
 ## 6. After the run
 
 `out` holds the whole record of the run:
@@ -1484,6 +1629,8 @@ record.
 | `out/<engagement>-<run_id>.html` | the report (a `.pdf` too with `--format pdf` or `both`) |
 | `out/evidence.db` | the evidence store the report is rendered from (SQLite, with its `-wal` and `-shm` files while in use); it also links each finding to the actions and audit entries behind it ([Trace a finding to the audit log](#trace-a-finding-to-the-audit-log)) |
 | `out/audit/<engagement>.audit.jsonl` | the audit log: every decision, approval and executed action, hash-chained |
+| `out/audit/<engagement>.audit.2.jsonl`, `.3`, ... | after a recovery, the next segments of the audit log ([Recover a damaged audit log](#recover-a-damaged-audit-log)) |
+| `out/op06d.lock` | the writer lock, and a record of the op06d process that took it last ([One run per output folder](#one-run-per-output-folder)) |
 
 Read the report's Executive Summary first: it gives the finding count, the highest
 severity rated, when duplicates were merged how many findings the tools reported (for
@@ -1503,16 +1650,94 @@ one `Host details (nmap)` finding per host. Details are in
 
 ### Check the audit log against the report
 
-When a run completes, OP-06D stores the SHA-256 of the whole audit log file in the
-evidence store, and the report shows it in **Assessment Activity**:
+When a run is closed, OP-06D stores the SHA-256 of the audit log file it wrote to in
+the evidence store, and the report shows it in **Assessment Activity**:
 
 ```
 Audit log: /out/audit/acme-saas-external-2026-11.audit.jsonl (sha256 cec2fe83c44188181074a737e6f9b6ebc8cbda838ce54c2f1159766749d00034)
 ```
 
-There is no verify command. Check it by hand, in two parts. Set `AUDIT` to the audit
-log's file name, your engagement ID followed by `.audit.jsonl` (the file in
-`out/audit/`):
+A run whose entries span a recovery of the log
+([Recover a damaged audit log](#recover-a-damaged-audit-log)), for example a run left
+`running` that was closed after the recovery, lists every segment it spans instead,
+each with its SHA-256:
+
+```
+Audit log: this run spans a recovery of the audit log; its segments, in order:
+- /out/audit/acme-saas-external-2026-11.audit.jsonl (sha256 <sha256>)
+- /out/audit/acme-saas-external-2026-11.audit.2.jsonl (sha256 <sha256>)
+```
+
+Check the log in two parts. First, `op06d audit verify` checks every segment: each
+entry's hash, the link to the entry before it, the sequence numbers, and the links
+between segments. It prints each segment's SHA-256. It only reads, so `out` is mounted
+read-only. Set `ENGAGEMENT` to your engagement ID:
+
+bash (Linux):
+
+```bash
+ENGAGEMENT=<engagement ID>
+```
+
+PowerShell 7:
+
+```powershell
+$ENGAGEMENT = '<engagement ID>'
+```
+
+bash / zsh (macOS):
+
+```bash
+ENGAGEMENT=<engagement ID>
+```
+
+Then run:
+
+bash (Linux):
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD/out:/out:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  audit verify --out /out --engagement "$ENGAGEMENT"
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  -v "${PWD}/out:/out:ro" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  audit verify --out /out --engagement $ENGAGEMENT
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  -v "$PWD/out:/out:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  audit verify --out /out --engagement "$ENGAGEMENT"
+```
+
+**Expected output:**
+
+```
+audit log: /out/audit/acme-saas-external-2026-11.audit.jsonl
+segment 1: acme-saas-external-2026-11.audit.jsonl  412 entries (seq 1-412)  98250 bytes  sha256 cec2fe83c44188181074a737e6f9b6ebc8cbda838ce54c2f1159766749d00034
+result: verified, 412 entries in 1 segment(s)
+```
+
+After a recovery each segment has its own `segment` line. A recovered segment's
+damaged tail is shown as `sealed:`, with its line, offset and length; it is kept in
+the file and is not part of the chain. Each later segment's line is followed by
+`starts with log_recovered`, with the recovery's reason and who ran it. A log that
+does not verify prints `result: does NOT verify:` with the file, the line and the kind
+of damage, and exits with status 1.
+
+Second, compare each SHA-256 the report shows with the file's own hash; they must
+match exactly. `op06d audit verify` prints it for each segment. To hash a file
+yourself, set `AUDIT` to its file name as the report shows it (in `out/audit/`):
 
 bash (Linux):
 
@@ -1532,7 +1757,7 @@ bash / zsh (macOS):
 AUDIT=<engagement ID>.audit.jsonl
 ```
 
-First, hash the file and compare with the report's value; they must match exactly.
+Then hash it:
 
 PowerShell 7:
 
@@ -1552,44 +1777,13 @@ bash / zsh (macOS):
 shasum -a 256 "out/audit/$AUDIT"
 ```
 
-Second, check the hash chain inside the file (each entry's hash, the link to the entry
-before it, and the sequence numbers) with the image's own audit module:
-
-bash (Linux):
-
-```bash
-docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 \
-  -v "$PWD/out:/out:ro" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
-  -c "from op06d.audit import verify_log; print('audit entries verified:', verify_log('/out/audit/$AUDIT'))"
-```
-
-PowerShell 7:
-
-```powershell
-docker run --rm --entrypoint python3 `
-  -v "${PWD}/out:/out:ro" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
-  -c "from op06d.audit import verify_log; print('audit entries verified:', verify_log('/out/audit/$AUDIT'))"
-```
-
-bash / zsh (macOS):
-
-```bash
-docker run --rm --entrypoint python3 \
-  -v "$PWD/out:/out:ro" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
-  -c "from op06d.audit import verify_log; print('audit entries verified:', verify_log('/out/audit/$AUDIT'))"
-```
-
-**Expected output:** `audit entries verified: <n>`. An edited, reordered or truncated
-log raises an error naming the line instead.
-
 Both checks hold only when the run had its own `out` directory. A second run with the
 same `out` appends to the same audit log, so the hash in the earlier run's report no
-longer matches the file. A stopped run's report carries no hash; the chain check
-still applies. The chain is tamper-evidence, not tamper-proofing: anyone who can write
-the file can rewrite all of it, so copy `out` off the scanning host when the run ends.
+longer matches the file. A segment a recovery sealed is never written again, so its
+hash stays as the report shows it. A stopped run's report carries no hash; the chain
+check still applies. The chain is tamper-evidence, not tamper-proofing: anyone who can
+write the files can rewrite all of them, so copy `out` off the scanning host when the
+run ends.
 
 ### Trace a finding to the audit log
 
@@ -1610,7 +1804,8 @@ produced it, and to any change made to it afterwards. The evidence store links t
 
 Take the run's id from the report's file name or the summary's `run_id:` line, the
 finding's **Finding ID** from the report, and the audit log's file name (your
-engagement ID followed by `.audit.jsonl`). The command below reads a copy of the
+engagement ID followed by `.audit.jsonl`; after a recovery this name still reads every
+segment of the log, in order). The command below reads a copy of the
 evidence store, never the store itself. Replace `<run_id>`, `<finding id>` and
 `<engagement>` before running it.
 

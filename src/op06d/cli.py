@@ -49,7 +49,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from op06d import children, remote
+from op06d import children, remote, writer_lock
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
 from op06d.approval import Asked, ConsoleApprover, ask, enable_line_editing
 from op06d.audit import (
@@ -61,9 +61,15 @@ from op06d.audit import (
     EVENT_RUN_INTERRUPTED,
     EVENT_RUN_RECOVERED,
     EVENT_RUN_STARTED,
+    DAMAGE_DESCRIPTIONS,
     AuditError,
     AuditLog,
+    AuditLogDamaged,
+    NothingToRecover,
+    inspect_log,
     read_log,
+    recover_log,
+    segment_name,
 )
 from op06d.closing import ClosedRun, close_run
 from op06d.egress import (
@@ -110,6 +116,7 @@ from op06d.severity_mapping import DEFAULT_SEVERITY_MAPPING_PATH, SeverityMappin
 from op06d.targets import Preview, TargetPlan, opted_in_for, plan_targets
 from op06d.toolplugin import active_registry
 from op06d.toolchain import ToolchainError, load_toolchain, resolve_run_toolchain, version_text
+from op06d.writer_lock import WriterLockError, WriterLockHeld, describe_holder
 from op06d.tools import (
     ApprovalHook,
     DenyAllApprover,
@@ -547,407 +554,419 @@ def run_engagement(
             raise PlannerPolicyError(scrub_text(str(exc))) from None
 
     prepare_output_dir(out_dir, require_volume=require_output_volume)
-    log = AuditLog.for_engagement(eng, out_dir / "audit", clock=clock)
-    # Resolve-once DNS, wired in via audit_pin. The run brief shows the pins taken so far.
-    pins: list[tuple[str, tuple[str, ...]]] = []
-
-    def pin(hostname: str, resolved_ips) -> None:
-        pins.append((hostname, tuple(resolved_ips)))
-        log.record_dns_pin(hostname, resolved_ips)
-
-    gate = Gate(eng, resolver=resolver or system_resolver, audit_pin=pin)
-
-    is_tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
-    is_tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
-    line_editing = False
-    if is_tty_in and is_tty_out and brief_input is None:
-        line_editing = enable_line_editing()  # visible Backspace, Delete and cursor keys at both prompts
-    hook = approver if approver is not None else _select_approver(
-        non_interactive=non_interactive, stdin_isatty=is_tty_in, stdout_isatty=is_tty_out,
-        timeout=approval_timeout,
-    )
-    # The OpenVAS egress gateway (op06d.egress): loaded and checked before the brief,
-    # cleared when the run closes. ``egress`` is a test's guard with fake sockets.
-    egress_names = _egress_tools([t.name for t in toolset])
-    if egress is None:
-        egress = _egress_guard(eng, egress_names)
-    elif not egress_names:
-        egress = None
-    box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity, egress=egress)
-    if hasattr(llm, "set_tool_parameters"):
-        # The same description the planner prompt is built from. The toolbox is the only
-        # reader of the tools, so the model adapter gets their parameter schemas from it.
-        try:
-            llm.set_tool_parameters({t["name"]: t["parameter_schema"] for t in box.describe()})
-        except LLMConfigError as exc:
-            raise PlannerPolicyError(scrub_text(str(exc))) from None
-
-    db_path = out_dir / "evidence.db"
-    store = EvidenceStore(db_path)
-    print_line = notice or (lambda line: print(line, flush=True))
-    # A run still recorded as running is another run in progress, or one whose process
-    # died before closing it. Nothing is done to it here: the operator decides.
-    for other in store.list_runs():
-        if other.status == STATUS_RUNNING:
-            line = (f"notice: run {other.run_id} (started {other.started_at}) is recorded as running in "
-                    f"{db_path}. If no op06d process is still using it, close it with: "
-                    f"{_close_command(db_path, other.run_id)}")
-            if activity is not None and activity.mode == "jsonl":
-                print(line, file=sys.stderr, flush=True)  # stdout stays one JSON object per line
-            else:
-                print_line(line)
-    versions = dict(tool_versions or {})
-    if templates_pin:
-        versions.setdefault("templates_pin", templates_pin)
-    run_limits: RunLimits | None = None
-    if settings is not None:
-        run_limits = limits or RunLimits(
-            max_actions=DEFAULT_LLM_LIMITS["max_actions"],
-            max_wall_clock_seconds=DEFAULT_LLM_LIMITS["max_wall_clock_seconds"],
-            max_tokens=DEFAULT_LLM_LIMITS["max_tokens"],
-            max_output_tokens=settings.max_output_tokens,
-        )
-    if activity is not None:
-        # From here every audit entry is also a line of the live activity stream.
-        activity.run_info = {
-            "engagement": eng.engagement,
-            "window_end": eng.authorization.window[1].isoformat(),
-            "provider": settings.provider if settings else None,
-            "model": settings.model if settings else None,
-            "limits": ({"max_iterations": max_iterations, **run_limits.as_dict()} if run_limits
-                       else {"max_rps": eng.intensity.max_rps}),
-        }
-        log.add_observer(activity.on_audit)
-    run_id = store.start_run(eng, audit_log_path=str(log.path), tool_versions=versions, clock=clock)
-    log.set_run(run_id)  # from here every audit entry carries parameters.run_id, until the run is closed
-    if egress is not None:
-        egress.bind(record=log.record, store=lambda record: store.record_egress(run_id, record))
+    # One writer per output folder (op06d.writer_lock): taken before the audit log is
+    # opened, so a second run on this folder sends and writes nothing; held until the
+    # run is closed and its report written, and released on every way out.
+    writer = writer_lock.acquire(out_dir, command="op06d run", engagement=eng.engagement)
     try:
-        log.record(EVENT_RUN_STARTED, parameters={"run_id": run_id, "planner": planner_mode},
-                   reason=f"run {run_id} started ({planner_mode} planner)")
-    except AuditError:
-        pass  # the log is now unusable, so the gate refuses every action below
-
-    def say(line: str, kind: str = "") -> None:
-        """Start-up lines. With the activity stream, the run_id and scope lines
-        come from their audit entries and the plan line is a stream line."""
-        if activity is None:
-            print_line(line)
-        elif kind == "plan":
-            activity.plan(line)
-
-    say(f"run_id: {run_id}")
-
-    def show(lines: Sequence[str]) -> None:
-        """The run brief's lines: stream events with the activity stream (JSON
-        objects in jsonl mode), plain lines otherwise (also with --quiet)."""
-        if activity is not None:
-            activity.brief(lines)
-        else:
-            for line in lines:
-                print_line(line)
-
-    def brief_answer(preview: Preflight) -> BriefAnswer:
-        """Show the brief and get the answer. The prompt goes to stdout, or to
-        stderr in jsonl mode, so stdout stays one JSON object per line."""
-        show(render_preflight(preview, run=True))
-        if run_now:
-            return BriefAnswer(True, "--run-now", "-")
-        if not (is_tty_in and is_tty_out):
-            show(["nothing was run: EXIT / RUN NOW needs a terminal on stdin and stdout; "
-                  "add --run-now to run unattended"])
-            return BriefAnswer(False, "no terminal", "-")
-        to_stderr = activity is not None and activity.mode == "jsonl"
-        write = brief_prompt or (lambda text: print(text, end="", flush=True,
-                                                     file=sys.stderr if to_stderr else sys.stdout))
-        held = activity.prompting() if activity is not None else contextlib.nullcontext()
-        # With line editing on stdout, readline writes the prompt itself, so it knows
-        # where the answer starts and redraws it correctly (not in jsonl mode: there
-        # the prompt goes to stderr).
-        prompt_in_input = line_editing and not to_stderr and brief_prompt is None
-        # An operator stop (Ctrl+C, SIGTERM) ends the wait at once: the run is
-        # closed as interrupted, with every planned action listed as not run.
-        with held, stop.interruptible():
-            return ask_run_now(timeout=approval_timeout, input_fn=brief_input, prompt=write,
-                               prompt_in_input=prompt_in_input)
-
-    def record_brief(answer: BriefAnswer, preview: Preflight) -> dict:
-        entry = {"run_id": run_id, "decision": "run_now" if answer.run_now else "exit",
-                 "source": answer.source, "answer": answer.answer, "planner": planner_mode}
-        if answer.source == "prompt":
-            entry["answer_read"] = clip_answer(answer.read) if answer.read is not None else None
-            if answer.asked is not None:
-                entry.update(answer.asked.audit())
-        if preview.planner == "fixed":
-            plan = _brief_plan(preview)
-            digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"),
-                                               default=str).encode("utf-8")).hexdigest()
-            entry.update(actions=len(plan), plan_sha256=digest, plan=plan)
-        else:
-            entry.update(actions=None, llm=preview.llm)
-        said = say_answer(answer.read)
-        why = (f"RUN NOW from {answer.source}{said}" if answer.run_now
-               else f"EXIT: {answer.why(approval_timeout)}; nothing was run{said}")
         try:
-            log.record(EVENT_RUN_BRIEF, tool="operator", parameters=entry, allowed=answer.run_now,
-                       reason=why)
+            log = AuditLog.for_engagement(eng, out_dir / "audit", clock=clock)
+        except AuditLogDamaged as exc:
+            exc.op06d_recover = (out_dir, eng.engagement)  # type: ignore[attr-defined]
+            raise
+        # Resolve-once DNS, wired in via audit_pin. The run brief shows the pins taken so far.
+        pins: list[tuple[str, tuple[str, ...]]] = []
+
+        def pin(hostname: str, resolved_ips) -> None:
+            pins.append((hostname, tuple(resolved_ips)))
+            log.record_dns_pin(hostname, resolved_ips)
+
+        gate = Gate(eng, resolver=resolver or system_resolver, audit_pin=pin)
+
+        is_tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
+        is_tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
+        line_editing = False
+        if is_tty_in and is_tty_out and brief_input is None:
+            line_editing = enable_line_editing()  # visible Backspace, Delete and cursor keys at both prompts
+        hook = approver if approver is not None else _select_approver(
+            non_interactive=non_interactive, stdin_isatty=is_tty_in, stdout_isatty=is_tty_out,
+            timeout=approval_timeout,
+        )
+        # The OpenVAS egress gateway (op06d.egress): loaded and checked before the brief,
+        # cleared when the run closes. ``egress`` is a test's guard with fake sockets.
+        egress_names = _egress_tools([t.name for t in toolset])
+        if egress is None:
+            egress = _egress_guard(eng, egress_names)
+        elif not egress_names:
+            egress = None
+        box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity, egress=egress)
+        if hasattr(llm, "set_tool_parameters"):
+            # The same description the planner prompt is built from. The toolbox is the only
+            # reader of the tools, so the model adapter gets their parameter schemas from it.
+            try:
+                llm.set_tool_parameters({t["name"]: t["parameter_schema"] for t in box.describe()})
+            except LLMConfigError as exc:
+                raise PlannerPolicyError(scrub_text(str(exc))) from None
+
+        db_path = out_dir / "evidence.db"
+        store = EvidenceStore(db_path)
+        print_line = notice or (lambda line: print(line, flush=True))
+        # A run still recorded as running is another run in progress, or one whose process
+        # died before closing it. Nothing is done to it here: the operator decides.
+        for other in store.list_runs():
+            if other.status == STATUS_RUNNING:
+                line = (f"notice: run {other.run_id} (started {other.started_at}) is recorded as running in "
+                        f"{db_path}. If no op06d process is still using it, close it with: "
+                        f"{_close_command(db_path, other.run_id)}")
+                if activity is not None and activity.mode == "jsonl":
+                    print(line, file=sys.stderr, flush=True)  # stdout stays one JSON object per line
+                else:
+                    print_line(line)
+        versions = dict(tool_versions or {})
+        if templates_pin:
+            versions.setdefault("templates_pin", templates_pin)
+        run_limits: RunLimits | None = None
+        if settings is not None:
+            run_limits = limits or RunLimits(
+                max_actions=DEFAULT_LLM_LIMITS["max_actions"],
+                max_wall_clock_seconds=DEFAULT_LLM_LIMITS["max_wall_clock_seconds"],
+                max_tokens=DEFAULT_LLM_LIMITS["max_tokens"],
+                max_output_tokens=settings.max_output_tokens,
+            )
+        if activity is not None:
+            # From here every audit entry is also a line of the live activity stream.
+            activity.run_info = {
+                "engagement": eng.engagement,
+                "window_end": eng.authorization.window[1].isoformat(),
+                "provider": settings.provider if settings else None,
+                "model": settings.model if settings else None,
+                "limits": ({"max_iterations": max_iterations, **run_limits.as_dict()} if run_limits
+                           else {"max_rps": eng.intensity.max_rps}),
+            }
+            log.add_observer(activity.on_audit)
+        run_id = store.start_run(eng, audit_log_path=str(log.path), tool_versions=versions, clock=clock)
+        writer.update(run_id=run_id)
+        log.set_run(run_id)  # from here every audit entry carries parameters.run_id, until the run is closed
+        if egress is not None:
+            egress.bind(record=log.record, store=lambda record: store.record_egress(run_id, record))
+        try:
+            log.record(EVENT_RUN_STARTED, parameters={"run_id": run_id, "planner": planner_mode},
+                       reason=f"run {run_id} started ({planner_mode} planner)")
         except AuditError:
             pass  # the log is now unusable, so the gate refuses every action below
-        if activity is None:
-            print_line(f"brief: {why}")
-        return entry
 
-    def exited(answer: BriefAnswer, not_run: Sequence[ToolAction]) -> None:
-        store.record_interruption(run_id, {
-            "brief": "exit", "source": answer.source, "answer": answer.answer,
-            "answer_read": clip_answer(answer.read) if answer.read is not None else None,
-            **(answer.asked.audit() if answer.asked is not None else {}),
-            "why": answer.why(approval_timeout), "at": datetime.now(timezone.utc).isoformat(),
-            "planner": planner_mode,
-            "not_run": [{"tool": a.tool, "target": a.target, "parameters": redact_parameters(a.parameters)}
-                        for a in not_run],
-        })
+        def say(line: str, kind: str = "") -> None:
+            """Start-up lines. With the activity stream, the run_id and scope lines
+            come from their audit entries and the plan line is a stream line."""
+            if activity is None:
+                print_line(line)
+            elif kind == "plan":
+                activity.plan(line)
 
-    executed = denied = declined = tool_errors = 0
+        say(f"run_id: {run_id}")
 
-    def record(result, i: int) -> None:
-        nonlocal executed, denied, declined, tool_errors
-        action_id = store.record_action(run_id, result, iteration=i)
-
-        if result.outcome is Outcome.TOOL_ERROR:
-            tool_errors += 1
-        elif result.outcome is Outcome.EXECUTED:
-            executed += 1
-        elif result.outcome in (Outcome.DENIED, Outcome.RATE_LIMITED):
-            denied += 1
-        elif result.outcome is Outcome.DECLINED:
-            declined += 1
-
-        if result.executed:
-            normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope,
-                                                    severity_mapping=severity_mapping)
-            store.record_findings(run_id, action_id, normalized, on_rerecorded=lambda change: log.record(
-                EVENT_FINDING_RERECORDED, tool=result.action.tool, target=result.action.target,
-                parameters={"iteration": i, **change},
-                reason=f"{change['title']} ({change['finding_id']}) recorded again by a later action; "
-                       f"changed: {', '.join(change['changed'])}").seq)
-            if result.after_store is not None:
-                result.after_store()  # a remote tool's cleanup on its service, now that it is stored
+        def show(lines: Sequence[str]) -> None:
+            """The run brief's lines: stream events with the activity stream (JSON
+            objects in jsonl mode), plain lines otherwise (also with --quiet)."""
             if activity is not None:
-                counts: dict[str, int] = {}
-                for f in normalized.findings:
-                    counts[f.severity.value] = counts.get(f.severity.value, 0) + 1
-                ordered = {s: counts[s] for s in SEVERITY_ORDER if s in counts}
-                activity.action_recorded(iteration=i, outcome=result.outcome.value,
-                                         status=result.status, severity_counts=ordered)
-
-    def planner_row(outcome) -> dict:
-        return {
-            **planner_info, "iterations": outcome.iterations, "actions": outcome.actions,
-            "termination": outcome.termination.value, "input_tokens": outcome.input_tokens,
-            "output_tokens": outcome.output_tokens,
-            **({"failure_cause": outcome.failure} if outcome.failure else {}),
-            **({"output_mode": llm.output_mode} if hasattr(llm, "output_mode") else {}),
-        }
-
-    termination: str | None = None
-    brief_record: dict | None = None
-    planner_info: dict = {}
-    planned: tuple[ToolAction, ...] = ()
-    done = 0  # fixed planner: actions that finished
-    interrupted: RunInterrupted | None = None
-    status = STATUS_COMPLETED
-    error: BaseException | None = None
-    exiting = False
-    closed: ClosedRun | None = None
-    stop = stop_controller or StopController()
-
-    def record_stop(exc: RunInterrupted, in_flight: dict | None, not_run: Sequence[ToolAction]) -> None:
-        interruption = {
-            **exc.stop.as_dict(), "planner": planner_mode, "in_flight": in_flight,
-            "not_run": [{"tool": a.tool, "target": a.target,
-                         "parameters": redact_parameters(a.parameters)} for a in not_run],
-        }
-        try:
-            log.record(
-                EVENT_RUN_INTERRUPTED, tool="orchestrator",
-                parameters={"run_id": run_id, **interruption},
-                reason=f"run stopped by the operator ({exc.stop.name}); closed as interrupted",
-            )
-        except AuditError:
-            pass  # the run is still closed below; the log hash records what was written
-        store.record_interruption(run_id, interruption)
-
-    def settle(current: str) -> str:
-        """A stop that came after the last check, during the closing steps,
-        still closes a finished run as interrupted."""
-        nonlocal interrupted
-        if stop.requested is None or current not in (STATUS_COMPLETED, STATUS_INCOMPLETE):
-            return current
-        interrupted = RunInterrupted(stop.requested)
-        record_stop(interrupted, None, planned[done:])
-        return STATUS_INTERRUPTED
-
-    def record_failure(exc: BaseException) -> None:
-        failure = {"failed": True, "error": type(exc).__name__, "message": _one_line(exc),
-                   "at": datetime.now(timezone.utc).isoformat(), "planner": planner_mode}
-        try:
-            log.record(EVENT_RUN_FAILED, tool="op06d", parameters={"run_id": run_id, **failure},
-                       reason=f"internal error ({type(exc).__name__}); run closed as failed")
-        except AuditError:
-            pass  # the log no longer accepts writes; the store still records the failure
-        try:
-            store.record_interruption(run_id, failure)
-        except Exception:
-            pass  # closing the run below reports what cannot be written
-
-    # From here SIGINT and SIGTERM stop the run cleanly (op06d.interrupt); a second
-    # one during the shutdown below exits at once. Every tool process started from
-    # here is recorded for the run until it exits (op06d.children), and every
-    # remote task until its scan ends (op06d.remote).
-    with stop.active(), children.recording(
-        lambda **kw: store.record_child(run_id, **kw), store.clear_child,
-    ), remote.recording(
-        lambda **kw: store.record_remote_task(run_id, **kw), store.clear_remote_task,
-    ):
-        try:
-            if settings is None:
-                if planner is None:
-                    target_plan = plan_targets(eng, gate.preview)
-                    store.record_address_plan(run_id, target_plan.as_dict())
-                    for group in target_plan.groups:
-                        say(group.notice())
-                        try:
-                            log.record_address_group(group.as_dict(), mode=target_plan.mode,
-                                                     notice=group.notice())
-                        except AuditError:
-                            pass  # the log is now unusable, so the gate refuses every action below
-                else:
-                    target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), (), opted_in_for(eng))
-                say(target_plan.plan_line(), "plan")
-                planned = target_plan.actions
-                # The egress gateway: this run's allowlist (the egress tools' pinned addresses) and
-                # the out-of-scope check, before the brief, so the brief shows their outcome.
-                egress_lines: list[str] = []
-                if egress is not None:
-                    egress_lines = egress.open(
-                        run_id, _egress_addresses(planned, egress_names, gate), eng.authorization.window[1],
-                        in_scope=lambda address: evaluate_scope(address, eng.scope).allowed)
-                # The run brief: this plan, on this gate's pins, decided as box.execute will decide it.
-                preview = preflight_for(eng, box, at=datetime.now(timezone.utc), pins=pins, plan=target_plan,
-                                        egress=egress_lines)
-                answer = brief_answer(preview)
-                brief_record = record_brief(answer, preview)
-                if not answer.run_now:
-                    status = STATUS_EXITED
-                    exited(answer, planned)
-                    planned = ()
-                if activity is not None and planned:
-                    activity.set_total(len(planned))
-                for i, action in enumerate(planned, start=1):
-                    stop.check()
-                    record(box.execute(action, iteration=i), i)
-                    done = i
+                activity.brief(lines)
             else:
-                assert llm is not None and run_limits is not None
-                planner_info = {
-                    "planner": "llm", "provider": settings.provider, "model": settings.model,
-                    "endpoint_class": settings.endpoint_class, "context_tokens": settings.context_tokens,
-                    "limits": {"max_iterations": max_iterations, **run_limits.as_dict()},
-                }
-                if settings.provider == "local":
-                    planner_info["runtime"] = settings.runtime
-                log.record(EVENT_PLANNER_CONFIG, tool="orchestrator", parameters=planner_info,
-                           reason=f"llm planner: {settings.provider} ({settings.endpoint_class})")
-                try:
-                    orch = Orchestrator(
-                        eng, llm, box, log, max_iterations=max_iterations, limits=run_limits,
-                        context_budget_chars=settings.context_tokens * CHARS_PER_TOKEN,
-                        on_step=lambda step: record(step.result, step.iteration),
-                        **(orchestrator_options or {}),
-                    )
-                except ValueError as exc:
-                    status = STATUS_REFUSED
-                    store.finish_run(run_id, status=STATUS_REFUSED)
-                    raise PlannerPolicyError(str(exc)) from None
-                preview = preflight_for(eng, box, at=datetime.now(timezone.utc),
-                                        llm=llm_summary(settings, run_limits, max_iterations))
-                answer = brief_answer(preview)
-                brief_record = record_brief(answer, preview)
-                if answer.run_now:
-                    outcome = orch.run()
-                    termination = outcome.termination.value
-                    status = status_for(outcome.termination)
-                    store.record_planner(run_id, planner_row(outcome))
-                else:
-                    status = STATUS_EXITED
-                    exited(answer, ())
-            if status != STATUS_EXITED:
-                stop.check()  # a stop that came after the last action still closes the run as stopped
-        except RunInterrupted as exc:
-            try:
-                interrupted = exc
-                status = STATUS_INTERRUPTED
-                if exc.planner_result is not None:
-                    termination = exc.planner_result.termination.value
-                    store.record_planner(run_id, planner_row(exc.planner_result))
-                record_stop(exc, exc.in_flight, planned[done + (1 if exc.in_flight else 0):])
-            except Exception as failure:  # recording the stop failed: OP-06D's own error
-                error, status = failure, STATUS_FAILED
-                record_failure(failure)
-            except BaseException:
-                exiting = True  # a second stop signal while recording the first: exit at once
-                raise
-        except Exception as exc:  # OP-06D's own error (or the refused planner settings)
-            error = exc
-            try:
-                if status != STATUS_REFUSED:
-                    status = STATUS_FAILED
-                    record_failure(exc)
-            except BaseException:
-                exiting = True  # a second stop signal while recording the failure: exit at once
-                raise
-        except BaseException:
-            # The process is exiting (a second stop signal, SystemExit): the evidence
-            # store is left as it is, and op06d runs --close closes the run later.
-            exiting = True
-            raise
-        finally:
-            # Every exit path clears the run's egress allowlist on the gateway (the guard
-            # catches its own failures); every one that keeps the process alive also closes
-            # the run here: the nmap rules, the audit log hash, the run's end and the report.
-            if egress is not None:
-                egress.close()
-            try:
-                if not exiting:
-                    closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping,
-                                       status=status, out_dir=out_dir, formats=formats, activity=activity,
-                                       settle=settle, merge_rules=merge_rules)
-            except Exception as close_error:
-                log.clear_run()
-                print(f"error: run {run_id} could not be closed ({_one_line(close_error)}); it is still "
-                      f"recorded as running. Close it with: {_close_command(db_path, run_id)}",
-                      file=sys.stderr, flush=True)
-                if error is None:
-                    error = close_error
-                _annotate(error, run_id, None, closed=False)
-                raise error
-    log.clear_run()
-    if error is not None:
-        assert closed is not None
-        _annotate(error, run_id, closed.report_html_path, closed=True)
-        raise error
+                for line in lines:
+                    print_line(line)
 
-    assert closed is not None
-    return RunSummary(
-        run_id=run_id, report_html_path=closed.report_html_path or out_dir, report_pdf_path=closed.report_pdf_path,
-        evidence_db_path=db_path, audit_log_path=Path(log.path),
-        executed=executed, denied=denied, declined=declined, tool_errors=tool_errors,
-        severity_counts=closed.severity_counts, pdf_warning=closed.pdf_warning,
-        planner=planner_mode, termination=termination, status=closed.status,
-        interrupted=interrupted.stop if interrupted else None, brief=brief_record,
-        stop_requested=stop.requested,
-    )
+        def brief_answer(preview: Preflight) -> BriefAnswer:
+            """Show the brief and get the answer. The prompt goes to stdout, or to
+            stderr in jsonl mode, so stdout stays one JSON object per line."""
+            show(render_preflight(preview, run=True))
+            if run_now:
+                return BriefAnswer(True, "--run-now", "-")
+            if not (is_tty_in and is_tty_out):
+                show(["nothing was run: EXIT / RUN NOW needs a terminal on stdin and stdout; "
+                      "add --run-now to run unattended"])
+                return BriefAnswer(False, "no terminal", "-")
+            to_stderr = activity is not None and activity.mode == "jsonl"
+            write = brief_prompt or (lambda text: print(text, end="", flush=True,
+                                                         file=sys.stderr if to_stderr else sys.stdout))
+            held = activity.prompting() if activity is not None else contextlib.nullcontext()
+            # With line editing on stdout, readline writes the prompt itself, so it knows
+            # where the answer starts and redraws it correctly (not in jsonl mode: there
+            # the prompt goes to stderr).
+            prompt_in_input = line_editing and not to_stderr and brief_prompt is None
+            # An operator stop (Ctrl+C, SIGTERM) ends the wait at once: the run is
+            # closed as interrupted, with every planned action listed as not run.
+            with held, stop.interruptible():
+                return ask_run_now(timeout=approval_timeout, input_fn=brief_input, prompt=write,
+                                   prompt_in_input=prompt_in_input)
+
+        def record_brief(answer: BriefAnswer, preview: Preflight) -> dict:
+            entry = {"run_id": run_id, "decision": "run_now" if answer.run_now else "exit",
+                     "source": answer.source, "answer": answer.answer, "planner": planner_mode}
+            if answer.source == "prompt":
+                entry["answer_read"] = clip_answer(answer.read) if answer.read is not None else None
+                if answer.asked is not None:
+                    entry.update(answer.asked.audit())
+            if preview.planner == "fixed":
+                plan = _brief_plan(preview)
+                digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"),
+                                                   default=str).encode("utf-8")).hexdigest()
+                entry.update(actions=len(plan), plan_sha256=digest, plan=plan)
+            else:
+                entry.update(actions=None, llm=preview.llm)
+            said = say_answer(answer.read)
+            why = (f"RUN NOW from {answer.source}{said}" if answer.run_now
+                   else f"EXIT: {answer.why(approval_timeout)}; nothing was run{said}")
+            try:
+                log.record(EVENT_RUN_BRIEF, tool="operator", parameters=entry, allowed=answer.run_now,
+                           reason=why)
+            except AuditError:
+                pass  # the log is now unusable, so the gate refuses every action below
+            if activity is None:
+                print_line(f"brief: {why}")
+            return entry
+
+        def exited(answer: BriefAnswer, not_run: Sequence[ToolAction]) -> None:
+            store.record_interruption(run_id, {
+                "brief": "exit", "source": answer.source, "answer": answer.answer,
+                "answer_read": clip_answer(answer.read) if answer.read is not None else None,
+                **(answer.asked.audit() if answer.asked is not None else {}),
+                "why": answer.why(approval_timeout), "at": datetime.now(timezone.utc).isoformat(),
+                "planner": planner_mode,
+                "not_run": [{"tool": a.tool, "target": a.target, "parameters": redact_parameters(a.parameters)}
+                            for a in not_run],
+            })
+
+        executed = denied = declined = tool_errors = 0
+
+        def record(result, i: int) -> None:
+            nonlocal executed, denied, declined, tool_errors
+            action_id = store.record_action(run_id, result, iteration=i)
+
+            if result.outcome is Outcome.TOOL_ERROR:
+                tool_errors += 1
+            elif result.outcome is Outcome.EXECUTED:
+                executed += 1
+            elif result.outcome in (Outcome.DENIED, Outcome.RATE_LIMITED):
+                denied += 1
+            elif result.outcome is Outcome.DECLINED:
+                declined += 1
+
+            if result.executed:
+                normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope,
+                                                        severity_mapping=severity_mapping)
+                store.record_findings(run_id, action_id, normalized, on_rerecorded=lambda change: log.record(
+                    EVENT_FINDING_RERECORDED, tool=result.action.tool, target=result.action.target,
+                    parameters={"iteration": i, **change},
+                    reason=f"{change['title']} ({change['finding_id']}) recorded again by a later action; "
+                           f"changed: {', '.join(change['changed'])}").seq)
+                if result.after_store is not None:
+                    result.after_store()  # a remote tool's cleanup on its service, now that it is stored
+                if activity is not None:
+                    counts: dict[str, int] = {}
+                    for f in normalized.findings:
+                        counts[f.severity.value] = counts.get(f.severity.value, 0) + 1
+                    ordered = {s: counts[s] for s in SEVERITY_ORDER if s in counts}
+                    activity.action_recorded(iteration=i, outcome=result.outcome.value,
+                                             status=result.status, severity_counts=ordered)
+
+        def planner_row(outcome) -> dict:
+            return {
+                **planner_info, "iterations": outcome.iterations, "actions": outcome.actions,
+                "termination": outcome.termination.value, "input_tokens": outcome.input_tokens,
+                "output_tokens": outcome.output_tokens,
+                **({"failure_cause": outcome.failure} if outcome.failure else {}),
+                **({"output_mode": llm.output_mode} if hasattr(llm, "output_mode") else {}),
+            }
+
+        termination: str | None = None
+        brief_record: dict | None = None
+        planner_info: dict = {}
+        planned: tuple[ToolAction, ...] = ()
+        done = 0  # fixed planner: actions that finished
+        interrupted: RunInterrupted | None = None
+        status = STATUS_COMPLETED
+        error: BaseException | None = None
+        exiting = False
+        closed: ClosedRun | None = None
+        stop = stop_controller or StopController()
+
+        def record_stop(exc: RunInterrupted, in_flight: dict | None, not_run: Sequence[ToolAction]) -> None:
+            interruption = {
+                **exc.stop.as_dict(), "planner": planner_mode, "in_flight": in_flight,
+                "not_run": [{"tool": a.tool, "target": a.target,
+                             "parameters": redact_parameters(a.parameters)} for a in not_run],
+            }
+            try:
+                log.record(
+                    EVENT_RUN_INTERRUPTED, tool="orchestrator",
+                    parameters={"run_id": run_id, **interruption},
+                    reason=f"run stopped by the operator ({exc.stop.name}); closed as interrupted",
+                )
+            except AuditError:
+                pass  # the run is still closed below; the log hash records what was written
+            store.record_interruption(run_id, interruption)
+
+        def settle(current: str) -> str:
+            """A stop that came after the last check, during the closing steps,
+            still closes a finished run as interrupted."""
+            nonlocal interrupted
+            if stop.requested is None or current not in (STATUS_COMPLETED, STATUS_INCOMPLETE):
+                return current
+            interrupted = RunInterrupted(stop.requested)
+            record_stop(interrupted, None, planned[done:])
+            return STATUS_INTERRUPTED
+
+        def record_failure(exc: BaseException) -> None:
+            failure = {"failed": True, "error": type(exc).__name__, "message": _one_line(exc),
+                       "at": datetime.now(timezone.utc).isoformat(), "planner": planner_mode}
+            try:
+                log.record(EVENT_RUN_FAILED, tool="op06d", parameters={"run_id": run_id, **failure},
+                           reason=f"internal error ({type(exc).__name__}); run closed as failed")
+            except AuditError:
+                pass  # the log no longer accepts writes; the store still records the failure
+            try:
+                store.record_interruption(run_id, failure)
+            except Exception:
+                pass  # closing the run below reports what cannot be written
+
+        # From here SIGINT and SIGTERM stop the run cleanly (op06d.interrupt); a second
+        # one during the shutdown below exits at once. Every tool process started from
+        # here is recorded for the run until it exits (op06d.children), and every
+        # remote task until its scan ends (op06d.remote).
+        with stop.active(), children.recording(
+            lambda **kw: store.record_child(run_id, **kw), store.clear_child,
+        ), remote.recording(
+            lambda **kw: store.record_remote_task(run_id, **kw), store.clear_remote_task,
+        ):
+            try:
+                if settings is None:
+                    if planner is None:
+                        target_plan = plan_targets(eng, gate.preview)
+                        store.record_address_plan(run_id, target_plan.as_dict())
+                        for group in target_plan.groups:
+                            say(group.notice())
+                            try:
+                                log.record_address_group(group.as_dict(), mode=target_plan.mode,
+                                                         notice=group.notice())
+                            except AuditError:
+                                pass  # the log is now unusable, so the gate refuses every action below
+                    else:
+                        target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), (), opted_in_for(eng))
+                    say(target_plan.plan_line(), "plan")
+                    planned = target_plan.actions
+                    # The egress gateway: this run's allowlist (the egress tools' pinned addresses) and
+                    # the out-of-scope check, before the brief, so the brief shows their outcome.
+                    egress_lines: list[str] = []
+                    if egress is not None:
+                        egress_lines = egress.open(
+                            run_id, _egress_addresses(planned, egress_names, gate), eng.authorization.window[1],
+                            in_scope=lambda address: evaluate_scope(address, eng.scope).allowed)
+                    # The run brief: this plan, on this gate's pins, decided as box.execute will decide it.
+                    preview = preflight_for(eng, box, at=datetime.now(timezone.utc), pins=pins, plan=target_plan,
+                                            egress=egress_lines)
+                    answer = brief_answer(preview)
+                    brief_record = record_brief(answer, preview)
+                    if not answer.run_now:
+                        status = STATUS_EXITED
+                        exited(answer, planned)
+                        planned = ()
+                    if activity is not None and planned:
+                        activity.set_total(len(planned))
+                    for i, action in enumerate(planned, start=1):
+                        stop.check()
+                        record(box.execute(action, iteration=i), i)
+                        done = i
+                else:
+                    assert llm is not None and run_limits is not None
+                    planner_info = {
+                        "planner": "llm", "provider": settings.provider, "model": settings.model,
+                        "endpoint_class": settings.endpoint_class, "context_tokens": settings.context_tokens,
+                        "limits": {"max_iterations": max_iterations, **run_limits.as_dict()},
+                    }
+                    if settings.provider == "local":
+                        planner_info["runtime"] = settings.runtime
+                    log.record(EVENT_PLANNER_CONFIG, tool="orchestrator", parameters=planner_info,
+                               reason=f"llm planner: {settings.provider} ({settings.endpoint_class})")
+                    try:
+                        orch = Orchestrator(
+                            eng, llm, box, log, max_iterations=max_iterations, limits=run_limits,
+                            context_budget_chars=settings.context_tokens * CHARS_PER_TOKEN,
+                            on_step=lambda step: record(step.result, step.iteration),
+                            **(orchestrator_options or {}),
+                        )
+                    except ValueError as exc:
+                        status = STATUS_REFUSED
+                        store.finish_run(run_id, status=STATUS_REFUSED)
+                        raise PlannerPolicyError(str(exc)) from None
+                    preview = preflight_for(eng, box, at=datetime.now(timezone.utc),
+                                            llm=llm_summary(settings, run_limits, max_iterations))
+                    answer = brief_answer(preview)
+                    brief_record = record_brief(answer, preview)
+                    if answer.run_now:
+                        outcome = orch.run()
+                        termination = outcome.termination.value
+                        status = status_for(outcome.termination)
+                        store.record_planner(run_id, planner_row(outcome))
+                    else:
+                        status = STATUS_EXITED
+                        exited(answer, ())
+                if status != STATUS_EXITED:
+                    stop.check()  # a stop that came after the last action still closes the run as stopped
+            except RunInterrupted as exc:
+                try:
+                    interrupted = exc
+                    status = STATUS_INTERRUPTED
+                    if exc.planner_result is not None:
+                        termination = exc.planner_result.termination.value
+                        store.record_planner(run_id, planner_row(exc.planner_result))
+                    record_stop(exc, exc.in_flight, planned[done + (1 if exc.in_flight else 0):])
+                except Exception as failure:  # recording the stop failed: OP-06D's own error
+                    error, status = failure, STATUS_FAILED
+                    record_failure(failure)
+                except BaseException:
+                    exiting = True  # a second stop signal while recording the first: exit at once
+                    raise
+            except Exception as exc:  # OP-06D's own error (or the refused planner settings)
+                error = exc
+                try:
+                    if status != STATUS_REFUSED:
+                        status = STATUS_FAILED
+                        record_failure(exc)
+                except BaseException:
+                    exiting = True  # a second stop signal while recording the failure: exit at once
+                    raise
+            except BaseException:
+                # The process is exiting (a second stop signal, SystemExit): the evidence
+                # store is left as it is, and op06d runs --close closes the run later.
+                exiting = True
+                raise
+            finally:
+                # Every exit path clears the run's egress allowlist on the gateway (the guard
+                # catches its own failures); every one that keeps the process alive also closes
+                # the run here: the nmap rules, the audit log hash, the run's end and the report.
+                if egress is not None:
+                    egress.close()
+                try:
+                    if not exiting:
+                        closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping,
+                                           status=status, out_dir=out_dir, formats=formats, activity=activity,
+                                           settle=settle, merge_rules=merge_rules)
+                except Exception as close_error:
+                    log.clear_run()
+                    print(f"error: run {run_id} could not be closed ({_one_line(close_error)}); it is still "
+                          f"recorded as running. Close it with: {_close_command(db_path, run_id)}",
+                          file=sys.stderr, flush=True)
+                    if error is None:
+                        error = close_error
+                    _annotate(error, run_id, None, closed=False)
+                    raise error
+        log.clear_run()
+        if error is not None:
+            assert closed is not None
+            _annotate(error, run_id, closed.report_html_path, closed=True)
+            raise error
+
+        assert closed is not None
+        return RunSummary(
+            run_id=run_id, report_html_path=closed.report_html_path or out_dir, report_pdf_path=closed.report_pdf_path,
+            evidence_db_path=db_path, audit_log_path=Path(log.path),
+            executed=executed, denied=denied, declined=declined, tool_errors=tool_errors,
+            severity_counts=closed.severity_counts, pdf_warning=closed.pdf_warning,
+            planner=planner_mode, termination=termination, status=closed.status,
+            interrupted=interrupted.stop if interrupted else None, brief=brief_record,
+            stop_requested=stop.requested,
+        )
+    finally:
+        writer.release()
 
 
 def _print_summary(summary: RunSummary, *, out=None) -> None:
@@ -985,6 +1004,31 @@ def _print_summary(summary: RunSummary, *, out=None) -> None:
     print(f"audit log:      {summary.audit_log_path}", file=out)
 
 
+def recover_command(out: Path | str, engagement: str) -> str:
+    """The recovery command for a damaged log, as the refusal prints it."""
+    return f'op06d audit recover --out {out} --engagement {engagement} --reason "<why>"'
+
+
+def _say_lock_held(exc: WriterLockHeld, then: str) -> None:
+    print(f"error: another op06d process is writing to {exc.folder}: {describe_holder(exc.holder)} (from "
+          f"{exc.lock_path}). One writer per output folder: {then}", file=sys.stderr)
+
+
+def _say_damaged(exc: AuditLogDamaged, out: Path | str | None, engagement: str | None, nothing: str) -> None:
+    lines = [f"error: the audit log does not verify; {nothing}",
+             f"  file:   {exc.path}"]
+    if exc.line:
+        lines.append(f"  line:   {exc.line}")
+    lines.append(f"  damage: {DAMAGE_DESCRIPTIONS.get(exc.kind, exc.kind)}: {scrub_text(exc.detail)}")
+    if exc.recoverable and out is not None and engagement:
+        lines += ["The damaged file stays as it is. To go on, start a new segment of the log beside it:",
+                  f"  {recover_command(out, engagement)}"]
+    elif not exc.recoverable:
+        lines.append("A recovery cannot seal this: a segment of the log was changed or removed after it was "
+                     "written. Keep this folder as evidence and give the next run another --out.")
+    print("\n".join(lines), file=sys.stderr)
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     formats: tuple[str, ...] = ("html", "pdf") if args.format == "both" else (args.format,)
     llm_kwargs: dict = {}
@@ -1015,25 +1059,45 @@ def _cmd_run(args: argparse.Namespace) -> int:
             SeverityMappingError, FindingMergeError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
-    except Exception as exc:  # AuditError, EvidenceError, sqlite3.Error, OSError, anything else
-        run = getattr(exc, "op06d_run", None)
-        if run is None:
-            if isinstance(exc, OSError):  # before the run existed: an input or setup error
-                print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
-                return 2
-            print(f"error: internal error: {_one_line(exc)}", file=sys.stderr)
-            return 1
-        run_id, report, closed = run
-        if closed:
-            where = f"; report: {report}" if report else ""
-            print(f"error: internal error: {_one_line(exc)}; run {run_id} was closed as {STATUS_FAILED}{where}",
-                  file=sys.stderr)
-        else:  # the line saying how to close it was printed when closing failed
-            print(f"error: internal error: {_one_line(exc)}; run {run_id} is still recorded as running",
-                  file=sys.stderr)
-        return 1
+    except WriterLockHeld as exc:
+        _say_lock_held(exc, "wait for it to finish, or give this run another --out. Nothing was sent and "
+                            "nothing was written.")
+        return 2
+    except WriterLockError as exc:
+        print(f"error: {exc}. Nothing was sent and nothing was written.", file=sys.stderr)
+        return 2
+    except AuditLogDamaged as exc:
+        out, engagement = getattr(exc, "op06d_recover", (args.out, None))
+        _say_damaged(exc, out, engagement, "nothing was sent and nothing was written to it.")
+        return 2
+    except AuditError as exc:
+        if getattr(exc, "op06d_run", None) is None:  # before the run existed: the log could not be opened
+            print(f"error: {scrub_text(str(exc))}. Nothing was sent.", file=sys.stderr)
+            return 2
+        return _run_failed(exc)
+    except Exception as exc:  # EvidenceError, sqlite3.Error, OSError, anything else
+        if getattr(exc, "op06d_run", None) is None and isinstance(exc, OSError):
+            print(f"error: {scrub_text(str(exc))}", file=sys.stderr)  # before the run existed: input or setup
+            return 2
+        return _run_failed(exc)
     _print_summary(summary)
     return summary.exit_code
+
+
+def _run_failed(exc: BaseException) -> int:
+    run = getattr(exc, "op06d_run", None)
+    if run is None:
+        print(f"error: internal error: {_one_line(exc)}", file=sys.stderr)
+        return 1
+    run_id, report, closed = run
+    if closed:
+        where = f"; report: {report}" if report else ""
+        print(f"error: internal error: {_one_line(exc)}; run {run_id} was closed as {STATUS_FAILED}{where}",
+              file=sys.stderr)
+    else:  # the line saying how to close it was printed when closing failed
+        print(f"error: internal error: {_one_line(exc)}; run {run_id} is still recorded as running",
+              file=sys.stderr)
+    return 1
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
@@ -1272,10 +1336,42 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
     if log_path is None:
         print(f"error: run {run_id} has no audit log recorded; nothing was changed", file=sys.stderr)
         return 2
+    folder = _out_folder(log_path)
+    try:
+        writer = writer_lock.acquire(folder, command="op06d runs --close", engagement=run.engagement,
+                                     run_id=run_id)
+    except WriterLockHeld as exc:
+        _say_lock_held(exc, f"if it is run {run_id}, it is still running; otherwise wait for it to finish. "
+                            "Nothing was changed.")
+        return 2
+    except WriterLockError as exc:
+        print(f"error: {exc}. Nothing was changed.", file=sys.stderr)
+        return 2
+    try:
+        return _close_held(args, store, run, leftover, log_path, folder, input_fn=input_fn,
+                           stdin_isatty=stdin_isatty, stdout_isatty=stdout_isatty)
+    finally:
+        writer.release()
+
+
+def _out_folder(log_path: Path) -> Path:
+    """The output folder an audit log belongs to: the folder holding its ``audit`` directory."""
+    return log_path.parent.parent if log_path.parent.name == "audit" else log_path.parent
+
+
+def _close_held(args: argparse.Namespace, store: EvidenceStore, run, leftover: list, log_path: Path, folder: Path,
+                *, input_fn: Callable[..., str] | None, stdin_isatty: bool | None,
+                stdout_isatty: bool | None) -> int:
+    """``_cmd_close`` with the output folder's writer lock held."""
+    db = Path(args.db)
+    run_id = run.run_id
     try:
         read_log(log_path)  # the hash chain must verify before anything is added to it
+    except AuditLogDamaged as exc:
+        _say_damaged(exc, folder, run.engagement, f"run {run_id} was not closed and nothing was changed.")
+        return 2
     except AuditError as exc:
-        print(f"error: the audit log of run {run_id} does not verify ({scrub_text(str(exc))}); "
+        print(f"error: the audit log of run {run_id} cannot be read ({scrub_text(str(exc))}); "
               "nothing was changed", file=sys.stderr)
         return 2
     if leftover:
@@ -1396,6 +1492,129 @@ def _cmd_runs(args: argparse.Namespace) -> int:
               f"declined={c.get('declined', 0)} tool_errors={c.get('tool_errors', 0)} "
               f"findings={c.get('findings', 0)}")
     return 0
+
+
+def _audit_log_path(args: argparse.Namespace) -> Path | int:
+    """``<out>/audit/<engagement>.audit.jsonl``, or exit code 2 with the reason printed."""
+    from op06d.engagement import is_valid_engagement_id
+
+    if not is_valid_engagement_id(args.engagement):
+        print(f"error: {args.engagement!r} is not an engagement id", file=sys.stderr)
+        return 2
+    path = Path(args.out) / "audit" / segment_name(args.engagement, 1)
+    if not path.parent.is_dir():
+        print(f"error: no audit directory at {path.parent}", file=sys.stderr)
+        return 2
+    return path
+
+
+def _segment_lines(state) -> list[str]:
+    lines: list[str] = []
+    for seg in state.segments:
+        if seg.entries:
+            span = f"{len(seg.entries)} entries (seq {seg.entries[0].seq}-{seg.entries[-1].seq})"
+        else:
+            span = "no valid entries"
+        lines.append(f"segment {seg.number}: {seg.path.name}  {span}  {seg.size} bytes  sha256 {seg.sha256}")
+        first = seg.entries[0] if seg.entries else None
+        if seg.number > 1 and first is not None and first.event == "log_recovered":
+            p = first.parameters
+            who = p.get("operator") if isinstance(p.get("operator"), dict) else {}
+            lines.append(f"  starts with log_recovered (seq {first.seq}, {first.ts}): continues from seq "
+                         f"{p.get('last_valid_seq')}; reason: {scrub_text(str(p.get('reason')))}; by "
+                         f"{scrub_text(str(who.get('user')))} on {scrub_text(str(who.get('host')))}")
+        if seg.damage is not None and seg is not state.segments[-1] and state.problem is not seg.damage:
+            d = seg.damage
+            lines.append(f"  sealed: from line {d.line}, {d.length} byte(s) at offset {d.offset}: "
+                         f"{DAMAGE_DESCRIPTIONS.get(d.kind, d.kind)}; kept in the file, not part of the chain")
+    return lines
+
+
+def _cmd_audit_verify(args: argparse.Namespace) -> int:
+    """``op06d audit verify --out <dir> --engagement <id>``: every segment of the
+    log, verified; sealed tails shown. Reads only; takes no lock."""
+    path = _audit_log_path(args)
+    if isinstance(path, int):
+        return path
+    if not path.is_file():
+        print(f"error: no audit log at {path}", file=sys.stderr)
+        return 2
+    try:
+        state = inspect_log(path)
+    except AuditError as exc:
+        print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
+        return 2
+    print(f"audit log: {path}")
+    for line in _segment_lines(state):
+        print(line)
+    if state.problem is None:
+        print(f"result: verified, {len(state.entries)} entries in {len(state.segments)} segment(s)")
+        return 0
+    d = state.problem
+    print(f"result: does NOT verify: {d.path.name}" + (f", line {d.line}" if d.line else "")
+          + f": {DAMAGE_DESCRIPTIONS.get(d.kind, d.kind)}: {scrub_text(d.detail)}")
+    if d.recoverable:
+        print(f"to start a new segment beside it: {recover_command(args.out, args.engagement)}")
+    return 1
+
+
+def _operator() -> dict[str, Any]:
+    """Who ran a command, as the CLI knows it: the user name (or uid), host and pid."""
+    import getpass
+
+    try:
+        user: str | None = getpass.getuser()
+    except Exception:  # no name for this uid (a container user without a passwd entry)
+        user = None if sys.platform == "win32" else f"uid {os.getuid()}"
+    return {"user": user, "host": writer_lock.host_name(), "pid": os.getpid()}
+
+
+def _cmd_audit_recover(args: argparse.Namespace) -> int:
+    """``op06d audit recover --out <dir> --engagement <id> --reason <text>``:
+    start the next segment beside a damaged one, under the folder's writer lock."""
+    path = _audit_log_path(args)
+    if isinstance(path, int):
+        return path
+    if not args.reason.strip():
+        print("error: --reason must say why the log is recovered", file=sys.stderr)
+        return 2
+    try:
+        writer = writer_lock.acquire(Path(args.out), command="op06d audit recover", engagement=args.engagement)
+    except WriterLockHeld as exc:
+        _say_lock_held(exc, "wait for it to finish, then recover. Nothing was written.")
+        return 2
+    except WriterLockError as exc:
+        print(f"error: {exc}. Nothing was written.", file=sys.stderr)
+        return 2
+    try:
+        if not path.is_file():
+            print(f"error: no audit log at {path}", file=sys.stderr)
+            return 2
+        try:
+            done = recover_log(path, args.engagement, reason=args.reason, operator=_operator())
+        except NothingToRecover as exc:
+            print(f"error: {scrub_text(str(exc))}; nothing was written", file=sys.stderr)
+            return 2
+        except AuditError as exc:
+            print(f"error: {scrub_text(str(exc))}; nothing was written", file=sys.stderr)
+            return 2
+    finally:
+        writer.release()
+    d, prev, p = done.damage, done.previous, done.entry.parameters
+    print(f"audit log:   {path}")
+    print(f"damaged:     {prev.path.name}, line {d.line}: {DAMAGE_DESCRIPTIONS.get(d.kind, d.kind)}: "
+          f"{scrub_text(d.detail)}")
+    print(f"sealed:      {d.length} byte(s) at offset {d.offset}, kept in {prev.path.name} as they are")
+    print(f"previous:    {prev.path.name}  {prev.size} bytes  sha256 {prev.sha256} (not changed)")
+    print(f"new segment: {done.path}")
+    print(f"log_recovered: seq {done.entry.seq}, continues the chain from seq {p['last_valid_seq']} "
+          f"(hash {str(p['last_valid_hash'])[:12]})")
+    print(f"verified:    {done.entries} entries")
+    return 0
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    return _cmd_audit_verify(args) if args.audit_command == "verify" else _cmd_audit_recover(args)
 
 
 def _add_planner_options(p: argparse.ArgumentParser) -> None:
@@ -1532,6 +1751,24 @@ def build_parser() -> argparse.ArgumentParser:
     runs_p.add_argument("--out", default=None,
                         help="with --close: directory for the report (default: the store's directory)")
     runs_p.set_defaults(func=_cmd_runs)
+
+    audit_p = sub.add_parser(
+        "audit", help="verify an engagement's audit log, or start a new segment beside a damaged one",
+        description="verify: check every segment of an engagement's audit log (each entry's hash, the chain, "
+                    "the sequence and the links between segments) and show each segment's SHA-256 and any "
+                    "sealed damaged tail; it reads only. recover: start the next segment beside a damaged one "
+                    "(a torn last line, a malformed or changed entry, a broken chain or sequence, an entry of "
+                    "another engagement); the damaged file is never changed. Recovery is never automatic.")
+    audit_sub = audit_p.add_subparsers(dest="audit_command", required=True)
+    for name, help_text in (("verify", "verify every segment of the log; reads only"),
+                            ("recover", "start a new segment beside a damaged log, with a log_recovered entry")):
+        q = audit_sub.add_parser(name, help=help_text, description=help_text)
+        q.add_argument("--out", required=True,
+                       help="the output folder (the log is <out>/audit/<engagement>.audit.jsonl)")
+        q.add_argument("--engagement", required=True, help="the engagement id")
+        if name == "recover":
+            q.add_argument("--reason", required=True, help="why the log is recovered (recorded in log_recovered)")
+        q.set_defaults(func=_cmd_audit)
 
     gateway_p = sub.add_parser(
         "egress-gateway", help="the OpenVAS egress gateway (its own container; docs/openvas-tool.md)",

@@ -347,7 +347,12 @@ def _render_audit_trail(report: Report) -> str:
         versions = ", ".join(f"{_e(k)}={_e(v)}" for k, v in sorted(a.tool_versions.items()))
         version_line = f"<p><strong>Tool versions:</strong> {versions}</p>"
     audit_line = ""
-    if a.audit_log_path:
+    if a.audit_log_segments:
+        items = "".join(f"<li><code>{_e(seg.path)}</code> (sha256 <code>{_e(seg.sha256)}</code>)</li>"
+                        for seg in a.audit_log_segments)
+        audit_line = ("<p><strong>Audit log:</strong> this run spans a recovery of the audit log; its "
+                      f"segments, in order:</p><ul>{items}</ul>")
+    elif a.audit_log_path:
         sha = f" (sha256 <code>{_e(a.audit_log_sha256)}</code>)" if a.audit_log_sha256 else ""
         audit_line = f"<p><strong>Audit log:</strong> <code>{_e(a.audit_log_path)}</code>{sha}</p>"
 
