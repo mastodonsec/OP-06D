@@ -24,8 +24,10 @@ without IPv6, its bridge holding no address, with ospd-openvas (at
 gateway adds NET_ADMIN only and turns IPv6 off; that the egress probe
 shares ospd-openvas's network namespace with no capability; and that gvmd
 is on no network at all. It then runs lab/greenbone/isolation_probe.py
-inside ospd-openvas (that image has no ping, curl or nc: the probe is
-Python only), which needs no OP-06D run's allowlist on the gateway. Without
+inside ospd-openvas as root (that image has no ping, curl or nc: the probe
+is Python only), which needs no OP-06D run's allowlist on the gateway. The
+probe repeats its outbound attempts with a default route forced via the
+gateway, added and removed again with ospd-openvas's NET_ADMIN. Without
 --greenbone, a Greenbone container on the lab network is a FAIL like any
 other extra member.
 
@@ -399,7 +401,7 @@ def greenbone_probe(report: Report, ospd: str, run: Runner) -> None:
         report.say(f"INCONCLUSIVE  cannot read {GREENBONE_PROBE} ({exc})")
         report.inconclusive = True
         return
-    cp = run(["docker", "exec", ospd, "python3", "-c", source, GREENBONE_SCANNER_IP], 300)
+    cp = run(["docker", "exec", "-u", "0", ospd, "python3", "-c", source, GREENBONE_SCANNER_IP], 300)
     for line in (cp.stdout or "").splitlines():
         report.say(line)
     if cp.returncode == 2:

@@ -684,6 +684,15 @@ stand-in must be rejected by the gateway, and the stand-ins, the lab's targets, 
 scanner, the gateway's lab address, the Docker host, the internet and name lookups must
 all be blocked. Run it while no OP-06D run is active, so the gateway holds no list.
 
+The probe then forces a default route via the gateway (172.31.78.2) inside
+ospd-openvas's network namespace, with the NET_ADMIN capability ospd-openvas holds,
+repeats the outbound attempts (the internet, the lab's targets including DVWA's real
+address, the scanner, the gateway's lab address, the Docker host and IPv6) and removes
+the route again, also when an attempt fails. Every attempt must be rejected by the
+gateway or blocked, never connected. This proves that a VT that changes ospd-openvas's
+routes still can't get out: ospd-openvas's only path leads to the gateway, and the
+gateway forwards nothing without a loaded list.
+
 bash (Kali):
 
 ```bash
@@ -698,11 +707,16 @@ RESULT: PASS - lab isolation confirmed (host-side, from inside the scanner and f
 
 Inside ospd-openvas the probe prints `ok    control rejected by the gateway:` for
 `172.31.78.2:80` and `172.31.78.200:80`, then `PASS  blocked, as expected:` for every
-outbound attempt.
+outbound attempt. In the forced-route phase it prints
+`ok    default route via 172.31.78.2 dev eth0 added`, `PASS  blocked, as expected:`
+for every attempt (each ending `default route via the gateway`) and
+`ok    forced default route removed`.
 
 Only PASS lets you go on. `INCONCLUSIVE` usually means a container is still starting:
-wait and run it again; `control got no answer` means the egress gateway is not running.
-On `FAIL`, tear down Greenbone and the lab (9j) and don't scan.
+wait and run it again; `control got no answer` means the egress gateway is not running;
+`the forced-route phase did not run` means the route could not be added. On `FAIL`,
+tear down Greenbone and the lab (9j) and don't scan. If the probe reports that it
+cannot remove the forced default route, restart ospd-openvas before anything else.
 
 ### 9f. Wait until OpenVAS is ready
 

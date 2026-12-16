@@ -428,7 +428,8 @@ address are scanned as one (see `name_and_ip` under
 [Engagement file](#engagement-file)). nuclei uses the image's pinned template set.
 When the engagement file enables OpenVAS (`tool_options.openvas`), the plan adds an
 OpenVAS scan of each in-scope address on the open TCP ports nmap found there, after
-nuclei, and asks for approval before each one
+nuclei. OpenVAS has no packets-per-second cap, so its actions run only when the
+engagement file pre-approves them in `intensity.allow_uncapped`, with no prompt
 ([docs/openvas-tool.md](docs/openvas-tool.md)); otherwise OpenVAS is not in the plan.
 
 While it runs, it prints a live activity stream: one time-stamped line per event, built

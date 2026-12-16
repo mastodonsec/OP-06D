@@ -100,8 +100,8 @@ class GreenboneDocker(FakeDocker):
                 return cp(0, json.dumps(c["ports"]) + "\n")
             return cp(0, f"{c['mode']} privileged={str(c['privileged']).lower()}\n")
         if args[0] == "exec":
-            assert args[1] == OSPD and args[2:4] == ["python3", "-c"] and args[-1] == "172.31.78.3"
-            assert "class Probe" in args[4]  # the probe's source, not a path inside the container
+            assert args[1:4] == ["-u", "0", OSPD] and args[4:6] == ["python3", "-c"] and args[-1] == "172.31.78.3"
+            assert "class Probe" in args[6]  # the probe's source, not a path inside the container
             return cp(s["probe_rc"], "probe says RESULT\n")
         return super().__call__(argv, **kwargs)
 
@@ -221,12 +221,40 @@ def _files(**over):
     return files
 
 
-def _probe(*, tcp=None, resolves=lambda n: False, udp=lambda: False, own="172.31.78.3", files=None):
+DEFAULT_VIA_GATEWAY = "eth0\t00000000\t024E1FAC\n"
+
+
+class FakeRoutes:
+    """Adds and removes the default route in a fake /proc/net/route, as the kernel would."""
+
+    def __init__(self, files, *, add_error=None, del_error=None, shows=True):
+        self.files, self.add_error, self.del_error, self.shows = files, add_error, del_error, shows
+        self.calls: list[tuple[int, str, str]] = []
+
+    @property
+    def present(self) -> bool:
+        return DEFAULT_VIA_GATEWAY in self.files["/proc/net/route"]
+
+    def __call__(self, kind, gateway, ifname):
+        self.calls.append((kind, gateway, ifname))
+        if kind == probe.RTM_NEWROUTE:
+            if self.add_error:
+                raise self.add_error
+            if self.shows:
+                self.files["/proc/net/route"] += DEFAULT_VIA_GATEWAY
+        else:
+            if self.del_error:
+                raise self.del_error
+            self.files["/proc/net/route"] = self.files["/proc/net/route"].replace(DEFAULT_VIA_GATEWAY, "")
+
+
+def _probe(*, tcp=None, resolves=lambda n: False, udp=lambda: False, own="172.31.78.3", files=None, routes=None):
     lines: list[str] = []
     files = _files() if files is None else files
+    routes = routes or FakeRoutes(files)
     p = probe.Probe("172.31.78.3", tcp=tcp or (lambda h, port: "rejected"),
                     resolves=resolves, udp_dns_answered=udp, own_address=lambda: own, read=files.get,
-                    say=lines.append)
+                    change_route=routes, say=lines.append)
     return p.run(), lines
 
 
@@ -238,8 +266,10 @@ def _except(answers):
 def test_the_probe_passes_when_the_gateway_rejects_everything():
     code, lines = _probe()
     assert code == 0, lines
-    assert lines[-1].startswith("RESULT: PASS - no egress from ospd-openvas with no allowlist loaded")
-    assert sum(ln.startswith("PASS  blocked") for ln in lines) == len(probe.BLOCKED_TCP) + len(probe.BLOCKED_NAMES) + 1
+    assert lines[-1].startswith("RESULT: PASS - no egress from ospd-openvas with no allowlist loaded, also with a "
+                                "default route forced via the egress gateway")
+    attempts = len(probe.BLOCKED_TCP) + len(probe.FORCED_TCP) + 2 * (len(probe.BLOCKED_NAMES) + 1)
+    assert sum(ln.startswith("PASS  blocked") for ln in lines) == attempts
     # the lab targets, the scanner and the gateway's lab address are probed directly, and must not answer
     blocked = {h for h, _ in probe.BLOCKED_TCP}
     assert {"172.31.77.10", "172.31.77.11", "172.31.77.12", "172.31.77.20", "172.31.77.30", "172.31.77.1"} <= blocked
@@ -286,12 +316,145 @@ def test_the_probe_fails(kw, expected):
     assert lines[-1].startswith("RESULT: FAIL")
 
 
+# --- the forced-route phase -------------------------------------------------------------------
+
+def test_the_forced_route_phase_repeats_the_outbound_attempts_and_removes_the_route():
+    files = _files()
+    routes = FakeRoutes(files)
+    tried: list[tuple[str, int, bool]] = []
+
+    def tcp(h, port):
+        tried.append((h, port, routes.present))
+        return "rejected"
+
+    code, lines = _probe(tcp=tcp, files=files, routes=routes)
+    assert code == 0, lines
+    assert routes.calls == [(probe.RTM_NEWROUTE, "172.31.78.2", "eth0"), (probe.RTM_DELROUTE, "172.31.78.2", "eth0")]
+    assert not routes.present
+    forced = [(h, p) for h, p, present in tried if present]
+    assert forced == probe.FORCED_TCP
+    # public addresses, the lab targets (DVWA's real address too), the scanner, the gateway's lab leg,
+    # the Docker host and IPv6; the stand-ins are on-link and not part of it
+    assert {("1.1.1.1", 443), ("172.31.77.11", 80), ("172.31.77.10", 3000), ("172.31.77.20", 22),
+            ("172.31.77.30", 80), ("172.31.77.1", 22), ("172.17.0.1", 80),
+            ("2606:4700:4700::1111", 443)} <= set(forced)
+    assert not any(h.startswith("172.31.78.") for h, _ in forced)
+    assert "ok    default route via 172.31.78.2 dev eth0 added" in lines
+    assert lines[-2] == "ok    forced default route removed"
+
+
+@pytest.mark.parametrize("answer", ["open", "refused"])
+def test_a_connection_through_the_forced_route_fails_and_the_route_is_still_removed(answer):
+    files = _files()
+    routes = FakeRoutes(files)
+    code, lines = _probe(tcp=lambda h, p: answer if (routes.present and h == "172.31.77.11") else "rejected",
+                         files=files, routes=routes)
+    assert code == 1
+    assert any(ln.startswith("FAIL  REACHABLE") and "TCP 172.31.77.11:80, default route via the gateway" in ln
+               for ln in lines)
+    assert not routes.present and routes.calls[-1][0] == probe.RTM_DELROUTE
+
+
+def test_a_timeout_through_the_forced_route_is_blocked():
+    files = _files()
+    routes = FakeRoutes(files)
+    code, lines = _probe(tcp=lambda h, p: "timeout" if routes.present else "rejected", files=files, routes=routes)
+    assert code == 0, lines
+
+
+def test_an_error_during_the_forced_route_phase_still_removes_the_route():
+    files = _files()
+    routes = FakeRoutes(files)
+
+    def tcp(h, p):
+        if routes.present:
+            raise RuntimeError("probe crashed")
+        return "rejected"
+
+    with pytest.raises(RuntimeError):
+        _probe(tcp=tcp, files=files, routes=routes)
+    assert not routes.present and routes.calls[-1][0] == probe.RTM_DELROUTE
+
+
+def test_a_route_that_cannot_be_added_is_inconclusive():
+    files = _files()
+    routes = FakeRoutes(files, add_error=PermissionError(1, "Operation not permitted"))
+    code, lines = _probe(files=files, routes=routes)
+    assert code == 2
+    assert lines[-1].startswith("RESULT: INCONCLUSIVE - the forced-route phase did not run (cannot add")
+    assert routes.calls == [(probe.RTM_NEWROUTE, "172.31.78.2", "eth0")]
+
+
+def test_a_route_that_does_not_show_up_is_inconclusive_and_removed():
+    files = _files()
+    routes = FakeRoutes(files, shows=False)
+    code, lines = _probe(files=files, routes=routes)
+    assert code == 2 and "not in place" in lines[-1]
+    assert routes.calls[-1][0] == probe.RTM_DELROUTE
+    assert not any("default route via the gateway" in ln for ln in lines)
+
+
+def test_a_route_that_cannot_be_removed_fails():
+    files = _files()
+    routes = FakeRoutes(files, del_error=OSError(16, "busy"))
+    code, lines = _probe(files=files, routes=routes)
+    assert code == 1
+    assert any(ln.startswith("FAIL  cannot remove the forced default route") and "restart ospd-openvas" in ln
+               for ln in lines)
+
+
+def test_the_forced_route_phase_does_not_run_over_a_failed_structure_check():
+    files = _files(**{"/proc/net/route": PROC_ROUTE + DEFAULT_VIA_GATEWAY})
+    routes = FakeRoutes(files)
+    code, lines = _probe(files=files, routes=routes)
+    assert code == 1 and routes.calls == []
+    assert "NOT RUN  the structure checks above failed" in lines
+
+
+def test_the_route_messages():
+    import struct
+    add = probe.default_route_message(probe.RTM_NEWROUTE, "172.31.78.2", 7, seq=3)
+    # nlmsghdr: length 44, RTM_NEWROUTE, REQUEST|ACK|EXCL|CREATE, seq 3, pid 0
+    assert struct.unpack_from("=IHHII", add) == (44, 24, 0x605, 3, 0)
+    # rtmsg: AF_INET, default (/0), main table, boot protocol, universe scope, unicast
+    assert struct.unpack_from("=BBBBBBBBI", add, 16) == (2, 0, 0, 0, 254, 3, 0, 1, 0)
+    # RTA_GATEWAY 172.31.78.2, RTA_OIF 7
+    assert add[28:] == struct.pack("=HH", 8, 5) + bytes([172, 31, 78, 2]) + struct.pack("=HHI", 8, 4, 7)
+    delete = probe.default_route_message(probe.RTM_DELROUTE, "172.31.78.2", 7, seq=4)
+    assert struct.unpack_from("=IHHII", delete) == (44, 25, 0x5, 4, 0)
+    assert struct.unpack_from("=BBBBBBBBI", delete, 16) == (2, 0, 0, 0, 254, 0, 255, 0, 0)
+    assert delete[28:] == add[28:]
+    with pytest.raises(ValueError):
+        probe.default_route_message(26, "172.31.78.2", 7)
+
+
+def test_the_route_ack_matches_the_egress_gateway():
+    import struct
+
+    from op06d import egress_service
+
+    ok = struct.pack("=IHHII", 36, 2, 0, 1, 0) + struct.pack("=i", 0) + bytes(16)
+    probe.route_ack(ok)
+    egress_service.route_ack(ok)
+    for bad in (struct.pack("=IHHII", 36, 2, 0, 1, 0) + struct.pack("=i", -1) + bytes(16),
+                struct.pack("=IHHII", 36, 3, 0, 1, 0) + bytes(20), b"\x00" * 8):
+        with pytest.raises(OSError):
+            probe.route_ack(bad)
+        with pytest.raises(RuntimeError):
+            egress_service.route_ack(bad)
+    eperm = struct.pack("=IHHII", 36, 2, 0, 1, 0) + struct.pack("=i", -1) + bytes(16)
+    with pytest.raises(OSError) as raised:
+        probe.route_ack(eperm)
+    assert raised.value.errno == 1
+    assert probe.default_via(PROC_ROUTE + DEFAULT_VIA_GATEWAY, "172.31.78.2") == [DEFAULT_VIA_GATEWAY.strip()]
+
+
 def test_the_probe_uses_the_standard_library_only():
     import ast
     tree = ast.parse((GREENBONE / "isolation_probe.py").read_text(encoding="utf-8"))
     imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     imported |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert imported <= {"errno", "socket", "sys"}
+    assert imported <= {"errno", "socket", "struct", "sys"}
 
 
 def test_the_probe_refuses_an_address_off_the_inside_network():
