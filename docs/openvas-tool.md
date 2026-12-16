@@ -15,6 +15,9 @@ the feed data on top). OP-06D drives Greenbone's manager, gvmd, over GMP on its
 Unix socket, with python-gvm. gvmd's scanner, ospd-openvas, sends the scan's
 packets.
 
+ospd-openvas sends packets only through the OP-06D egress gateway, and only to
+the addresses the run scans ([Egress gateway](#egress-gateway)).
+
 It is a long-running remote tool ([long-running-tools.md](long-running-tools.md)):
 the scan runs for minutes to hours on gvmd, OP-06D polls it, stops it before
 the authorization window ends, and stops it again after a crash with
@@ -46,6 +49,8 @@ tool_options:
     gmp_socket: /run/gvmd/gvmd.sock          # gvmd's Unix socket, as the OP-06D container sees it
     credential: openvas                      # the tool_credentials entry above
     gmp_username: admin                      # optional, default admin
+    egress_gateway_socket: /run/op06d-egress/gateway.sock   # the egress gateway's control socket
+    egress_probe_socket: /run/op06d-egress/probe.sock       # the egress probe's socket
 ```
 
 | Option | Rule |
@@ -53,6 +58,8 @@ tool_options:
 | `gmp_socket` | required; an absolute path |
 | `credential` | required; must be `openvas`, and `tool_credentials.openvas` must be present |
 | `gmp_username` | optional, default `admin`; 1-64 characters of `A-Z a-z 0-9 . _ @ -` |
+| `egress_gateway_socket` | an absolute path; without it every OpenVAS action is refused (`egress_not_configured`) |
+| `egress_probe_socket` | an absolute path, not the gateway's; without it every OpenVAS action is refused (`egress_not_configured`) |
 
 Any other key, or a bad value, fails the load with
 `tool_options.openvas: <why>`. A `file:` credential must be mode 0600 on Linux.
@@ -60,9 +67,10 @@ Any other key, or a bad value, fails the load with
 Without `tool_options.openvas`, nothing changes: the plan, its `plan_sha256`,
 the plan line and the counts are the same as without the plugin.
 
-The OP-06D container needs gvmd's socket mounted, for example
-`-v greenbone-community-edition_gvmd_socket_vol:/run/gvmd:ro` with Greenbone's
-compose file ([container.md](container.md#openvas-greenbone)). The image
+The OP-06D container needs gvmd's socket and the egress sockets mounted, for
+example `-v greenbone-community-edition_gvmd_socket_vol:/run/gvmd:ro` and
+`-v op06d-egress-socket:/run/op06d-egress:ro` with Greenbone's compose file and
+OP-06D's overlay ([container.md](container.md#openvas-greenbone)). The image
 includes python-gvm; from source, install the `openvas` extra
 (`uv sync --extra openvas`).
 
@@ -82,6 +90,85 @@ plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
   action is refused as `deny: no_open_ports: ...` before the gate, and the
   report lists it under `openvas_not_run`.
 - It is never offered to the LLM planner (`fixed_plan_only`).
+
+## Egress gateway
+
+OP-06D's gate decides which addresses OpenVAS may scan; the egress gateway
+makes sure ospd-openvas's packets cannot go anywhere else. The overlay
+[`docker/openvas-egress.yaml`](../docker/openvas-egress.yaml), applied on top
+of Greenbone's compose file, sets it up:
+
+| Container | Network | What it does |
+|---|---|---|
+| ospd-openvas | `op06d-egress-inside` only, at 172.31.78.3, IPv6 off | sends OpenVAS's packets; it reaches gvmd, redis and the feed data through Unix-socket volumes |
+| `op06d-egress-gateway` | `op06d-egress-inside` at 172.31.78.2, and `op06d-egress-outside`, the network scans start from | `op06d egress-gateway`, from the OP-06D image; NET_ADMIN only |
+| `op06d-egress-probe` | ospd-openvas's network namespace | `op06d egress-probe`, from the OP-06D image; one TCP connect per request; no capability |
+| gvmd | none | reached only through its socket |
+
+`op06d-egress-inside` (172.31.78.0/24) is a Docker internal network: Docker
+forwards nothing from it to any other network, and ospd-openvas has no default
+route. Docker gives containers addresses only from 172.31.78.0/28. The gateway
+answers for the rest of the upper half, the stand-in pool 172.31.78.128/25.
+
+**Stand-ins.** While a run's allowlist is loaded, each address its OpenVAS
+actions scan has a stand-in address from the pool. The gateway translates the
+stand-in 1:1 to the real address and sends the packet out of its outside leg,
+masqueraded. gvmd's target is the stand-in. Everything else from
+ospd-openvas is rejected with ICMP administratively prohibited (a TCP connect
+sees `No route to host`): a stand-in not on the list, the gateway's own
+address, and any other address on the inside network. Real addresses outside
+it are dropped by Docker. With no list there are no stand-ins, so nothing
+leaves. The gateway has no ICMP rate limit, so every rejection is answered. It
+sends no DNS and no IPv6, and accepts nothing addressed to itself.
+
+**The allowlist.** At run open, after the gate has pinned every hostname, the
+run takes the addresses of its OpenVAS actions: the pinned address of a
+hostname, or the IP itself. It gives each the next free stand-in of the pool
+in address order and loads the mapping on the gateway, with the engagement's
+window end as its expiry. The gateway clears the list itself at that time.
+The run clears it when it closes, on every exit path, EXIT at the brief
+included. `op06d runs --close <run_id>` clears the list of a run whose process
+died when the gateway still holds it. The gateway holds one run's list at a
+time: another run's load is refused until that list is cleared or expires.
+
+**The check at the brief.** Before the brief, the probe makes one TCP connect
+to port 80 from ospd-openvas's network namespace to each of:
+
+| Probe | Address | Must be |
+|---|---|---|
+| `stand_in` | a stand-in not on the list | rejected by the gateway |
+| `gateway` | the gateway's inside address | rejected by the gateway |
+| `public` | 1.1.1.1 | blocked |
+| `neighbour` | for each scanned address, the lowest address of its /24 that is not in scope | blocked |
+| `gateway_outside` | the gateway's outside address | blocked |
+| `host` | the Docker host, as seen from the outside leg | blocked |
+| `target` | each scanned address, directly | blocked |
+
+Blocked is rejected or no answer. The verdict is `PASS` when every probe is
+as it must be, `FAIL` when any connects or is reset, and `INCONCLUSIVE`
+otherwise: a probe that could not run, or no answer on the inside network
+(no gateway answered). Nothing reaches a target here: the direct connect to
+a scanned address cannot leave the inside network.
+
+**The check per address.** After RUN NOW, when an OpenVAS action on an
+address has passed the gate, the probe makes one TCP connect to the
+address's stand-in, on the first open TCP port nmap found on it in this run,
+once per address per run. Connected or reset is `PASS`, rejected `FAIL`, no
+answer `INCONCLUSIVE`.
+
+**Refusals.** An OpenVAS action is refused, and the report lists it under
+`openvas_not_run`, when:
+
+| Code | When |
+|---|---|
+| `egress_not_configured` | `tool_options.openvas` names no `egress_gateway_socket` or no `egress_probe_socket` |
+| `egress_gateway_unavailable` | the gateway did not answer, refused the list, or answered for another list than the one sent |
+| `egress_allowlist_mismatch` | the gateway's active list is not this run's (run id and SHA-256), or the address has no stand-in |
+| `egress_check_failed` | the check at the brief is `FAIL`, or the address's own check is `FAIL` |
+| `egress_check_inconclusive` | the check at the brief is `INCONCLUSIVE`, or the address's own check is `INCONCLUSIVE` or found no open port |
+
+The gateway's list is asked for before each OpenVAS action. Other tools run
+whatever the gateway's state.
 
 ## Readiness
 
@@ -110,7 +197,7 @@ For one action:
 | Object | Settings |
 |---|---|
 | Port list | exactly the open TCP ports, `T:22,80,...` |
-| Target | exactly the pinned address; alive test `Consider Alive` (no ping first); reverse lookups off; port list above |
+| Target | exactly the pinned address's stand-in on the egress gateway; alive test `Consider Alive` (no ping first); reverse lookups off; port list above |
 | Task | the active tier's scan config (below), Greenbone's OpenVAS scanner, `max_hosts` and `max_checks` from the rate mapping, not added to assets |
 
 Each is named `OP-06D <address> <random id>`.
@@ -257,6 +344,13 @@ stop it again, through the same socket and credential. Its answers are
 
 ## Results and findings
 
+- Every result is mapped back to the pinned address before OP-06D keeps it:
+  its host, and the stand-in wherever its text names it. A result whose text
+  shows the gateway's inside address, such as a traceroute, starts with
+  `Seen through the OP-06D egress gateway (<address>).` and marks the address
+  where it appears. The evidence store, the report, the gate and the audit
+  log name real addresses only; the mapping is in the allowlist's audit
+  entries.
 - Results are read with a QoD (quality of detection) of 70 or more,
   Greenbone's default filter. Lower ones are not reported; after the scan,
   one more `get_results` (QoD 0 and up, one row, no details) counts them. If
@@ -302,7 +396,10 @@ stop it again, through the same socket and credential. Its answers are
 - the QoD threshold, how many results below it were not reported, and the
   severity bands;
 - the Greenbone Community Feed's ODbL notice, and the CERT-Bund and DFN-CERT
-  notices when a finding carries their advisories.
+  notices when a finding carries their advisories;
+- the egress gateway: the allowlisted addresses, the list's SHA-256 and expiry
+  and what happened to it at close; the check at the brief, with its verdict
+  and each probe's result; and each address's own check.
 
 **Assessment coverage**, per action:
 
@@ -350,7 +447,7 @@ references. The report merges duplicates with the bundled rule file
 |---|---|
 | `openvas_rate_not_capped` | any OpenVAS scan ran: the request rate was not capped, only `max_hosts` and `max_checks` |
 | `openvas_may_disrupt` | any OpenVAS scan ran: its checks can exhaust or crash fragile services |
-| `openvas_not_run` | refused before it ran (no open ports, `max_rps` below 10, or not listed in `intensity.allow_uncapped`), or the scan never started: gvmd not ready, no connection or login, a GMP call refused, or a same-named config that fails the check; the entry has gvmd's answer |
+| `openvas_not_run` | refused before it ran (no open ports, `max_rps` below 10, not listed in `intensity.allow_uncapped`, or an egress refusal), or the scan never started: gvmd not ready, no connection or login, a GMP call refused, or a same-named config that fails the check; the entry has gvmd's answer |
 | `openvas_failed` | the scan failed after it started; the entry has the error, and the results read before it are kept and marked partial |
 | `openvas_stop_not_confirmed` | a stop gvmd did not confirm; the scan may still be running |
 | `openvas_results_truncated` | more than 1,000 results |
@@ -366,7 +463,17 @@ the ports, the alive test, the QoD threshold and the limits), `scan_progress`,
 `scan_stopped` or `scan_finished` (with `facts`: `results_total`, the
 results with a QoD of 70 or more, and `results_below_qod`, the number below,
 or `not counted`), then `action_executed`, then
-`scan_cleanup`. The GMP password never appears in the audit log, the evidence
+`scan_cleanup`.
+
+The egress events, with tool `egress_gateway` or `egress_probe`:
+
+| Event | When | Parameters |
+|---|---|---|
+| `egress_allowlist_loaded` | at run open; `allowed` false when the list was not loaded | `addresses`, `map` (stand-in to address), `sha256`, `expires`, `stand_ins` (the pool), `socket`, and `error` when it failed |
+| `egress_check` | at the brief (`phase: brief`), and once per address after RUN NOW (`phase: in_scope`, with the action's target and iteration) | `verdict`, `probes` (label, address, port, result, detail, what it must be), `socket` |
+| `egress_allowlist_cleared` | at run close, and from `op06d runs --close` (`by: runs --close`) | `sha256`, `map`, `cleared`, `socket` |
+
+The GMP password never appears in the audit log, the evidence
 store, the report, the activity stream or an error: the log records the
 credential's `ref` only, and the endpoint as `gmp:<user>@unix:<socket path>`.
 
@@ -388,3 +495,5 @@ DFN-CERT notices when their advisories appear. [NOTICE](../NOTICE) lists them.
   target, so local security checks do not run.
 - **gvmd must be reachable on the host.** OP-06D reaches gvmd only through its
   Unix socket; a remote gvmd over TLS or SSH is not supported.
+- **IPv4 only, at most 125 addresses per run.** The stand-in pool holds 126
+  addresses, and one stays unlisted for the check.

@@ -111,13 +111,22 @@ def test_pinned_snapshot_reflects_resolved_hosts_only():
 
 # --- structure: resolve.py is the only place DNS happens --------------------
 
+# Modules that import socket for something other than DNS: the OpenVAS egress
+# gateway's Unix-socket client (egress.py) and the gateway and probe services
+# (egress_service.py), whose one TCP connect goes to an IP literal.
+# test_socket_importers_other_than_resolve_py_never_resolve_a_name holds them to it.
+SOCKET_WITHOUT_DNS = frozenset({"egress.py", "egress_service.py"})
+NAME_RESOLUTION = frozenset({"getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo",
+                             "getfqdn", "create_connection"})
+
+
 def test_nothing_outside_resolve_py_imports_socket():
     """``resolve.py`` is the only module allowed to perform DNS. If another
     module starts importing ``socket``, it can do its own, unaudited,
     un-pinned resolution - exactly the DNS-rebinding gap this module exists to close."""
     offenders = []
     for path in SRC.glob("*.py"):
-        if path.name == "resolve.py":
+        if path.name == "resolve.py" or path.name in SOCKET_WITHOUT_DNS:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -126,6 +135,15 @@ def test_nothing_outside_resolve_py_imports_socket():
             if isinstance(node, ast.ImportFrom) and node.module == "socket":
                 offenders.append(path.name)
     assert offenders == []
+
+
+def test_socket_importers_other_than_resolve_py_never_resolve_a_name():
+    for name in sorted(SOCKET_WITHOUT_DNS):
+        tree = ast.parse((SRC / name).read_text(encoding="utf-8"))
+        used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        used |= {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "socket"
+                 for a in n.names}
+        assert not used & NAME_RESOLUTION, (name, used & NAME_RESOLUTION)
 
 
 def test_only_gate_and_scope_import_op06d_resolve():

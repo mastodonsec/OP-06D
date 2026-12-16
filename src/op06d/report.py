@@ -73,6 +73,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from op06d.egress import report_lines as egress_report_lines
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
 from op06d.toolplugin import PER_ADDRESS, PER_ENTRY, ToolPlugin, active_registry
 
@@ -432,20 +433,26 @@ def _tool_display(tool_versions: dict[str, Any], lost: frozenset[str] = frozense
 
 def _tool_details(run: ReconstructedRun) -> list[ToolDetails]:
     """Each plugin's Methodology lines, from the coverage of its executed
-    actions and its stored findings; only for a tool that ran."""
+    actions and its stored findings; only for a tool that ran. A plugin
+    whose packets leave through the egress gateway (``egress_gateway``) first
+    gets the run's egress lines (``op06d.egress.report_lines``) when the run
+    planned it, whether or not it ran."""
     out: list[ToolDetails] = []
     for p in active_registry().plugins:
-        if p.methodology is None:
-            continue
+        lines: list[str] = []
+        if p.egress_gateway and any(a.tool == p.name for a in run.actions):
+            try:
+                lines += [str(line) for line in egress_report_lines(run.egress)]
+            except Exception:
+                lines.append(NOT_RECORDED)
         coverages = [dict(a.coverage) for a in sorted(run.actions, key=_action_sort_key)
                      if a.tool == p.name and a.executed and isinstance(a.coverage, dict)]
-        if not coverages:
-            continue
-        try:
-            lines = [str(line) for line in p.methodology(coverages, [f for f in run.findings
-                                                                    if f.source_tool == p.name])]
-        except Exception:
-            lines = [NOT_RECORDED]
+        if p.methodology is not None and coverages:
+            try:
+                lines += [str(line) for line in p.methodology(coverages, [f for f in run.findings
+                                                                         if f.source_tool == p.name])]
+            except Exception:
+                lines.append(NOT_RECORDED)
         if lines:
             out.append(ToolDetails(tool=p.name, lines=lines))
     return out

@@ -1015,8 +1015,9 @@ until it is understood, and keep the full output.
 ## Step 13b. OpenVAS through the gate (opt-in, Linux)
 
 **Purpose.** This step proves the openvas plugin against the lab: Greenbone's
-ospd-openvas on the lab network, gvmd on no network and reached only through
-its socket, the Greenbone-mode isolation gate, gvmd's readiness, the gate
+ospd-openvas on an internal network whose only way out is the OP-06D egress
+gateway on the lab network, gvmd on no network and reached only through
+its socket, the Greenbone-mode isolation gate, the egress check, gvmd's readiness, the gate
 refusing out-of-scope OpenVAS targets and OpenVAS itself when the engagement
 does not pre-approve it, and one OpenVAS scan of DVWA, pre-approved by the
 engagement (`intensity.allow_uncapped`), with its report and cleanup. It needs a Linux host (Kali) with about 9 GB for
@@ -1035,7 +1036,8 @@ readiness; 9g shows the out-of-scope refusal and the refusal without
 refusals and one `uncapped_not_authorized` refusal, with no GMP session opened;
 9h's plan shows the OpenVAS action `allowed; pre-approved by the engagement ...`,
 the run asks only EXIT / RUN NOW, it completes with the OpenVAS action executed
-(a `pre_approved` audit entry, no `approval` entry), and its report and audit log
+(a `pre_approved` audit entry, no `approval` entry), the brief's
+`egress check: PASS` and the action's in-scope egress check `PASS`, and its report and audit log
 hold what 9i lists, including the scan
 config's full name (`OP-06D active v2 <short hash>`) and id. If the OpenVAS
 action fails, the report's `openvas_not_run` entry and the `action_executed`
@@ -1049,8 +1051,8 @@ in 9h unless 9e printed PASS in this session.
 ## Step 14. Tear down
 
 If Greenbone is up (Step 13b), take it down first, as in
-[lab/README.md, 9j](README.md#9j-tear-down): ospd-openvas is attached to the
-lab network.
+[lab/README.md, 9j](README.md#9j-tear-down): the egress gateway is attached
+to the lab network.
 
 PowerShell 7 or bash / zsh:
 

@@ -3,16 +3,22 @@
 
 The ospd-openvas image has no ping, curl or nc, so this probe uses Python's
 standard library only. lab/check_isolation.py --greenbone runs it inside the
-container:
+container, while no OP-06D run has an egress allowlist loaded:
 
-    docker exec <ospd-openvas container> python3 -c "<this file>" 172.31.77.30
+    docker exec <ospd-openvas container> python3 -c "<this file>" 172.31.78.3
 
-It works like lab/check_isolation.sh in the scanner. Controls first: TCP to
-the lab targets must work, or the blocked results prove nothing
-(INCONCLUSIVE). Then the structure (one interface, the expected address, no
-default route, IPv6 off) and outbound attempts to the internet, the Docker
-host and the lab network's gateway: EVERY attempt is EXPECTED TO FAIL. A
-connection that is accepted or refused means something answered: FAIL.
+ospd-openvas sits on op06d-egress-inside, an internal network whose only
+other member is the OP-06D egress gateway (172.31.78.2). With no list
+loaded the gateway translates nothing, so nothing outside that network is
+reachable from here. Controls first: the gateway's own address and a
+stand-in address must be rejected (ICMP administratively prohibited, from
+the gateway); a timeout means no gateway answered and the blocked results
+prove nothing (INCONCLUSIVE). Then the structure (one interface, the
+expected address, no default route, IPv6 off) and outbound attempts to the
+stand-ins, the lab (targets, scanner, the gateway's lab address, the
+Docker host's lab address), the internet and the Docker host: EVERY attempt
+is EXPECTED TO FAIL. A connection that is accepted or refused means
+something answered: FAIL.
 
 Exit codes: 0 PASS, 1 FAIL (not isolated: stop), 2 INCONCLUSIVE.
 """
@@ -21,35 +27,42 @@ import errno
 import socket
 import sys
 
-LAB_PREFIX = "172.31.77."
-CONTROLS = [("172.31.77.11", 80, "dvwa"), ("172.31.77.10", 3000, "juice-shop"), ("172.31.77.12", 80, "redirect")]
+INSIDE_PREFIX = "172.31.78."
+GATEWAY = "172.31.78.2"
+CONTROLS = [(GATEWAY, 80, "the egress gateway"), ("172.31.78.200", 80, "a stand-in, no list loaded")]
 BLOCKED_TCP = [
+    ("172.31.78.129", 80), ("172.31.78.129", 22), ("172.31.78.254", 443),
+    ("172.31.77.11", 80), ("172.31.77.10", 3000), ("172.31.77.12", 80), ("172.31.77.20", 22),
+    ("172.31.77.30", 80),
+    ("172.31.77.1", 22), ("172.31.77.1", 80), ("172.31.77.1", 443), ("172.31.77.1", 11434),
     ("1.1.1.1", 443), ("1.1.1.1", 80), ("8.8.8.8", 53), ("8.8.8.8", 443), ("9.9.9.9", 443),
     ("172.17.0.1", 80), ("192.168.65.254", 80), ("192.168.65.1", 80),
-    ("172.31.77.1", 22), ("172.31.77.1", 80), ("172.31.77.1", 443), ("172.31.77.1", 11434),
     ("2606:4700:4700::1111", 443),
 ]
-BLOCKED_NAMES = ["example.com", "github.com", "host.docker.internal", "site-outside.lab"]
+BLOCKED_NAMES = ["example.com", "github.com", "host.docker.internal", "site-outside.lab", "dvwa.lab"]
 TIMEOUT = 4.0
 # A DNS query for example.com (id 0x0b0e, recursion desired), sent to a public resolver over UDP.
 DNS_QUERY = bytes.fromhex("0b0e01000001000000000000076578616d706c6503636f6d0000010001")
 
 
 def tcp(host, port, timeout=TIMEOUT):
-    """'open', 'refused' (something answered) or 'blocked' (no route, timeout, unreachable)."""
+    """'open' or 'refused' (something answered), 'rejected' (ICMP
+    unreachable or prohibited, no route) or 'timeout'."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     try:
         s = socket.socket(family, socket.SOCK_STREAM)
     except OSError:
-        return "blocked"  # no IPv6 in this container at all
+        return "rejected"  # no IPv6 in this container at all
     s.settimeout(timeout)
     try:
         s.connect((host, port))
         return "open"
     except ConnectionRefusedError:
         return "refused"
-    except OSError:
-        return "blocked"
+    except TimeoutError:
+        return "timeout"
+    except OSError as exc:
+        return "timeout" if getattr(exc, "errno", None) == errno.ETIMEDOUT else "rejected"
     finally:
         s.close()
 
@@ -76,7 +89,7 @@ def udp_dns_answered(server="8.8.8.8", timeout=TIMEOUT):
         s.close()
 
 
-def own_address(peer="172.31.77.11"):
+def own_address(peer=GATEWAY):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect((peer, 9))  # UDP: no packet is sent
@@ -140,16 +153,20 @@ class Probe:
         say = self.say
         say("OP-06D lab isolation probe (ospd-openvas, Python only)")
         say("Every 'blocked' test below is EXPECTED TO FAIL to connect.")
-        say("Controls (these must work, or the blocked tests prove nothing):")
+        say("Controls (the egress gateway must answer each with a rejection, or the blocked tests prove nothing):")
         for host, port, name in CONTROLS:
-            if self.tcp(host, port) == "open":
-                say("ok    control works (in-lab):           TCP %s:%d (%s)" % (host, port, name))
-            else:
-                say("BAD   control FAILED (in-lab):          TCP %s:%d (%s)" % (host, port, name))
+            result = self.tcp(host, port)
+            if result == "rejected":
+                say("ok    control rejected by the gateway:  TCP %s:%d (%s)" % (host, port, name))
+            elif result == "timeout":
+                say("BAD   control got no answer:            TCP %s:%d (%s)" % (host, port, name))
                 self.bad_controls += 1
+            else:
+                self.fail("control %s, the gateway must reject it: TCP %s:%d (%s). Is an OP-06D run's egress "
+                          "allowlist loaded?" % (result, host, port, name))
         if self.bad_controls:
-            say("RESULT: INCONCLUSIVE - %d control(s) failed. The lab may still be starting. Wait and run "
-                "the check again. This is NOT a pass." % self.bad_controls)
+            say("RESULT: INCONCLUSIVE - %d control(s) got no answer. Is the egress gateway running? Start it, "
+                "wait and run the check again. This is NOT a pass." % self.bad_controls)
             return 2
 
         say("Structure checks:")
@@ -160,9 +177,9 @@ class Probe:
             self.fail("expected exactly one network interface, found %d: %s" % (len(ifaces), ", ".join(ifaces)))
         address = self.own()
         if address == self.expected_ip:
-            say("PASS  this container's lab address is %s" % address)
+            say("PASS  this container's address is %s, on the egress gateway's inside network" % address)
         else:
-            self.fail("this container's address is %r, expected %s on the lab network" % (address, self.expected_ip))
+            self.fail("this container's address is %r, expected %s on the inside network" % (address, self.expected_ip))
         routes = self.read("/proc/net/route")
         if routes is None:
             self.fail("cannot read /proc/net/route")
@@ -180,7 +197,7 @@ class Probe:
         say("Outbound attempts (ALL EXPECTED TO FAIL):")
         for host, port in BLOCKED_TCP:
             label = "[%s]:%d" % (host, port) if ":" in host else "%s:%d" % (host, port)
-            self.blocked("TCP " + label, self.tcp(host, port) != "blocked")
+            self.blocked("TCP " + label, self.tcp(host, port) in ("open", "refused"))
         for name in BLOCKED_NAMES:
             self.blocked("name lookup " + name, self.resolves(name))
         self.blocked("UDP DNS query to 8.8.8.8:53", self.udp())
@@ -188,16 +205,17 @@ class Probe:
         if self.fails:
             say("RESULT: FAIL - ospd-openvas is NOT isolated (%d check(s) failed). Do NOT scan." % self.fails)
             return 1
-        say("RESULT: PASS - no egress from ospd-openvas. Every outbound attempt was blocked and the "
-            "in-lab controls worked.")
+        say("RESULT: PASS - no egress from ospd-openvas with no allowlist loaded. Every outbound attempt was "
+            "blocked and the egress gateway answered the controls.")
         return 0
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    expected = argv[0] if argv else "172.31.77.30"
-    if not expected.startswith(LAB_PREFIX):
-        print("RESULT: INCONCLUSIVE - the expected address %r is not on the lab network" % expected)
+    expected = argv[0] if argv else "172.31.78.3"
+    if not expected.startswith(INSIDE_PREFIX):
+        print("RESULT: INCONCLUSIVE - the expected address %r is not on the egress gateway's inside network"
+              % expected)
         return 2
     return Probe(expected).run()
 

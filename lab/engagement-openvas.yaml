@@ -3,12 +3,13 @@
 # Target (see lab/docker-compose.yml):
 #   dvwa.lab / 172.31.77.11   (HTTP on 80)
 # Juice Shop (172.31.77.10) is OUT of scope: OpenVAS exhausts its memory and
-# crashes it. The OP-06D scanner (172.31.77.20) and Greenbone's ospd-openvas
-# (172.31.77.30) are OUT of scope.
+# crashes it. The OP-06D scanner (172.31.77.20) and the OP-06D egress gateway
+# (172.31.77.30, the only way out of ospd-openvas's network) are OUT of scope.
 #
 # tool_options.openvas enables the openvas plugin: without it the plan is the
-# same as lab/engagement.yaml's. gvmd's socket is mounted into the scanner by
-# lab/greenbone/scanner-gvmd-socket.yaml. The GMP password of gvmd's admin user
+# same as lab/engagement.yaml's. gvmd's socket and the egress gateway's and
+# probe's sockets are mounted into the scanner by
+# lab/greenbone/scanner-sockets.yaml. The GMP password of gvmd's admin user
 # is read from /captures/gmp-password (lab/captures/gmp-password on the host,
 # mode 0600); lab/README.md, "OpenVAS (optional)", sets it.
 #
@@ -44,4 +45,6 @@ tool_options:
   openvas:
     gmp_socket: /run/gvmd/gvmd.sock
     credential: openvas
+    egress_gateway_socket: /run/op06d-egress/gateway.sock
+    egress_probe_socket: /run/op06d-egress/probe.sock
 objective: "Lab validation: OpenVAS vulnerability scan of DVWA through the OP-06D gate"

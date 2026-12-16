@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence
 
+from op06d.egress import REFUSAL_CODES as EGRESS_REFUSAL_CODES
+
 if TYPE_CHECKING:  # annotations only: nothing here imports a tool at run time
     from op06d.engagement import Credential, Engagement, Intensity
     from op06d.remote import RecoveryRequest, RemoteHandle, RemoteRequest
@@ -211,7 +213,11 @@ class ToolPlugin:
     planned only for an engagement whose ``tool_options`` names it; it needs
     ``check_options``); ``methodology`` (``(coverages, findings) -> lines``:
     the report's Methodology lines for the tool, from the coverage facts of
-    its executed actions and its stored findings)."""
+    its executed actions and its stored findings) and ``egress_gateway``
+    (the tool's packets leave only through the OpenVAS egress gateway,
+    ``op06d.egress``: the toolbox refuses each action unless the gateway holds
+    this run's allowlist and the egress check passed, and its refusals are
+    listed under ``<name>_not_run``; needs a long-running, opt-in plugin)."""
 
     name: str
     plan_order: int
@@ -246,6 +252,7 @@ class ToolPlugin:
     check_options: Callable[[Mapping[str, Any], frozenset[str]], Mapping[str, Any]] | None = None
     opt_in: bool = False
     methodology: Callable[[list[Mapping[str, Any]], list[Any]], list[str]] | None = None
+    egress_gateway: bool = False
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.isidentifier():
@@ -262,6 +269,11 @@ class ToolPlugin:
             refusals.setdefault(RATE_BELOW_FLOOR, f"{self.name}_not_run")
             if not self.long_running.has_packet_rate_cap:
                 refusals.setdefault(UNCAPPED_NOT_AUTHORIZED, f"{self.name}_not_run")
+        if self.egress_gateway:
+            if self.long_running is None or not self.opt_in:
+                raise ValueError(f"plugin {self.name}: egress_gateway needs a long-running, opt-in plugin")
+            for code in EGRESS_REFUSAL_CODES:
+                refusals.setdefault(code, f"{self.name}_not_run")
         object.__setattr__(self, "refusal_limitations", MappingProxyType(refusals))
         for key in ("plan_steps", "toolchain_keys", "version_keys", "severity_rule_keys", "performs"):
             object.__setattr__(self, key, tuple(getattr(self, key)))

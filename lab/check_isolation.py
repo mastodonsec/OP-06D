@@ -14,14 +14,20 @@ Two groups of checks; the result is PASS only if ALL pass:
      the internet, the Docker host and neighbouring networks. EVERY attempt is
      EXPECTED TO FAIL.
 
---greenbone is for a lab with Greenbone's OpenVAS attached (lab/greenbone/).
-It accepts exactly one extra member of the lab network, Greenbone's
-ospd-openvas container, and holds it to the same host-side checks plus: its
-lab address is 172.31.77.30, its IPv6 is off, and gvmd is on no network at
-all. It then runs lab/greenbone/isolation_probe.py inside ospd-openvas (that
-image has no ping, curl or nc: the probe is Python only). Without --greenbone,
-an ospd-openvas container on the lab network is a FAIL like any other extra
-member.
+--greenbone is for a lab with Greenbone's OpenVAS behind the OP-06D egress
+gateway (lab/greenbone/openvas-egress-lab.yaml). It accepts exactly one
+extra member of the lab network, the egress gateway, at 172.31.77.30 and on
+the internal network op06d-egress-inside at 172.31.78.2, and holds it to
+the same host-side checks. It checks that op06d-egress-inside is internal,
+without IPv6, its bridge holding no address, with ospd-openvas (at
+172.31.78.3, IPv6 off) and the gateway as its only members; that the
+gateway adds NET_ADMIN only and turns IPv6 off; that the egress probe
+shares ospd-openvas's network namespace with no capability; and that gvmd
+is on no network at all. It then runs lab/greenbone/isolation_probe.py
+inside ospd-openvas (that image has no ping, curl or nc: the probe is
+Python only), which needs no OP-06D run's allowlist on the gateway. Without
+--greenbone, a Greenbone container on the lab network is a FAIL like any
+other extra member.
 
 --with-internet-control also runs a throwaway container on Docker's DEFAULT
 bridge network and shows that it CAN reach the internet (one HTTPS request to
@@ -61,8 +67,14 @@ INHIBIT_IPV4 = "com.docker.network.bridge.inhibit_ipv4"
 
 GREENBONE_PROJECT = "greenbone-community-edition"
 GREENBONE_SCANNER = "ospd-openvas"
-GREENBONE_SCANNER_IP = "172.31.77.30"
+GREENBONE_SCANNER_IP = "172.31.78.3"
 GREENBONE_GVMD = "gvmd"
+EGRESS_GATEWAY = "op06d-egress-gateway"
+EGRESS_GATEWAY_LAB_IP = "172.31.77.30"
+EGRESS_GATEWAY_INSIDE_IP = "172.31.78.2"
+EGRESS_PROBE = "op06d-egress-probe"
+EGRESS_INSIDE = "op06d-egress-inside"
+GREENBONE_SERVICES = (GREENBONE_SCANNER, GREENBONE_GVMD, EGRESS_GATEWAY, EGRESS_PROBE)
 GREENBONE_PROBE = pathlib.Path(__file__).resolve().parent / "greenbone" / "isolation_probe.py"
 IPV6_OFF = ("net.ipv6.conf.all.disable_ipv6", "net.ipv6.conf.default.disable_ipv6")
 
@@ -178,10 +190,12 @@ def running_services(project: str, run: Runner) -> dict[str, str]:
 
 
 def host_checks(report: Report, network: str, expected: list[str], running: dict[str, str], run: Runner,
-                extra: dict[str, str] | None = None) -> None:
+                extra: dict[str, str] | None = None, also_on: dict[str, str] | None = None) -> None:
     """``extra``: known members of the network from outside the lab's compose
-    file (``--greenbone``: ospd-openvas), as label -> container name."""
+    file (``--greenbone``: the egress gateway), as label -> container name;
+    ``also_on``: container name -> the one other network it must also be on."""
     extra = extra or {}
+    also_on = also_on or {}
     report.say("=== A. Host-side checks ===================================================")
 
     # A1. the network is internal
@@ -225,10 +239,14 @@ def host_checks(report: Report, network: str, expected: list[str], running: dict
     for c in containers:
         cp = run(["docker", "inspect", c, "--format", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"], 60)
         nets = (cp.stdout or "").strip() if cp.returncode == 0 else f"<inspect failed, exit {cp.returncode}>"
-        if nets == network:
+        other = also_on.get(c)
+        if other is None and nets == network:
             report.ok(f"{c} is attached only to {network}")
+        elif other is not None and sorted(nets.split()) == sorted((network, other)):
+            report.ok(f"{c} is attached only to {network} and {other}")
         else:
-            report.fail(f"{c} is attached to: {nets} (must be only {network})")
+            report.fail(f"{c} is attached to: {nets} (must be only {network}"
+                        + (f" and {other}" if other else "") + ")")
 
         cp = run(["docker", "inspect", c, "--format", "{{json .NetworkSettings.Ports}}"], 60)
         raw = (cp.stdout or "").strip()
@@ -256,30 +274,116 @@ def host_checks(report: Report, network: str, expected: list[str], running: dict
             report.ok(f"{c} network mode / privilege OK ({mode})")
 
 
-def greenbone_checks(report: Report, network: str, ospd: str, gvmd: str, run: Runner) -> None:
-    """ospd-openvas on the lab network at its fixed address with IPv6 off; gvmd on no network."""
-    report.say("")
-    report.say("=== A2. Greenbone (ospd-openvas on the lab network, gvmd on none) ===========")
-    cp = run(["docker", "inspect", ospd, "--format",
-              "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}"], 60)
-    addresses = (cp.stdout or "").split() if cp.returncode == 0 else []
-    if addresses == [f"{network}={GREENBONE_SCANNER_IP}"]:
-        report.ok(f"{ospd} is at {GREENBONE_SCANNER_IP} on {network}")
-    else:
-        report.fail(f"{ospd} must be at {GREENBONE_SCANNER_IP} on {network} only, found: "
-                    f"{' '.join(addresses) or '<inspect failed>'}")
-    cp = run(["docker", "inspect", ospd, "--format", "{{json .HostConfig.Sysctls}}"], 60)
+def _inspect(run: Runner, target: list[str], fmt: str) -> str | None:
+    cp = run(["docker", *target, "--format", fmt], 60)
+    return (cp.stdout or "").strip() if cp.returncode == 0 else None
+
+
+def _json(text: str | None) -> object:
     try:
-        sysctls = json.loads(cp.stdout or "null") if cp.returncode == 0 else None
+        return json.loads(text or "null")
     except ValueError:
-        sysctls = None
+        return None
+
+
+def _ipv6_off(report: Report, name: str, run: Runner) -> None:
+    sysctls = _json(_inspect(run, ["inspect", name], "{{json .HostConfig.Sysctls}}"))
     if isinstance(sysctls, dict) and all(str(sysctls.get(k)) == "1" for k in IPV6_OFF):
-        report.ok(f"{ospd} disables IPv6 in its network namespace")
+        report.ok(f"{name} disables IPv6 in its network namespace")
     else:
-        report.fail(f"{ospd} does not disable IPv6 ({', '.join(IPV6_OFF)} must be 1; got {sysctls!r})")
-    cp = run(["docker", "inspect", gvmd, "--format",
-              "{{.HostConfig.NetworkMode}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"], 60)
-    mode = (cp.stdout or "").split() if cp.returncode == 0 else []
+        report.fail(f"{name} does not disable IPv6 ({', '.join(IPV6_OFF)} must be 1; got {sysctls!r})")
+
+
+def _added_capabilities(run: Runner, name: str) -> list[str] | None:
+    caps = _json(_inspect(run, ["inspect", name], "{{json .HostConfig.CapAdd}}"))
+    if caps is None:
+        return []
+    if not isinstance(caps, list):
+        return None
+    return sorted(str(c).upper().removeprefix("CAP_") for c in caps)
+
+
+def greenbone_checks(report: Report, network: str, stack: dict[str, str], run: Runner) -> None:
+    """The egress layout: ospd-openvas only on the internal network with the
+    gateway, the gateway on that network and the lab network, the probe in
+    ospd-openvas's namespace, gvmd on no network."""
+    ospd, gvmd = stack[GREENBONE_SCANNER], stack[GREENBONE_GVMD]
+    gateway, probe = stack[EGRESS_GATEWAY], stack[EGRESS_PROBE]
+    report.say("")
+    report.say("=== A2. Greenbone behind the OP-06D egress gateway (gvmd on no network) =======")
+
+    # the inside network: internal, no IPv6, no address on its bridge, two members
+    state = _inspect(run, ["network", "inspect", EGRESS_INSIDE], "{{.Internal}} {{.EnableIPv6}}")
+    if state == "true false":
+        report.ok(f"network {EGRESS_INSIDE} is internal and has no IPv6")
+    else:
+        report.fail(f"network {EGRESS_INSIDE} must be internal without IPv6, found: {state or '<inspect failed>'}")
+    options = _json(_inspect(run, ["network", "inspect", EGRESS_INSIDE], "{{json .Options}}"))
+    if isinstance(options, dict) and options.get(INHIBIT_IPV4) == "true":
+        report.ok(f"network {EGRESS_INSIDE} sets {INHIBIT_IPV4}=true (the bridge holds no address)")
+    else:
+        report.fail(f"network {EGRESS_INSIDE} does not set {INHIBIT_IPV4}=true: the bridge would hold an address "
+                    "of the Docker host")
+    members = (_inspect(run, ["network", "inspect", EGRESS_INSIDE],
+                        "{{range $id, $c := .Containers}}{{$c.Name}} {{end}}") or "").split()
+    if sorted(members) == sorted((ospd, gateway)):
+        report.ok(f"2 containers on {EGRESS_INSIDE}: {ospd} and the egress gateway {gateway}")
+    else:
+        report.fail(f"expected exactly {ospd} and {gateway} on {EGRESS_INSIDE}, found: "
+                    f"{', '.join(members) or 'none'}")
+
+    # ospd-openvas: the inside network only, at its fixed address, IPv6 off, nothing published
+    addresses = (_inspect(run, ["inspect", ospd],
+                          "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}") or "").split()
+    if addresses == [f"{EGRESS_INSIDE}={GREENBONE_SCANNER_IP}"]:
+        report.ok(f"{ospd} is at {GREENBONE_SCANNER_IP} on {EGRESS_INSIDE} only")
+    else:
+        report.fail(f"{ospd} must be at {GREENBONE_SCANNER_IP} on {EGRESS_INSIDE} only, found: "
+                    f"{' '.join(addresses) or '<inspect failed>'}")
+    _ipv6_off(report, ospd, run)
+    for name in (ospd, probe):
+        ports = _json(_inspect(run, ["inspect", name], "{{json .NetworkSettings.Ports}}"))
+        mode = _inspect(run, ["inspect", name], "{{.HostConfig.NetworkMode}} privileged={{.HostConfig.Privileged}}")
+        if ports and any(ports.values() if isinstance(ports, dict) else [True]):
+            report.fail(f"{name} publishes ports to the host: {ports}")
+        elif mode is None or mode.startswith("host ") or mode.endswith("privileged=true"):
+            report.fail(f"{name} uses unsafe settings: {mode or '<inspect failed>'}")
+        else:
+            report.ok(f"{name} publishes no ports and is not privileged ({mode})")
+
+    # the gateway: its two fixed addresses, NET_ADMIN only, IPv6 off
+    addresses = (_inspect(run, ["inspect", gateway],
+                          "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}") or "").split()
+    wanted = sorted((f"{network}={EGRESS_GATEWAY_LAB_IP}", f"{EGRESS_INSIDE}={EGRESS_GATEWAY_INSIDE_IP}"))
+    if sorted(addresses) == wanted:
+        report.ok(f"{gateway} is at {EGRESS_GATEWAY_LAB_IP} on {network} and {EGRESS_GATEWAY_INSIDE_IP} on "
+                  f"{EGRESS_INSIDE}")
+    else:
+        report.fail(f"{gateway} must be at {' and '.join(wanted)}, found: {' '.join(addresses) or '<inspect failed>'}")
+    caps = _added_capabilities(run, gateway)
+    if caps == ["NET_ADMIN"]:
+        report.ok(f"{gateway} adds NET_ADMIN only")
+    else:
+        report.fail(f"{gateway} must add NET_ADMIN only, found: {caps!r}")
+    _ipv6_off(report, gateway, run)
+
+    # the probe: ospd-openvas's namespace, no capability
+    ospd_id = _inspect(run, ["inspect", ospd], "{{.Id}}")
+    mode = _inspect(run, ["inspect", probe], "{{.HostConfig.NetworkMode}}")
+    if ospd_id and mode in (f"container:{ospd_id}", f"container:{ospd}"):
+        report.ok(f"{probe} shares {ospd}'s network namespace")
+    else:
+        report.fail(f"{probe} must share {ospd}'s network namespace, found network mode {mode or '<inspect failed>'}")
+    caps = _added_capabilities(run, probe)
+    if caps == []:
+        report.ok(f"{probe} adds no capability")
+    else:
+        report.fail(f"{probe} must add no capability, found: {caps!r}")
+
+    # gvmd: no network
+    mode = (_inspect(run, ["inspect", gvmd],
+                     "{{.HostConfig.NetworkMode}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}")
+            or "").split()
     if mode and all(m == "none" for m in mode):
         report.ok(f"{gvmd} is on no network (network mode none): reached only through its socket")
     else:
@@ -371,23 +475,26 @@ def run_checks(compose: str = DEFAULT_COMPOSE, project: str = DEFAULT_PROJECT, *
             what.append(f"not running: {', '.join(missing)}")
         return _not_run(report, f"the {project} stack is not up ({'; '.join(what)}).", up_hint)
     extra: dict[str, str] = {}
+    also_on: dict[str, str] = {}
+    stack: dict[str, str] = {}
     if greenbone:
         stack = running_services(GREENBONE_PROJECT, run)
-        absent = [s for s in (GREENBONE_SCANNER, GREENBONE_GVMD) if s not in stack]
+        absent = [s for s in GREENBONE_SERVICES if s not in stack]
         if absent:
             return _not_run(report, f"the Greenbone stack is not up (not running: {', '.join(absent)}).",
                             "Bring Greenbone up with the lab overlays (lab/README.md, OpenVAS), then run this again.")
-        extra = {GREENBONE_SCANNER: stack[GREENBONE_SCANNER]}
+        extra = {"egress gateway": stack[EGRESS_GATEWAY]}
+        also_on = {stack[EGRESS_GATEWAY]: EGRESS_INSIDE}
 
-    host_checks(report, network, expected, running, run, extra)
+    host_checks(report, network, expected, running, run, extra, also_on)
     if greenbone:
-        greenbone_checks(report, network, stack[GREENBONE_SCANNER], stack[GREENBONE_GVMD], run)
+        greenbone_checks(report, network, stack, run)
     if with_internet_control and not internet_control(report, run):
         if not report.failed:
             return _finish(report, compose)
     scanner_check(report, compose, project, run)
     if greenbone:
-        greenbone_probe(report, extra[GREENBONE_SCANNER], run)
+        greenbone_probe(report, stack[GREENBONE_SCANNER], run)
     return _finish(report, compose)
 
 
@@ -398,7 +505,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--with-internet-control", action="store_true",
                    help="also show that a default-bridge container CAN reach the internet")
     p.add_argument("--greenbone", action="store_true",
-                   help="the lab has Greenbone's ospd-openvas attached: accept it on the lab network and probe it")
+                   help="the lab has Greenbone's OpenVAS behind the OP-06D egress gateway: accept the gateway "
+                        "on the lab network, check the egress layout and probe from inside ospd-openvas")
     args = p.parse_args(argv)
     report = run_checks(args.compose, args.project, with_internet_control=args.with_internet_control,
                         greenbone=args.greenbone, emit=lambda line: print(line, flush=True))

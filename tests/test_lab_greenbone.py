@@ -29,19 +29,29 @@ import isolation_probe as probe  # noqa: E402
 from test_lab_check_isolation import FakeDocker, _healthy  # noqa: E402
 
 NET = "rc-lab_labnet"
+INSIDE = "op06d-egress-inside"
 OSPD = "greenbone-community-edition-ospd-openvas-1"
 GVMD = "greenbone-community-edition-gvmd-1"
+GATEWAY = "greenbone-community-edition-op06d-egress-gateway-1"
+EPROBE = "greenbone-community-edition-op06d-egress-probe-1"
+IPV6_OFF = {"net.ipv6.conf.all.disable_ipv6": "1", "net.ipv6.conf.default.disable_ipv6": "1"}
 
 
 # --- check_isolation.py --greenbone ---------------------------------------------------------
 
 def _with_greenbone() -> dict:
     state = _healthy()
-    state["network"]["members"].append(OSPD)
+    state["network"]["members"].append(GATEWAY)
+    state["inside"] = {"internal": "true", "ipv6": "false", "members": [OSPD, GATEWAY],
+                       "options": {"com.docker.network.bridge.inhibit_ipv4": "true"}}
     state["greenbone"] = {
-        OSPD: {"service": "ospd-openvas", "networks": [NET], "ports": {}, "mode": NET, "privileged": False,
-               "ip": "172.31.77.30", "sysctls": {"net.ipv6.conf.all.disable_ipv6": "1",
-                                                  "net.ipv6.conf.default.disable_ipv6": "1"}},
+        OSPD: {"service": "ospd-openvas", "networks": [INSIDE], "ports": {}, "mode": INSIDE, "privileged": False,
+               "ips": {INSIDE: "172.31.78.3"}, "sysctls": dict(IPV6_OFF), "caps": None, "id": "0123ospd"},
+        GATEWAY: {"service": "op06d-egress-gateway", "networks": [INSIDE, NET], "ports": {}, "mode": NET,
+                  "privileged": False, "ips": {NET: "172.31.77.30", INSIDE: "172.31.78.2"},
+                  "sysctls": {"net.ipv4.ip_forward": "1", **IPV6_OFF}, "caps": ["CAP_NET_ADMIN"], "id": "0123gw"},
+        EPROBE: {"service": "op06d-egress-probe", "networks": [], "ports": {}, "mode": "container:0123ospd",
+                 "privileged": False, "ips": {}, "sysctls": None, "caps": None, "id": "0123probe"},
         GVMD: {"service": "gvmd", "networks": ["none"], "ports": {}, "mode": "none", "privileged": False},
     }
     state["probe_rc"] = 0
@@ -61,13 +71,27 @@ class GreenboneDocker(FakeDocker):
 
         if args[0] == "ps" and any("greenbone-community-edition" in a for a in args):
             return cp(0, "".join(f"{c['service']} {name}\n" for name, c in gb.items() if c.get("running", True)))
+        if args[:3] == ["network", "inspect", INSIDE]:
+            n = s["inside"]
+            fmt = args[args.index("--format") + 1]
+            if fmt == "{{.Internal}} {{.EnableIPv6}}":
+                return cp(0, f"{n['internal']} {n['ipv6']}\n")
+            if fmt == "{{json .Options}}":
+                return cp(0, json.dumps(n["options"]) + "\n")
+            return cp(0, "".join(f"{m} " for m in n["members"]) + "\n")
         if args[0] == "inspect" and args[1] in gb:
             c = gb[args[1]]
             fmt = args[args.index("--format") + 1]
             if "IPAddress" in fmt:
-                return cp(0, "".join(f"{n}={c.get('ip', '')} " for n in c["networks"]) + "\n")
+                return cp(0, "".join(f"{n}={ip} " for n, ip in c.get("ips", {}).items()) + "\n")
             if "Sysctls" in fmt:
                 return cp(0, json.dumps(c.get("sysctls")) + "\n")
+            if "CapAdd" in fmt:
+                return cp(0, json.dumps(c.get("caps")) + "\n")
+            if fmt == "{{.Id}}":
+                return cp(0, c["id"] + "\n")
+            if fmt == "{{.HostConfig.NetworkMode}}":
+                return cp(0, c["mode"] + "\n")
             if fmt.startswith("{{.HostConfig.NetworkMode}} {{range"):
                 return cp(0, f"{c['mode']} " + "".join(f"{n} " for n in c["networks"]) + "\n")
             if "Networks" in fmt:
@@ -76,7 +100,7 @@ class GreenboneDocker(FakeDocker):
                 return cp(0, json.dumps(c["ports"]) + "\n")
             return cp(0, f"{c['mode']} privileged={str(c['privileged']).lower()}\n")
         if args[0] == "exec":
-            assert args[1] == OSPD and args[2:4] == ["python3", "-c"] and args[-1] == "172.31.77.30"
+            assert args[1] == OSPD and args[2:4] == ["python3", "-c"] and args[-1] == "172.31.78.3"
             assert "class Probe" in args[4]  # the probe's source, not a path inside the container
             return cp(s["probe_rc"], "probe says RESULT\n")
         return super().__call__(argv, **kwargs)
@@ -99,19 +123,26 @@ def _fails(report) -> list[str]:
     return [ln for ln in report.lines if ln.startswith("FAIL  ")]
 
 
-def test_greenbone_mode_passes_with_ospd_openvas_as_the_one_known_extra_member(monkeypatch):
+def test_greenbone_mode_passes_with_the_egress_gateway_as_the_one_known_extra_member(monkeypatch):
     report, fake = _check(monkeypatch, _with_greenbone())
     assert report.exit_code == ci.EXIT_PASS, report.text
     assert report.lines[-1] == ("RESULT: PASS - lab isolation confirmed (host-side, from inside the scanner and "
                                 "from inside ospd-openvas). You may proceed.")
-    assert f"PASS  5 containers on {NET}" in report.text and f"{OSPD} is the known ospd-openvas" in report.text
-    assert f"PASS  {OSPD} is attached only to {NET}" in report.text
-    assert f"PASS  {OSPD} is at 172.31.77.30 on {NET}" in report.text
+    assert f"PASS  5 containers on {NET}" in report.text and f"{GATEWAY} is the known egress gateway" in report.text
+    assert f"PASS  {GATEWAY} is attached only to {NET} and {INSIDE}" in report.text
+    assert f"PASS  network {INSIDE} is internal and has no IPv6" in report.text
+    assert f"PASS  2 containers on {INSIDE}: {OSPD} and the egress gateway {GATEWAY}" in report.text
+    assert f"PASS  {OSPD} is at 172.31.78.3 on {INSIDE} only" in report.text
+    assert f"PASS  {GATEWAY} is at 172.31.77.30 on {NET} and 172.31.78.2 on {INSIDE}" in report.text
+    assert f"PASS  {GATEWAY} adds NET_ADMIN only" in report.text
+    assert f"PASS  {EPROBE} shares {OSPD}'s network namespace" in report.text
+    assert f"PASS  {EPROBE} adds no capability" in report.text
     assert f"PASS  {GVMD} is on no network" in report.text
+    assert OSPD not in [ln.split()[1] for ln in report.lines if ln.startswith("PASS  ") and "attached only" in ln]
     assert any(c[0] == "exec" for c in fake.calls)
 
 
-def test_without_greenbone_mode_ospd_openvas_on_the_lab_network_fails(monkeypatch):
+def test_without_greenbone_mode_the_gateway_on_the_lab_network_fails(monkeypatch):
     state = _with_greenbone()
     fake = GreenboneDocker(state)
     monkeypatch.setattr(ci.shutil, "which", lambda name: f"/fake/bin/{name}")
@@ -121,16 +152,30 @@ def test_without_greenbone_mode_ospd_openvas_on_the_lab_network_fails(monkeypatc
     assert any("expected 4 containers" in ln for ln in _fails(report))
 
 
+def _set(container, **values):
+    return lambda s: s["greenbone"][container].update(**values)
+
+
 @pytest.mark.parametrize("mutate, expected", [
     (lambda s: s["network"]["members"].append("greenbone-community-edition-gsad-1"), "expected 5 containers"),
-    (lambda s: s["greenbone"][OSPD].update(networks=[NET, "greenbone-community-edition_default"]),
-     f"{OSPD} is attached to"),
-    (lambda s: s["greenbone"][OSPD].update(ip="172.31.77.99"), "must be at 172.31.77.30"),
-    (lambda s: s["greenbone"][OSPD].update(sysctls={}), "does not disable IPv6"),
-    (lambda s: s["greenbone"][OSPD].update(ports={"9390/tcp": [{"HostPort": "9390"}]}), "publishes ports"),
-    (lambda s: s["greenbone"][OSPD].update(privileged=True), "uses unsafe settings"),
-    (lambda s: s["greenbone"][GVMD].update(mode="greenbone-community-edition_default",
-                                           networks=["greenbone-community-edition_default"]),
+    (lambda s: s["network"]["members"].append(OSPD), "expected 5 containers"),
+    (_set(OSPD, ips={INSIDE: "172.31.78.3", NET: "172.31.77.31"}), "must be at 172.31.78.3 on op06d-egress-inside only"),
+    (_set(OSPD, ips={INSIDE: "172.31.78.9"}), "must be at 172.31.78.3"),
+    (_set(OSPD, sysctls={}), f"{OSPD} does not disable IPv6"),
+    (_set(OSPD, ports={"9390/tcp": [{"HostPort": "9390"}]}), "publishes ports"),
+    (_set(OSPD, privileged=True), "uses unsafe settings"),
+    (lambda s: s["inside"].update(internal="false"), "must be internal without IPv6"),
+    (lambda s: s["inside"].update(ipv6="true"), "must be internal without IPv6"),
+    (lambda s: s["inside"].update(options={}), f"network {INSIDE} does not set"),
+    (lambda s: s["inside"]["members"].append("greenbone-community-edition-redis-server-1"), "expected exactly"),
+    (_set(GATEWAY, networks=[INSIDE, NET, "bridge"]), f"{GATEWAY} is attached to"),
+    (_set(GATEWAY, ips={NET: "172.31.77.30", INSIDE: "172.31.78.5"}), f"{GATEWAY} must be at"),
+    (_set(GATEWAY, caps=["CAP_NET_ADMIN", "CAP_SYS_ADMIN"]), "must add NET_ADMIN only"),
+    (_set(GATEWAY, sysctls={"net.ipv4.ip_forward": "1"}), f"{GATEWAY} does not disable IPv6"),
+    (_set(EPROBE, mode="bridge"), "must share"),
+    (_set(EPROBE, caps=["NET_ADMIN"]), "must add no capability"),
+    (_set(EPROBE, privileged=True), "uses unsafe settings"),
+    (_set(GVMD, mode="greenbone-community-edition_default", networks=["greenbone-community-edition_default"]),
      "must have network mode none"),
     (lambda s: s.update(probe_rc=1), "ospd-openvas probe failed (exit 1)"),
 ])
@@ -146,7 +191,7 @@ def test_an_inconclusive_probe_is_not_a_pass(monkeypatch):
     assert report.exit_code == ci.EXIT_INCONCLUSIVE
 
 
-@pytest.mark.parametrize("service", ["ospd-openvas", "gvmd"])
+@pytest.mark.parametrize("service", ["ospd-openvas", "gvmd", "op06d-egress-gateway", "op06d-egress-probe"])
 def test_greenbone_not_up_is_not_run(monkeypatch, service):
     def stop(s):
         for c in s["greenbone"].values():
@@ -166,7 +211,7 @@ def test_the_powershell_wrapper_passes_greenbone_through():
 # --- the probe inside ospd-openvas ------------------------------------------------------------
 
 PROC_DEV = ("Inter-|   Receive\n face |bytes\n    lo: 0 0\n  eth0: 1 2\n")
-PROC_ROUTE = "Iface\tDestination\tGateway\neth0\t004D1FAC\t00000000\n"
+PROC_ROUTE = "Iface\tDestination\tGateway\neth0\t004E1FAC\t00000000\n"
 
 
 def _files(**over):
@@ -176,38 +221,61 @@ def _files(**over):
     return files
 
 
-def _probe(*, tcp=None, resolves=lambda n: False, udp=lambda: False, own="172.31.77.30", files=None):
+def _probe(*, tcp=None, resolves=lambda n: False, udp=lambda: False, own="172.31.78.3", files=None):
     lines: list[str] = []
     files = _files() if files is None else files
-    p = probe.Probe("172.31.77.30", tcp=tcp or (lambda h, port: "open" if h.startswith("172.31.77.1") and
-                                                h != "172.31.77.1" else "blocked"),
+    p = probe.Probe("172.31.78.3", tcp=tcp or (lambda h, port: "rejected"),
                     resolves=resolves, udp_dns_answered=udp, own_address=lambda: own, read=files.get,
                     say=lines.append)
     return p.run(), lines
 
 
-def test_the_probe_passes_when_only_the_lab_answers():
+def _except(answers):
+    """A tcp() that answers ``answers[host]`` and rejects everything else."""
+    return lambda h, port: answers.get(h, "rejected")
+
+
+def test_the_probe_passes_when_the_gateway_rejects_everything():
     code, lines = _probe()
     assert code == 0, lines
-    assert lines[-1].startswith("RESULT: PASS - no egress from ospd-openvas")
+    assert lines[-1].startswith("RESULT: PASS - no egress from ospd-openvas with no allowlist loaded")
     assert sum(ln.startswith("PASS  blocked") for ln in lines) == len(probe.BLOCKED_TCP) + len(probe.BLOCKED_NAMES) + 1
+    # the lab targets, the scanner and the gateway's lab address are probed directly, and must not answer
+    blocked = {h for h, _ in probe.BLOCKED_TCP}
+    assert {"172.31.77.10", "172.31.77.11", "172.31.77.12", "172.31.77.20", "172.31.77.30", "172.31.77.1"} <= blocked
+    assert {"172.31.78.129", "172.31.78.254"} <= blocked and "dvwa.lab" in probe.BLOCKED_NAMES
 
 
-def test_a_failed_control_is_inconclusive_before_any_blocked_test():
-    code, lines = _probe(tcp=lambda h, p: "blocked")
+def test_a_timeout_outside_the_inside_network_is_blocked():
+    code, lines = _probe(tcp=lambda h, p: "rejected" if h.startswith("172.31.78.") else "timeout")
+    assert code == 0, lines
+
+
+def test_a_control_without_an_answer_is_inconclusive_before_any_blocked_test():
+    code, lines = _probe(tcp=lambda h, p: "timeout")
     assert code == 2 and lines[-1].startswith("RESULT: INCONCLUSIVE")
+    assert "Is the egress gateway running?" in lines[-1]
     assert not any("blocked, as expected" in ln for ln in lines)
 
 
+def test_a_control_that_connects_fails():
+    code, lines = _probe(tcp=_except({"172.31.78.200": "open"}))
+    assert code == 1
+    assert any(ln.startswith("FAIL  control open") and "allowlist loaded" in ln for ln in lines)
+
+
 @pytest.mark.parametrize("kw, expected", [
-    ({"tcp": lambda h, p: "open" if h != "1.1.1.1" else "open"}, "REACHABLE (this must be blocked): TCP 1.1.1.1:443"),
-    ({"tcp": lambda h, p: "refused" if h == "172.31.77.1" else ("open" if h.startswith("172.31.77.1") else "blocked")},
-     "TCP 172.31.77.1:22"),
+    ({"tcp": _except({"1.1.1.1": "open"})}, "REACHABLE (this must be blocked): TCP 1.1.1.1:443"),
+    ({"tcp": _except({"172.31.77.11": "refused"})}, "TCP 172.31.77.11:80"),
+    ({"tcp": _except({"172.31.77.30": "refused"})}, "TCP 172.31.77.30:80"),
+    ({"tcp": _except({"172.31.78.129": "open"})}, "TCP 172.31.78.129:80"),
+    ({"tcp": _except({"172.31.77.1": "refused"})}, "TCP 172.31.77.1:22"),
     ({"resolves": lambda n: n == "example.com"}, "name lookup example.com"),
+    ({"resolves": lambda n: n == "dvwa.lab"}, "name lookup dvwa.lab"),
     ({"udp": lambda: True}, "UDP DNS query to 8.8.8.8:53"),
-    ({"own": "172.31.77.20"}, "expected 172.31.77.30"),
+    ({"own": "172.31.77.30"}, "expected 172.31.78.3"),
     ({"files": _files(**{"/proc/net/dev": PROC_DEV + "  eth1: 3 4\n"})}, "exactly one network interface"),
-    ({"files": _files(**{"/proc/net/route": PROC_ROUTE + "eth0\t00000000\t01011FAC\n"})}, "default route"),
+    ({"files": _files(**{"/proc/net/route": PROC_ROUTE + "eth0\t00000000\t024E1FAC\n"})}, "default route"),
     ({"files": _files(**{"/proc/sys/net/ipv6/conf/all/disable_ipv6": "0\n"})}, "IPv6 is not off"),
     ({"files": _files(**{"/proc/net/if_inet6": "fe80000000000000 02 40 20 80 eth0\n"})}, "IPv6 is not off"),
 ])
@@ -226,8 +294,8 @@ def test_the_probe_uses_the_standard_library_only():
     assert imported <= {"errno", "socket", "sys"}
 
 
-def test_the_probe_refuses_an_address_off_the_lab():
-    assert probe.main(["10.0.0.5"]) == 2
+def test_the_probe_refuses_an_address_off_the_inside_network():
+    assert probe.main(["172.31.77.30"]) == 2
 
 
 # --- the overlays -----------------------------------------------------------------------------
@@ -236,15 +304,79 @@ def _yaml(name: str) -> dict:
     return yaml.safe_load((GREENBONE / name).read_text(encoding="utf-8"))
 
 
-def test_lab_attach_puts_ospd_openvas_on_labnet_only_and_gvmd_on_no_network():
-    data = _yaml("lab-attach.yaml")
-    ospd = data["services"]["ospd-openvas"]
-    assert ospd["networks"] == {NET: {"ipv4_address": "172.31.77.30"}}
-    assert ospd["sysctls"] == {"net.ipv6.conf.all.disable_ipv6": 1, "net.ipv6.conf.default.disable_ipv6": 1}
-    assert "ports" not in ospd and "network_mode" not in ospd
-    assert data["services"]["gvmd"] == {"network_mode": "none"}
-    assert data["networks"] == {NET: {"external": True}}
-    assert set(data["services"]) == {"ospd-openvas", "gvmd"}
+ENGAGEMENT_OVERLAY = ROOT / "docker" / "openvas-egress.yaml"
+IPV6_OFF_SYSCTLS = {"net.ipv6.conf.all.disable_ipv6": 1, "net.ipv6.conf.default.disable_ipv6": 1}
+
+
+def _overlays() -> dict[str, dict]:
+    return {"engagement": yaml.safe_load(ENGAGEMENT_OVERLAY.read_text(encoding="utf-8")),
+            "lab": _yaml("openvas-egress-lab.yaml")}
+
+
+@pytest.mark.parametrize("which", ["engagement", "lab"])
+def test_the_egress_overlay_confines_ospd_openvas_to_the_internal_network(which):
+    data = _overlays()[which]
+    services = data["services"]
+    assert set(services) == {"ospd-openvas", "gvmd", "op06d-egress-gateway", "op06d-egress-probe"}
+    ospd = services["ospd-openvas"]
+    assert ospd == {"networks": {"op06d-egress-inside": {"ipv4_address": "172.31.78.3"}}, "sysctls": IPV6_OFF_SYSCTLS}
+    assert services["gvmd"] == {"network_mode": "none"}
+    inside = data["networks"]["op06d-egress-inside"]
+    assert inside == {"name": "op06d-egress-inside", "driver": "bridge", "internal": True, "enable_ipv6": False,
+                      "driver_opts": {"com.docker.network.bridge.inhibit_ipv4": "true"},
+                      "ipam": {"config": [{"subnet": "172.31.78.0/24", "ip_range": "172.31.78.0/28"}]}}
+    assert data["volumes"] == {"op06d-egress-socket": {"name": "op06d-egress-socket"}}
+    for name in ("op06d-egress-gateway", "op06d-egress-probe"):
+        svc = services[name]
+        assert svc["entrypoint"] == ["/usr/bin/tini", "--", "op06d"]
+        assert svc["user"] == "0:0" and svc["cap_drop"] == ["ALL"]
+        assert svc["security_opt"] == ["no-new-privileges:true"] and svc["read_only"] is True
+        assert "privileged" not in svc and "ports" not in svc
+        assert "op06d-egress-socket:/run/op06d-egress" in svc["volumes"]
+    gateway = services["op06d-egress-gateway"]
+    assert gateway["cap_add"] == ["NET_ADMIN"]
+    # the stand-in pool is the inside network's upper half; Docker hands out addresses only from the /28
+    assert gateway["command"][:7] == ["egress-gateway", "--socket", "/run/op06d-egress/gateway.sock",
+                                      "--inside", "172.31.78.0/24", "--stand-ins", "172.31.78.128/25"]
+    # every rejection is answered: no ICMP rate limit
+    assert gateway["sysctls"] == {"net.ipv4.ip_forward": 1, "net.ipv4.icmp_ratelimit": 0, **IPV6_OFF_SYSCTLS}
+    assert gateway["networks"]["op06d-egress-inside"] == {"ipv4_address": "172.31.78.2"}
+    assert len(gateway["networks"]) == 2  # the inside network and one outside leg
+    probe_svc = services["op06d-egress-probe"]
+    assert probe_svc["network_mode"] == "service:ospd-openvas" and "networks" not in probe_svc
+    assert "cap_add" not in probe_svc  # no capability: it only connects
+    assert probe_svc["command"] == ["egress-probe", "--socket", "/run/op06d-egress/probe.sock"]
+
+
+def test_the_outside_leg_is_a_normal_bridge_for_engagements_and_the_lab_network_in_the_lab():
+    engagement, lab = _overlays()["engagement"], _overlays()["lab"]
+    eng_gw, lab_gw = engagement["services"]["op06d-egress-gateway"], lab["services"]["op06d-egress-gateway"]
+    assert eng_gw["networks"]["op06d-egress-outside"] == {}
+    assert engagement["networks"]["op06d-egress-outside"] == {"name": "op06d-egress-outside", "driver": "bridge",
+                                                              "enable_ipv6": False}
+    assert lab_gw["networks"][NET] == {"ipv4_address": "172.31.77.30"}
+    assert lab["networks"][NET] == {"external": True}
+    assert eng_gw["command"] == lab_gw["command"][:7] and lab_gw["command"][7:] == ["--host-address", "172.31.77.1"]
+    assert eng_gw["image"].startswith("${OP06D_IMAGE:?")
+    lab_compose = yaml.safe_load((ROOT / "lab" / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert lab_gw["image"] == lab_compose["services"]["scanner"]["image"]
+    # beyond the outside leg, the image and the lab's code mount, the two overlays are the same
+    for data in (engagement, lab):
+        for svc in data["services"].values():
+            svc.pop("image", None)
+            svc.pop("networks", None) if "op06d-egress-inside" not in svc.get("networks", {}) else \
+                svc["networks"].pop(NET, svc["networks"].pop("op06d-egress-outside", None))
+            if isinstance(svc.get("volumes"), list):
+                svc["volumes"] = [v for v in svc["volumes"] if v != "../..:/op06d:ro"]
+            if isinstance(svc.get("command"), list):
+                svc["command"] = [c for c in svc["command"] if c not in ("--host-address", "172.31.77.1")]
+        data["networks"].pop(NET, None)
+        data["networks"].pop("op06d-egress-outside", None)
+    assert engagement == lab
+
+
+def test_the_lab_attach_overlay_is_gone():
+    assert not (GREENBONE / "lab-attach.yaml").exists()
 
 
 def test_vt_metadata_enables_it_on_gvmd():
@@ -396,11 +528,13 @@ def test_the_local_feed_pin_is_git_ignored():
     assert freeze_feed.OUT == GREENBONE / "feed-pin.local.yaml"
 
 
-def test_the_scanner_overlay_mounts_gvmds_socket_read_only_and_adds_no_network():
-    data = _yaml("scanner-gvmd-socket.yaml")
-    assert data["services"] == {"scanner": {"volumes": ["gvmd_socket:/run/gvmd:ro"]}}
+def test_the_scanner_overlay_mounts_both_sockets_read_only_and_adds_no_network():
+    data = _yaml("scanner-sockets.yaml")
+    assert data["services"] == {"scanner": {"volumes": ["gvmd_socket:/run/gvmd:ro",
+                                                        "egress_socket:/run/op06d-egress:ro"]}}
     assert data["volumes"] == {"gvmd_socket": {"external": True,
-                                               "name": "greenbone-community-edition_gvmd_socket_vol"}}
+                                               "name": "greenbone-community-edition_gvmd_socket_vol"},
+                               "egress_socket": {"external": True, "name": "op06d-egress-socket"}}
 
 
 def test_the_fetched_compose_file_is_git_ignored():
@@ -436,7 +570,10 @@ def test_the_openvas_lab_engagement_scans_dvwa_only_with_openvas_enabled(monkeyp
     template = yaml.safe_load((ROOT / "lab" / "engagement-openvas.yaml").read_text(encoding="utf-8"))
     assert template["scope"]["in_scope"] == ["dvwa.lab", "172.31.77.11"]
     assert {"172.31.77.10", "172.31.77.20", "172.31.77.30"} <= set(template["scope"]["out_of_scope"])
-    assert template["tool_options"] == {"openvas": {"gmp_socket": "/run/gvmd/gvmd.sock", "credential": "openvas"}}
+    assert template["tool_options"] == {"openvas": {
+        "gmp_socket": "/run/gvmd/gvmd.sock", "credential": "openvas",
+        "egress_gateway_socket": "/run/op06d-egress/gateway.sock",
+        "egress_probe_socket": "/run/op06d-egress/probe.sock"}}
     assert template["tool_credentials"]["openvas"]["source"] == "file:/captures/gmp-password"
     password = tmp_path / "gmp-password"
     password.write_text("a-long-enough-lab-password\n", encoding="utf-8")

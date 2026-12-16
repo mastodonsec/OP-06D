@@ -1,0 +1,27 @@
+# OP-06D lab overlay for lab/docker-compose.yml: mounts, read-only, into the
+# OP-06D scanner
+#
+#   gvmd's socket volume at /run/gvmd, so the openvas plugin reaches gvmd at
+#   /run/gvmd/gvmd.sock;
+#   the egress gateway's socket volume at /run/op06d-egress, so a run reaches
+#   the gateway at /run/op06d-egress/gateway.sock and the probe at
+#   /run/op06d-egress/probe.sock.
+#
+# It adds no network: the scanner stays on labnet only. Both volumes belong to
+# the Greenbone stack (project greenbone-community-edition, with
+# lab/greenbone/openvas-egress-lab.yaml); bring Greenbone up before recreating
+# the scanner with this overlay.
+
+services:
+  scanner:
+    volumes:
+      - gvmd_socket:/run/gvmd:ro
+      - egress_socket:/run/op06d-egress:ro
+
+volumes:
+  gvmd_socket:
+    external: true
+    name: greenbone-community-edition_gvmd_socket_vol
+  egress_socket:
+    external: true
+    name: op06d-egress-socket

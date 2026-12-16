@@ -66,6 +66,14 @@ from op06d.audit import (
     read_log,
 )
 from op06d.closing import ClosedRun, close_run
+from op06d.egress import (
+    EVENT_EGRESS_ALLOWLIST_CLEARED,
+    TOOL_GATEWAY,
+    EgressGuard,
+    GatewayClient,
+    check_address,
+    clear_recorded,
+)
 from op06d.engagement import Engagement, EngagementError, load_engagement, read_credential
 from op06d.evidence import (
     STATUS_COMPLETED,
@@ -96,6 +104,7 @@ from op06d.preflight import Preflight, compute_preflight, llm_summary, preflight
 from op06d.redaction import scrub_text
 from op06d.report import SEVERITY_ORDER
 from op06d.resolve import Resolver, system_resolver
+from op06d.scope import evaluate_scope
 from op06d.finding_merge import DEFAULT_FINDING_MERGE_PATH, FindingMergeError, MergeRules, load_finding_merge
 from op06d.severity_mapping import DEFAULT_SEVERITY_MAPPING_PATH, SeverityMappingError, load_severity_mapping
 from op06d.targets import Preview, TargetPlan, opted_in_for, plan_targets
@@ -394,12 +403,45 @@ def preflight_engagement(
             eng,
             # The toolbox the run builds, on the preview's gate and a log that refuses every
             # write; its approver never says yes, and only preview/describe are called on it.
-            lambda gate, log: GatedToolbox(eng, gate, log, toolset, approver=DenyAllApprover()),
+            lambda gate, log: GatedToolbox(eng, gate, log, toolset, approver=DenyAllApprover(),
+                                           egress=_egress_guard(eng, _egress_tools([t.name for t in toolset]))),
             resolver=resolver or system_resolver, planner=planner_mode, llm_settings=settings,
             limits=run_limits, max_iterations=max_iterations, **kwargs,
         )
     except ValueError as exc:  # the run's own settings checks (e.g. context too small)
         raise PlannerPolicyError(str(exc)) from None
+
+
+def _egress_tools(names: Iterable[str]) -> frozenset[str]:
+    """The tools whose packets leave only through the egress gateway (their plugin's ``egress_gateway``)."""
+    registry = active_registry()
+    return frozenset(name for name in names
+                     if (plugin := registry.get(name)) is not None and plugin.egress_gateway)
+
+
+def _egress_guard(eng: Engagement, names: frozenset[str]) -> EgressGuard | None:
+    """The run's egress guard, from the first such tool's ``tool_options``; None without one."""
+    if not names:
+        return None
+    return EgressGuard.from_options(eng.tool_options_for(min(names)))
+
+
+def _egress_addresses(actions: Iterable[ToolAction], names: frozenset[str], gate: Gate) -> list[str]:
+    """The addresses the egress tools' planned actions scan: the gate's pin of a
+    hostname, or the IP itself; a target the gate would deny, or a range, adds none."""
+    out: list[str] = []
+    for action in actions:
+        if action.tool not in names:
+            continue
+        decision = gate.preview_decision(action.target)
+        if not decision.allowed:
+            continue
+        address = decision.resolved_ips[0] if decision.resolved_ips else action.target
+        try:
+            out.append(check_address(address))
+        except ValueError:
+            continue  # a range: refused as no_open_ports, never loaded
+    return out
 
 
 def run_engagement(
@@ -434,6 +476,7 @@ def run_engagement(
     brief_prompt: Callable[[str], None] | None = None,
     severity_mapping_path: str = DEFAULT_SEVERITY_MAPPING_PATH,
     finding_merge_path: str = DEFAULT_FINDING_MERGE_PATH,
+    egress: EgressGuard | None = None,
 ) -> RunSummary:
     """One engagement file to a client report.
 
@@ -523,7 +566,14 @@ def run_engagement(
         non_interactive=non_interactive, stdin_isatty=is_tty_in, stdout_isatty=is_tty_out,
         timeout=approval_timeout,
     )
-    box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity)
+    # The OpenVAS egress gateway (op06d.egress): loaded and checked before the brief,
+    # cleared when the run closes. ``egress`` is a test's guard with fake sockets.
+    egress_names = _egress_tools([t.name for t in toolset])
+    if egress is None:
+        egress = _egress_guard(eng, egress_names)
+    elif not egress_names:
+        egress = None
+    box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity, egress=egress)
     if hasattr(llm, "set_tool_parameters"):
         # The same description the planner prompt is built from. The toolbox is the only
         # reader of the tools, so the model adapter gets their parameter schemas from it.
@@ -570,6 +620,8 @@ def run_engagement(
         log.add_observer(activity.on_audit)
     run_id = store.start_run(eng, audit_log_path=str(log.path), tool_versions=versions, clock=clock)
     log.set_run(run_id)  # from here every audit entry carries parameters.run_id, until the run is closed
+    if egress is not None:
+        egress.bind(record=log.record, store=lambda record: store.record_egress(run_id, record))
     try:
         log.record(EVENT_RUN_STARTED, parameters={"run_id": run_id, "planner": planner_mode},
                    reason=f"run {run_id} started ({planner_mode} planner)")
@@ -774,8 +826,16 @@ def run_engagement(
                     target_plan = TargetPlan(eng.intensity.name_and_ip, tuple(planner(eng)), (), opted_in_for(eng))
                 say(target_plan.plan_line(), "plan")
                 planned = target_plan.actions
+                # The egress gateway: this run's allowlist (the egress tools' pinned addresses) and
+                # the out-of-scope check, before the brief, so the brief shows their outcome.
+                egress_lines: list[str] = []
+                if egress is not None:
+                    egress_lines = egress.open(
+                        run_id, _egress_addresses(planned, egress_names, gate), eng.authorization.window[1],
+                        in_scope=lambda address: evaluate_scope(address, eng.scope).allowed)
                 # The run brief: this plan, on this gate's pins, decided as box.execute will decide it.
-                preview = preflight_for(eng, box, at=datetime.now(timezone.utc), pins=pins, plan=target_plan)
+                preview = preflight_for(eng, box, at=datetime.now(timezone.utc), pins=pins, plan=target_plan,
+                                        egress=egress_lines)
                 answer = brief_answer(preview)
                 brief_record = record_brief(answer, preview)
                 if not answer.run_now:
@@ -853,8 +913,11 @@ def run_engagement(
             exiting = True
             raise
         finally:
-            # Every exit path that keeps the process alive closes the run here: the
-            # nmap rules, the audit log hash, the run's end and the report.
+            # Every exit path clears the run's egress allowlist on the gateway (the guard
+            # catches its own failures); every one that keeps the process alive also closes
+            # the run here: the nmap rules, the audit log hash, the run's end and the report.
+            if egress is not None:
+                egress.close()
             try:
                 if not exiting:
                     closed = close_run(store, run_id, log=log, severity_mapping=severity_mapping,
@@ -1164,6 +1227,23 @@ def _close_remote_tasks(args: argparse.Namespace, store: EvidenceStore, run, tas
     return 0 if not left else 1
 
 
+def _egress_to_clear(record: dict | None) -> dict | None:
+    """A run's egress record when its allowlist was loaded and not cleared, else None."""
+    if not isinstance(record, dict) or not record.get("loaded") or record.get("cleared"):
+        return None
+    return record if record.get("gateway_socket") else None
+
+
+def _clear_egress(run_id: str, record: dict | None) -> tuple[bool, str] | None:
+    """Clear a crashed run's egress allowlist when the gateway still holds it; print the outcome."""
+    loaded = _egress_to_clear(record)
+    if loaded is None:
+        return None
+    ok, note = clear_recorded(GatewayClient(str(loaded["gateway_socket"])), run_id, loaded.get("sha256"))
+    print(f"egress allowlist: {note}")
+    return ok, note
+
+
 def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None = None,
                stdin_isatty: bool | None = None, stdout_isatty: bool | None = None) -> int:
     """``op06d runs --db <db> --close <run_id>``: close a run whose process died
@@ -1215,8 +1295,14 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
         print(f"remote tasks recorded as running: {len(remote_tasks)}")
         for task in remote_tasks:
             print(f"  {task.plugin} task {task.task_id} at {task.endpoint_ref} (started {task.started_at})")
+    egress_loaded = _egress_to_clear(store.get_egress(run_id))
+    if egress_loaded is not None:
+        print(f"egress allowlist loaded on the gateway at {egress_loaded.get('gateway_socket')}: "
+              f"{', '.join(map(str, egress_loaded.get('addresses') or []))} "
+              f"(sha256 {str(egress_loaded.get('sha256'))[:12]})")
     print(f"Closing it stops those tool processes that are still alive, "
           + ("asks each remote task to stop, " if remote_tasks else "")
+          + ("clears the run's egress allowlist if the gateway still holds it, " if egress_loaded else "")
           + f"closes the run as {STATUS_CRASHED} and writes its report. Check first that no op06d process "
           "(no op06d container: docker ps) is still using this evidence store.")
 
@@ -1242,6 +1328,8 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
               + (entry["stopped"] if same else f"not signalled ({why})"))
     recovered = _recover_remote(remote_tasks)
     remote_record = {"remote_tasks": recovered} if recovered else {}
+    egress_record = store.get_egress(run_id)
+    egress_cleared = _clear_egress(run_id, egress_record)
     at = datetime.now(timezone.utc).isoformat()
     try:
         # What the run recorded before its process died (a first stop, an internal
@@ -1258,6 +1346,13 @@ def _cmd_close(args: argparse.Namespace, *, input_fn: Callable[..., str] | None 
             reason=f"run {run_id} closed as {STATUS_CRASHED} by op06d runs --close: its process "
                    "stopped without closing it",
         )
+        if egress_record is not None and egress_cleared is not None:
+            ok, note = egress_cleared
+            log.record(EVENT_EGRESS_ALLOWLIST_CLEARED, tool=TOOL_GATEWAY, allowed=ok,
+                       parameters={"run_id": run_id, "socket": egress_record.get("gateway_socket"),
+                                   "sha256": egress_record.get("sha256"), "cleared": ok, "by": "runs --close"},
+                       reason=f"egress allowlist {note}")
+            store.record_egress(run_id, {**egress_record, "cleared": ok, "clear_note": note})
         store.record_interruption(run_id, {"recovered": True, "at": at, "source": source,
                                            "children": stopped, **remote_record, **earlier})
         severity_mapping = load_severity_mapping(DEFAULT_SEVERITY_MAPPING_PATH)
@@ -1438,7 +1533,44 @@ def build_parser() -> argparse.ArgumentParser:
                         help="with --close: directory for the report (default: the store's directory)")
     runs_p.set_defaults(func=_cmd_runs)
 
+    gateway_p = sub.add_parser(
+        "egress-gateway", help="the OpenVAS egress gateway (its own container; docs/openvas-tool.md)",
+        description="Translate each stand-in address a run loads, on the internal network of Greenbone's "
+                    "ospd-openvas, to its real address, and reject everything else. Runs in its own container "
+                    "(docker/openvas-egress.yaml), never as part of op06d run.")
+    gateway_p.add_argument("--socket", required=True,
+                           help="control socket path, on the volume shared with the OP-06D container")
+    gateway_p.add_argument("--inside", required=True,
+                           help="the internal network ospd-openvas is on (CIDR), e.g. 172.31.78.0/24")
+    gateway_p.add_argument("--stand-ins", required=True,
+                           help="the block of the inside network the gateway answers for, one stand-in per "
+                                "scanned address (CIDR, outside the network's Docker address range), "
+                                "e.g. 172.31.78.128/25")
+    gateway_p.add_argument("--host-address", default=None,
+                           help="the host's address as seen from the inside network (default: the outside "
+                                "leg's default gateway)")
+    gateway_p.set_defaults(func=_cmd_egress_gateway)
+
+    probe_p = sub.add_parser(
+        "egress-probe", help="the OpenVAS egress probe (in ospd-openvas's network namespace; docs/openvas-tool.md)",
+        description="Answer the egress check's TCP probes from ospd-openvas's network namespace. Runs in its "
+                    "own container (docker/openvas-egress.yaml), never as part of op06d run.")
+    probe_p.add_argument("--socket", required=True,
+                         help="probe socket path, on the volume shared with the OP-06D container")
+    probe_p.set_defaults(func=_cmd_egress_probe)
+
     return parser
+
+
+def _cmd_egress_gateway(args: argparse.Namespace) -> int:
+    from op06d.egress_service import run_gateway  # the gateway container only
+    return run_gateway(socket_path=args.socket, inside=args.inside, stand_ins=args.stand_ins,
+                       host_address=args.host_address)
+
+
+def _cmd_egress_probe(args: argparse.Namespace) -> int:
+    from op06d.egress_service import run_probe  # the probe container only
+    return run_probe(socket_path=args.socket)
 
 
 def main(argv: list[str] | None = None) -> int:

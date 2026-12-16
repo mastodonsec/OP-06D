@@ -142,12 +142,15 @@ LABEL org.opencontainers.image.title="op06d" \
       org.op06d.nuclei-templates="${TEMPLATES_VERSION}"
 
 # nmap (the plain binary), python3 and tini (the init, see ENTRYPOINT). weasyprint
-# (PDF reports) needs pango and a font. libcap2-bin is only for setcap/getcap
-# below and is removed again.
+# (PDF reports) needs pango and a font. nftables is for the OpenVAS egress gateway
+# (op06d egress-gateway), which runs from this image in a container of its own;
+# op06d run never starts it.
+# libcap2-bin is only for setcap/getcap below and is removed again.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       nmap=${NMAP_PACKAGE} tini=${TINI_PACKAGE} python3 ca-certificates \
       libpango-1.0-0 libpangoft2-1.0-0 fonts-dejavu-core \
+      nftables \
       libcap2-bin \
  && rm -rf /var/lib/apt/lists/*
 

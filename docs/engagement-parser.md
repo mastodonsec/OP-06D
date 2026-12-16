@@ -156,6 +156,8 @@ tool_options:                                     # settings for a plugin that t
   openvas:
     gmp_socket: /run/gvmd/gvmd.sock               # gvmd's Unix socket
     credential: openvas                           # the tool_credentials entry of the GMP password
+    egress_gateway_socket: /run/op06d-egress/gateway.sock  # the OpenVAS egress gateway's control socket
+    egress_probe_socket: /run/op06d-egress/probe.sock      # the egress probe's socket
 ```
 
 - **`interactsh_server`**: the self-hosted interactsh server nuclei
@@ -282,7 +284,15 @@ tool_options:
     gmp_socket: /run/gvmd/gvmd.sock   # required: the absolute path of gvmd's Unix socket
     credential: openvas               # required: must be openvas, and listed under tool_credentials
     gmp_username: admin               # optional, default admin
+    egress_gateway_socket: /run/op06d-egress/gateway.sock   # the egress gateway's control socket
+    egress_probe_socket: /run/op06d-egress/probe.sock       # the egress probe's socket
 ```
+
+`egress_gateway_socket` and `egress_probe_socket` are absolute paths of Unix
+sockets, and must differ. Both are optional at load, but without both the
+plan keeps its OpenVAS steps and every one is refused as
+`egress_not_configured`: OpenVAS's scanner sends packets only through the
+OP-06D egress gateway ([openvas-tool.md](openvas-tool.md#egress-gateway)).
 
 Without `tool_options.openvas`, the plan, its `plan_sha256` and its counts
 are the same as they would be without the plugin.

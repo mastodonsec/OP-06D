@@ -230,7 +230,10 @@ antivirus note, and full verification including the SBOM and build provenance.
   it runs only when the engagement file also lists it in `intensity.allow_uncapped`,
   recording that the client's written authorization allows it: it is then pre-approved
   and nobody is asked during the run; not listed, every OpenVAS action is refused
-  before anything reaches Greenbone. See [docs/openvas-tool.md](docs/openvas-tool.md).
+  before anything reaches Greenbone. OpenVAS's scanner sits on an internal network
+  whose only way out is the OP-06D egress gateway, which forwards only to the
+  addresses of the run's OpenVAS actions; the run checks that before RUN NOW and
+  refuses OpenVAS if it doesn't hold. See [docs/openvas-tool.md](docs/openvas-tool.md).
 - **New tools and template updates arrive as new image releases.**
 - **The planner chooses among the included tools.** It never installs anything. The LLM
   planner is not offered ffuf, which runs only in the fixed plan.
@@ -516,8 +519,8 @@ status (`completed`, `incomplete`, `interrupted`, `exited`, `refused`, `failed`,
 `crashed` or `running`) and counts, and `op06d report` renders any of them again. A
 run whose process stopped without closing it (a second Ctrl+C, `docker stop`'s
 timeout, a killed process) stays `running`; once no op06d container uses the store,
-`op06d runs --db /out/evidence.db --close <run_id>` closes it as `crashed` and writes its
-report. See [Stopping a run](docs/operator-runbook.md#stopping-a-run) and [Closing a run
+`op06d runs --db /out/evidence.db --close <run_id>` closes it as `crashed`, clears its
+OpenVAS egress allowlist if the gateway still holds it, and writes its report. See [Stopping a run](docs/operator-runbook.md#stopping-a-run) and [Closing a run
 left running](docs/operator-runbook.md#closing-a-run-left-running) in the operator
 runbook.
 

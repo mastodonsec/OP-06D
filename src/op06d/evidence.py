@@ -212,6 +212,15 @@ CREATE TABLE IF NOT EXISTS finding_merges (
     PRIMARY KEY (run_id, merged_id)
 );
 
+-- The run's use of the OpenVAS egress gateway (op06d.egress.EgressGuard.as_record):
+-- the sockets, the allowlist (addresses, SHA-256, expiry), whether it was loaded
+-- and cleared, and every egress check probe. op06d runs --close reads it to clear
+-- a crashed run's list on the gateway.
+CREATE TABLE IF NOT EXISTS run_egress (
+    run_id       TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+    egress_json  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS run_merge_rules (
     run_id      TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
     rules_json  TEXT NOT NULL
@@ -409,6 +418,8 @@ class ReconstructedRun(_Frozen):
     # version, sha256}, "groups": [MergeGroup.as_dict(), ...]}; None for a run
     # closed before merging existed, or not closed yet.
     merges: dict[str, Any] | None = None
+    # The run's use of the OpenVAS egress gateway (op06d.egress); None when it had none.
+    egress: dict[str, Any] | None = None
 
 
 class ChildRow(_Frozen):
@@ -840,6 +851,24 @@ class EvidenceStore:
         value = _loads(row["plan_json"], None)
         return value if isinstance(value, dict) else None
 
+    def record_egress(self, run_id: str, egress: dict[str, Any]) -> None:
+        """Store (or replace) the run's use of the OpenVAS egress gateway."""
+        payload = json.dumps(scrub(egress), default=repr, sort_keys=True)
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO run_egress (run_id, egress_json) VALUES (?, ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET egress_json=excluded.egress_json",
+                (run_id, payload),
+            )
+
+    def get_egress(self, run_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT egress_json FROM run_egress WHERE run_id=?", (run_id,)).fetchone()
+        if row is None:
+            return None
+        value = _loads(row["egress_json"], None)
+        return value if isinstance(value, dict) else None
+
     def record_interruption(self, run_id: str, interruption: dict[str, Any]) -> None:
         """Store (or replace) how a run ended other than by finishing: an operator
         stop (SIGINT or SIGTERM, status ``interrupted``), EXIT at the run brief
@@ -1036,5 +1065,5 @@ class EvidenceStore:
             run=run, actions=self.list_actions(run_id), findings=self.list_findings(run_id),
             issues=self.list_issues(run_id), planner=self.get_planner(run_id),
             address_plan=self.get_address_plan(run_id), interruption=self.get_interruption(run_id),
-            merges=self.get_merges(run_id),
+            merges=self.get_merges(run_id), egress=self.get_egress(run_id),
         )

@@ -10,7 +10,7 @@ Runs inside the scanner, after the isolation check printed PASS:
 
 It asks the real toolbox (the gate, the openvas plugin, the audit log) to run
 openvas against Juice Shop (172.31.77.10), the OP-06D scanner (172.31.77.20),
-Greenbone's ospd-openvas (172.31.77.30) and a public address (1.1.1.1). Every
+the OP-06D egress gateway (172.31.77.30) and a public address (1.1.1.1). Every
 one must be denied at the gate: no approval is asked, no GMP session is
 opened and no scan_started entry is written. Then it runs openvas against
 DVWA (172.31.77.11, in scope) with the same engagement less its
