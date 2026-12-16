@@ -59,6 +59,13 @@ nothing Markdown-specific belongs in ``build_report``.
   the target: the report labels them "Template references" and leaves out
   any that names a CVE the finding does not itself claim (its ``cve``
   list). The evidence store keeps the template's full list.
+* A target that degraded during the run leads the report: the Executive
+  Summary opens with Target disruption (which target, when, which tool was
+  running, what was not assessed), Limitations has a ``target_degraded``
+  entry, and Assessment coverage marks its remaining steps as not run. The
+  findings of the action that showed it are left out of the findings, the
+  counts and the merges, and are listed in the appendix "Collected while the
+  target was degraded"; the evidence store keeps them unchanged.
 
 **Tools.** What the report says about a tool comes from its plugin
 (``op06d.registry``): an action's label, what a completed action assessed,
@@ -68,6 +75,7 @@ references are shown and its line under Tools used.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
@@ -75,6 +83,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from op06d.egress import report_lines as egress_report_lines
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
+from op06d.target_health import TARGETS_DEGRADED
 from op06d.toolplugin import PER_ADDRESS, PER_ENTRY, ToolPlugin, active_registry
 
 __all__ = [
@@ -131,6 +140,21 @@ class SeverityCount(_Frozen):
     count: int
 
 
+class DisruptionView(_Frozen):
+    """One address the run found degraded and quarantined (op06d.target_health)."""
+
+    address: str
+    target: str  # the target of the action that showed it
+    at: str
+    tool: str
+    iteration: int | None = None
+    signals: str
+    probe: str = ""
+    not_assessed: list[str] = Field(default_factory=list)
+    collected: int = 0  # findings of that action, listed in the appendix
+    text: str
+
+
 class ExecutiveSummary(_Frozen):
     headline: str
     assets_tested: int
@@ -140,6 +164,8 @@ class ExecutiveSummary(_Frozen):
     severity_counts: list[SeverityCount] = Field(default_factory=list)
     # One line per action whose results are missing or cut, in action order.
     coverage_gaps: list[str] = Field(default_factory=list)
+    # Target disruption: each address the run quarantined as degraded, in order.
+    disruptions: list[DisruptionView] = Field(default_factory=list)
 
 
 class AddressGroupView(_Frozen):
@@ -301,6 +327,8 @@ class FindingsSection(_Frozen):
     groups: list[SeverityGroup]
     total: int
     tool_findings: int | None = None
+    # Findings collected while their target was degraded: not counted, listed in their own appendix.
+    degraded: list[FindingView] = Field(default_factory=list)
 
 
 class ActionView(_Frozen):
@@ -515,6 +543,7 @@ _STATUS_CAUSES = {
 }
 _WALL_CLOCK_CAUSE = "stopped at the run's wall-clock limit"
 _PROFILE_TOO_SLOW = "deny: profile_too_slow:"
+_TARGET_DEGRADED = "deny: target_degraded:"
 _WINDOW_TOO_SHORT = "deny: window_too_short:"
 _DEADLINE_REACHED = "deadline_reached"
 
@@ -605,6 +634,8 @@ def _coverage_gaps(run: ReconstructedRun) -> list[CoverageGap]:
                 gaps.append(_gap(a, skipped[a.action_id], "host timeout", ran=True))
         elif retried_ok(n, a):
             continue  # the planner retried, and that action covered the target
+        elif a.gate_reason.startswith(_TARGET_DEGRADED):
+            gaps.append(_gap(a, a.target, "refused: the target was degraded and quarantined", ran=False))
         elif a.outcome == "declined":
             gaps.append(_gap(a, a.target, "approval not granted", ran=False))
         elif a.gate_reason.startswith(_PROFILE_TOO_SLOW) and _in_scope(a.target, run.run.scope):
@@ -756,6 +787,7 @@ def _partial_text(run: ReconstructedRun, a: ActionRow) -> str:
 
 def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> CoverageSection:
     entries: list[CoverageEntry] = []
+    tripped = {e.get("action_id") for e in run.health_events if e.get("state") == "degraded"}
     for a in sorted(run.actions, key=_action_sort_key):
         target = f"{a.target} ({a.scanned_ip})" if a.scanned_ip and a.scanned_ip != a.target else a.target
         if a.executed and (a.coverage or {}).get("partial") is True:
@@ -766,11 +798,23 @@ def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> Coverag
                 f"{_deadline_cause(a, run.issues).capitalize()} before it finished: what it would have assessed "
                 "was not covered, and its partial output is not used. See Limitations & Notes.")))
             continue
+        if not a.executed and a.gate_reason.startswith(_TARGET_DEGRADED):
+            entries.append(CoverageEntry(target=target, tool=a.tool, text=(
+                f"Not run: {_quarantine_words(a.gate_reason)} See Target disruption in the Executive Summary.")))
+            continue
         if not a.executed or (a.status or "ok") != "ok":
             continue
         plugin = active_registry().get(a.tool)
         text = plugin.coverage_text(a.coverage) if plugin is not None else NOT_RECORDED
+        if a.action_id in tripped:
+            text = (f"Ran while the target degraded (step {a.iteration}); its findings are listed in the appendix "
+                    f"\"Collected while the target was degraded\" and not counted. {text}")
         entries.append(CoverageEntry(target=target, tool=a.tool, text=text))
+    for planned in (run.interruption or {}).get("not_run") or [] if run.run.status == TARGETS_DEGRADED else []:
+        if isinstance(planned, dict):
+            entries.append(CoverageEntry(target=str(planned.get("target")), tool=str(planned.get("tool")), text=(
+                "Not run: every in-scope address was quarantined as degraded, so the run ended before this "
+                "step. See Target disruption in the Executive Summary.")))
     note = (f"{len(gaps)} action(s) did not complete or did not run and are not covered above; "
             "the Executive Summary lists them." if gaps else "")
     performed = _performed(run)
@@ -1024,6 +1068,19 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
         detail = (f"The LLM planner ended the run before its objective was met ({why}); assets it had "
                   "not reached were not assessed.")
         return lead, [IssueView(kind="run_incomplete", detail=detail)]
+    if status == TARGETS_DEGRADED:
+        record = run.interruption or {}
+        lead = ("This run ended early: every in-scope address was quarantined as degraded (see Target "
+                "disruption). The results below cover the actions that ran before that.")
+        issues = [IssueView(kind="run_targets_degraded", detail=(
+            "Every in-scope address was quarantined as degraded, so the run ended; the steps still planned "
+            "did not run."))]
+        for planned in record.get("not_run") or []:
+            if isinstance(planned, dict):
+                issues.append(IssueView(kind="planned_action_not_run", detail=(
+                    f"{planned.get('tool')} on {planned.get('target')} was planned and did not run: its "
+                    "target was quarantined as degraded.")))
+        return lead, issues
     if status == "running":
         detail = ("The evidence store records this run as running, with no end time: it did not "
                   "finish. It was stopped before it could close the run (or was still running when "
@@ -1035,10 +1092,96 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
     return "", []
 
 
-def _merge_groups(run: ReconstructedRun) -> list[dict[str, Any]]:
+_DEGRADED_STEP_RE = re.compile(r"^deny: target_degraded: (\S+) ")
+
+
+def _quarantine_words(reason: str) -> str:
+    """A target_degraded refusal in a sentence: which address, when, after which action."""
+    text = reason[len(_TARGET_DEGRADED):].strip()
+    head = text.split("; re-assess", 1)[0].strip().rstrip(".")
+    return f"{head[:1].upper()}{head[1:]}." if head else "The target was quarantined as degraded."
+
+
+def _step(tool: object, target: object, iteration: object) -> str:
+    return f"{tool} on {target}" + (f" (step {iteration})" if iteration is not None else "")
+
+
+def _disruptions(run: ReconstructedRun) -> list[DisruptionView]:
+    """Target disruption: each address the run quarantined as degraded, with
+    what was not assessed on it (the actions refused as target_degraded, and the
+    planned steps a run that ended for it did not reach)."""
+    out: list[DisruptionView] = []
+    not_run = ((run.interruption or {}).get("not_run") or []) if run.run.status == TARGETS_DEGRADED else []
+    pinned = {a.target: a.scanned_ip for a in run.actions if a.scanned_ip}
+    collected: dict[int | None, int] = {}
+    for info in run.degraded_findings.values():
+        collected[info.get("audit_seq")] = collected.get(info.get("audit_seq"), 0) + 1
+    for e in run.health_events:
+        if e.get("state") != "degraded":
+            continue
+        address = str(e.get("address"))
+        refused = [_step(a.tool, a.target, a.iteration) for a in sorted(run.actions, key=_action_sort_key)
+                   if not a.executed and (m := _DEGRADED_STEP_RE.match(a.gate_reason or "")) and m.group(1) == address]
+        later = [_step(p.get("tool"), p.get("target"), None) for p in not_run if isinstance(p, dict)
+                 and (p.get("target") == address or pinned.get(str(p.get("target"))) == address
+                      or p.get("target") == e.get("target"))]
+        missing = refused + later
+        named = f"{address} ({e.get('target')})" if e.get("target") not in (None, address) else address
+        signals = "; ".join(str(s.get("text")) for s in e.get("signals") or [] if isinstance(s, dict))
+        probe = e.get("probe") if isinstance(e.get("probe"), dict) else None
+        n = collected.get(e.get("audit_seq"), 0)
+        text = (f"{named} was found degraded at {e.get('at')} while {e.get('tool')} was running (step "
+                f"{e.get('iteration')}): {signals}."
+                + (f" A confirmation probe found nothing answering ({_probe_words(probe)})." if probe else "")
+                + " OP-06D quarantined it: no further action was sent to it in this run. "
+                + (f"Not assessed on it: {'; '.join(missing)}. " if missing else
+                   "No step of the run was left to assess on it. ")
+                + (f"The {n} finding(s) {e.get('tool')} collected in that action are listed in the appendix "
+                   "\"Collected while the target was degraded\" and are not counted. " if n else "")
+                + "Re-assess it in a new run once the client confirms it has recovered.")
+        out.append(DisruptionView(
+            address=address, target=str(e.get("target") or address), at=str(e.get("at")),
+            tool=str(e.get("tool")), iteration=e.get("iteration") if isinstance(e.get("iteration"), int) else None,
+            signals=signals, probe=_probe_words(probe) if probe else "", not_assessed=missing, collected=n,
+            text=text))
+    return out
+
+
+def _probe_words(probe: dict[str, Any] | None) -> str:
+    if not probe:
+        return ""
+    if not probe.get("sent"):
+        return f"not sent: {probe.get('why') or 'refused'}"
+    return ", ".join(f"port {r.get('port')}/tcp {r.get('result')}" for r in probe.get("results") or []
+                     if isinstance(r, dict)) or "no port probed"
+
+
+def _health_issues(run: ReconstructedRun) -> list[IssueView]:
+    """Limitations entries for target health: ``target_degraded`` for each
+    address quarantined, ``target_suspect`` for each soft signal a probe found
+    answering."""
+    issues: list[IssueView] = []
+    for d in _disruptions(run):
+        issues.append(IssueView(kind="target_degraded", detail=d.text))
+    for e in run.health_events:
+        if e.get("state") != "suspect":
+            continue
+        probe = e.get("probe") if isinstance(e.get("probe"), dict) else None
+        signals = "; ".join(str(s.get("text")) for s in e.get("signals") or [] if isinstance(s, dict))
+        issues.append(IssueView(kind="target_suspect", detail=(
+            f"{e.get('address')} showed strain during {e.get('tool')} on {e.get('target')} (step "
+            f"{e.get('iteration')}) at {e.get('at')}: {signals}. "
+            + (f"A confirmation probe found it answering ({_probe_words(probe)}), so testing continued; "
+               if probe and probe.get("sent") else
+               f"The confirmation probe was not sent ({_probe_words(probe)}), so testing continued; ")
+            + "results from that target may be incomplete.")))
+    return issues
+
+
+def _merge_groups(run: ReconstructedRun, known: set[str]) -> list[dict[str, Any]]:
     """The stored merge groups the report applies: each needs two members or
-    more, all of them findings of this run, none in an earlier group."""
-    known = {f.finding_id for f in run.findings}
+    more, all of them in ``known`` (the run's findings the report counts),
+    none in an earlier group."""
     used: set[str] = set()
     out: list[dict[str, Any]] = []
     for g in (run.merges or {}).get("groups") or []:
@@ -1128,10 +1271,13 @@ def build_report(run: ReconstructedRun) -> Report:
         _asset_identity(None, a.scanned_ip or a.target) for a in run.actions if a.executed
     }
     executed_targets.discard("")
-    rows = {f.finding_id: f for f in run.findings}
-    merged = [_merged_view(g, rows) for g in _merge_groups(run)]
+    # Findings collected while their target was degraded stay in the store; the report lists
+    # them in their own appendix and leaves them out of the findings, the counts and the merges.
+    kept = [f for f in run.findings if f.finding_id not in run.degraded_findings]
+    rows = {f.finding_id: f for f in kept}
+    merged = [_merged_view(g, rows) for g in _merge_groups(run, set(rows))]
     in_groups = {m.finding_id for v in merged for m in v.members}
-    views = [_tool_finding_view(f) for f in run.findings if f.finding_id not in in_groups] + merged
+    views = [_tool_finding_view(f) for f in kept if f.finding_id not in in_groups] + merged
     severity_counts: dict[str, int] = {}
     for v in views:
         severity_counts[v.severity] = severity_counts.get(v.severity, 0) + 1
@@ -1140,17 +1286,18 @@ def build_report(run: ReconstructedRun) -> Report:
     coverage = _coverage_section(run, gaps)
     headline = _executive_headline(len(views), severity_counts, len(executed_targets), gaps)
     if merged:
-        headline += (f" {len(run.findings)} findings from the tools, reported as {len(views)}: findings "
+        headline += (f" {len(kept)} findings from the tools, reported as {len(views)}: findings "
                      "that state the same fact were merged (see Methodology).")
     executive_summary = ExecutiveSummary(
         headline=f"{unfinished} {headline}" if unfinished else headline,
         assets_tested=len(executed_targets),
         total_findings=len(views),
-        tool_findings=len(run.findings) if merged else None,
+        tool_findings=len(kept) if merged else None,
         severity_counts=[
             SeverityCount(severity=s, count=severity_counts.get(s, 0)) for s in SEVERITY_ORDER
         ],
         coverage_gaps=[g.text for g in gaps],
+        disruptions=_disruptions(run),
     )
 
     name_and_ip = str((r.intensity or {}).get("name_and_ip") or "once")
@@ -1190,7 +1337,7 @@ def build_report(run: ReconstructedRun) -> Report:
             "state-changing action were out of scope for this engagement and were not attempted."
         ),
         tool_details=_tool_details(run),
-        merge_note=_merge_note(run, len(run.findings), len(views)),
+        merge_note=_merge_note(run, len(kept), len(views)),
     )
 
     groups: list[SeverityGroup] = []
@@ -1198,8 +1345,10 @@ def build_report(run: ReconstructedRun) -> Report:
         matching = sorted((v for v in views if v.severity == severity), key=_finding_sort_key)
         if matching:
             groups.append(SeverityGroup(severity=severity, findings=matching))
-    findings_section = FindingsSection(groups=groups, total=len(views),
-                                       tool_findings=len(run.findings) if merged else None)
+    findings_section = FindingsSection(
+        groups=groups, total=len(views), tool_findings=len(kept) if merged else None,
+        degraded=sorted((_tool_finding_view(f) for f in run.findings if f.finding_id in run.degraded_findings),
+                        key=_finding_sort_key))
 
     audit_trail = AuditTrailSection(
         actions=[
@@ -1218,7 +1367,7 @@ def build_report(run: ReconstructedRun) -> Report:
     )
 
     limitations = LimitationsSection(
-        issues=(unfinished_issues + _stored_issues(_limitation_rows(run)) + _refusal_issues(run)
+        issues=(_health_issues(run) + unfinished_issues + _stored_issues(_limitation_rows(run)) + _refusal_issues(run)
                 + _skipped_vhost_issues(address_groups, [g for g in (run.address_plan or {}).get("groups") or []
                                                          if isinstance(g, dict)])),
     )
@@ -1319,8 +1468,21 @@ def _render_header(h: Header) -> list[str]:
     ]
 
 
+DISRUPTION_HEADING = "Target disruption"
+DEGRADED_APPENDIX = "Collected while the target was degraded"
+DEGRADED_APPENDIX_INTRO = ("Findings recorded by the action during which their target was found degraded. The "
+                           "target was no longer answering normally, so they may be incomplete or wrong (a "
+                           "struggling web server can answer junk paths with 200). They are not in Findings, "
+                           "the counts or the merged findings; the evidence store keeps them unchanged.")
+
+
 def _render_executive_summary(s: ExecutiveSummary) -> list[str]:
-    lines = ["## Executive Summary", "", s.headline, "", f"Assets tested: {s.assets_tested}", ""]
+    lines = ["## Executive Summary", ""]
+    if s.disruptions:
+        lines += [f"### {DISRUPTION_HEADING}", ""]
+        for d in s.disruptions:
+            lines += [_md_escape(d.text), ""]
+    lines += [s.headline, "", f"Assets tested: {s.assets_tested}", ""]
     lines += ["| Severity | Count |", "|---|---|"]
     lines += [f"| {c.severity.capitalize()} | {c.count} |" for c in s.severity_counts]
     lines += ["", f"Total findings: {s.total_findings}"
@@ -1434,6 +1596,19 @@ def _render_merge_appendix(section: FindingsSection) -> list[str]:
     return lines
 
 
+def _render_degraded_appendix(section: FindingsSection) -> list[str]:
+    if not section.degraded:
+        return []
+    lines = [f"## Appendix: {DEGRADED_APPENDIX.lower()}", "", DEGRADED_APPENDIX_INTRO, "",
+             "| Finding ID | Tool | Severity | Host | Port | Title |", "|---|---|---|---|---|---|"]
+    for f in section.degraded:
+        port = f"{f.port}/{f.protocol or 'tcp'}" if f.port is not None else "-"
+        lines.append(f"| `{f.finding_id}` | {f.source_tool} | {f.severity} | "
+                     f"{_md_escape(f.hostname or f.ip or '-')} | {port} | {_md_escape(f.title)} |")
+    lines.append("")
+    return lines
+
+
 def _render_audit_trail(a: AuditTrailSection) -> list[str]:
     lines = ["## Assessment Activity", ""]
     if a.tool_versions:
@@ -1516,4 +1691,5 @@ def render_markdown(report: Report) -> str:
     lines += _render_planner(report.planner)
     lines += _render_limitations(report.limitations)
     lines += _render_merge_appendix(report.findings)
+    lines += _render_degraded_appendix(report.findings)
     return "\n".join(lines).rstrip() + "\n"

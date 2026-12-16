@@ -499,7 +499,9 @@ def _httpx_tool() -> HttpxTool:
     def runner(argv, timeout, *, env=None):
         if "-version" in argv:
             return ProcessResult(0, b"", PD_VERSION.encode())
-        return ProcessResult(0, JUICE.replace("172.31.77.10", IP).encode(), b"")
+        # nmap reports 22 open (ssh) here, so httpx's answer there is a non-HTTP reply, not a refusal
+        out = JUICE.replace("172.31.77.10", IP).replace("connection refused", "malformed HTTP response")
+        return ProcessResult(0, out.encode(), b"")
     return HttpxTool(20, httpx_path="httpx", runner=runner, which=lambda name: "/usr/local/bin/httpx")
 
 

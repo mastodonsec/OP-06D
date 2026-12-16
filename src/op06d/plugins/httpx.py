@@ -67,6 +67,7 @@ from op06d.normalize import (
     tool_issue,
 )
 from op06d.report import NOT_RECORDED
+from op06d.target_health import KIND_PORT, connection_state, failed_connection
 from op06d.toolplugin import PER_ADDRESS, PlanStep, ToolPlugin
 from op06d.tools import (
     DEADLINE_REACHED,
@@ -640,6 +641,28 @@ def http_observation(finding: Any) -> dict[str, Any] | None:
     return seen
 
 
+def health_signals(findings: object) -> list[dict[str, Any]]:
+    """What one httpx result says about the probed address (``ToolPlugin.health_signals``):
+    a port that answered is open; one that failed with a connection error is
+    refused, reset or silent as the error names it. A port that sent nothing
+    back, or failed after the connection was made, says nothing. An httpx run
+    that failed with a connection error is ``connection_failed``. Pure: reads
+    the result only."""
+    if not isinstance(findings, dict):
+        return []
+    out = failed_connection(findings)
+    for r in findings.get("results") or []:
+        if not isinstance(r, dict) or not isinstance(r.get("port"), int):
+            continue
+        if r.get("answered") is True:
+            out.append({"kind": KIND_PORT, "port": r["port"], "state": "open", "detail": "httpx: answered"})
+            continue
+        state = connection_state(r.get("error"))
+        if state is not None:
+            out.append({"kind": KIND_PORT, "port": r["port"], "state": state, "detail": f"httpx: {r.get('error')}"})
+    return out
+
+
 PLUGIN = ToolPlugin(
     name=NAME,
     plan_order=15,
@@ -664,4 +687,5 @@ PLUGIN = ToolPlugin(
     version_display=lambda v: f"httpx {v[NAME]}",
     version_lines=lambda t: [f"httpx {t[NAME]} (ProjectDiscovery)"],
     http_observation=http_observation,
+    health_signals=health_signals,
 )

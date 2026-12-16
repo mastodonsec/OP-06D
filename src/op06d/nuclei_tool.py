@@ -413,6 +413,38 @@ def parse_templates_loaded(stderr: str) -> int | None:
     return count
 
 
+# nuclei's max-host-error skip, at any log level: "Skipped <host> from target
+# list as found unresponsive <n> times".
+_UNRESPONSIVE_RE = re.compile(r"Skipped (\S+) from target list as found unresponsive", re.I)
+
+
+def parse_request_stats(stderr: str) -> dict[str, Any]:
+    """From nuclei's ``-stats-json`` stderr lines (the last one wins): the
+    requests it sent and how many failed (``requests``, ``errors``; None when
+    no stats line gave them), and whether it skipped the host as unresponsive
+    (``unresponsive``, from its max-host-error line). Never raises."""
+    out: dict[str, Any] = {"requests": None, "errors": None, "unresponsive": False}
+    for line in stderr.splitlines():
+        line = line.strip()
+        if _UNRESPONSIVE_RE.search(line):
+            out["unresponsive"] = True
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        try:
+            requests, errors = int(str(obj["requests"]).strip()), int(str(obj["errors"]).strip())
+        except (KeyError, ValueError, TypeError):
+            continue
+        if requests >= 0 and errors >= 0:
+            out["requests"], out["errors"] = requests, errors
+    return out
+
+
 def _hostname_of(value: str) -> str:
     value = value.strip()
     if "://" not in value:
@@ -837,6 +869,7 @@ class NucleiTool:
                 f["suppressed"] = {"reason": reason}
         off =sorted({f["matched_at"] or f["host"] for f in findings if not on_target(f, target)})
         templates_loaded = parse_templates_loaded(stderr)
+        stats = parse_request_stats(stderr)
         result: dict[str, Any] = {
             "scanner": "nuclei",
             "templates_pin": self._pin,
@@ -848,7 +881,9 @@ class NucleiTool:
             "out_of_band": "self-hosted" if self._interactsh else "off",
             "findings": kept,
             "summary": {"findings": len(kept), "off_target": len(findings) - len(kept),
-                        "unparsed_lines": bad, "templates_loaded": templates_loaded},
+                        "unparsed_lines": bad, "templates_loaded": templates_loaded,
+                        "requests": stats["requests"], "errors": stats["errors"],
+                        "unresponsive": stats["unresponsive"]},
         }
         if hostname:
             result["target_hostname"] = hostname  # which name this pinned IP was

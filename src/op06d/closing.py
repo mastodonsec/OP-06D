@@ -13,7 +13,8 @@ process alive (finished, stopped, EXIT at the brief, an internal error), and by
 2. the duplicate findings merged for the report (``op06d.finding_merge``):
    the groups are stored beside the findings, which stay unchanged
    (``EvidenceStore.record_merges``), and one ``findings_merged`` audit entry
-   records the rule file and every group;
+   records the rule file and every group; a finding collected while its
+   target was degraded (``op06d.target_health``) is left out;
 3. the run's status, which ``settle`` may still change (``op06d run`` uses it
    for a stop that arrives during the closing steps);
 4. the audit log's SHA-256 and the run's end (``EvidenceStore.finish_run``);
@@ -102,7 +103,9 @@ def _settle_findings(store: EvidenceStore, run: RunRow, mapping: SeverityMapping
 
 
 def _merge_findings(store: EvidenceStore, run: RunRow, rules: MergeRules, audit: AuditLog) -> None:
-    findings = store.list_findings(run.run_id)
+    # Findings collected while their target was degraded are never merged (or counted).
+    degraded = store.degraded_findings(run.run_id)
+    findings = [f for f in store.list_findings(run.run_id) if f.finding_id not in degraded]
     groups = merge_findings(findings, rules)
     reported = len(findings) - sum(len(g.member_ids) for g in groups) + len(groups)
     store.record_merges(run.run_id, rules.as_dict(), [g.as_dict() for g in groups])
