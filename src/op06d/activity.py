@@ -551,6 +551,13 @@ class ActivityStream:
                         phase=clean(p.get("phase"), 20) or None, sha256=p.get("sha256"))
         elif ev in ("finding_adjusted", "finding_rerecorded"):
             self._audit(e, "audit", f"{ev} {reason}", finding_id=clean(p.get("finding_id"), 40) or None)
+        elif ev == "log_recovered":
+            damage = p.get("damage") if isinstance(p.get("damage"), dict) else {}
+            self._audit(e, "audit", f"log recovered: {clean(p.get('previous_segment'), 160)} sealed at line "
+                        f"{clean(damage.get('line'), 12)} ({clean(damage.get('kind'), 20)}); continues in "
+                        f"{clean(p.get('segment'), 160)}", colour="magenta",
+                        previous_segment=p.get("previous_segment"), segment=p.get("segment"),
+                        damage=clean(damage.get("kind"), 20) or None)
         elif ev == "run_failed":
             self._audit(e, "error", f"internal error: {clean(p.get('message'), FIELD_CHARS)}; closing the run "
                         "as failed", outcome="failed", colour="red", error=p.get("error"))

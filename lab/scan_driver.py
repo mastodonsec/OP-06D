@@ -75,54 +75,58 @@ def run(
     responsible for that, so the audit log starts empty too). Returns a
     machine-readable summary."""
     from op06d.audit import AuditLog, read_log, verify_log
+    from op06d.writer_lock import acquire
     from op06d.engagement import load_engagement
     from op06d.gate import Gate
     from op06d.tools import GatedToolbox, ToolAction, default_tools
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    eng = load_engagement(engagement_path)
-    log = AuditLog.for_engagement(eng, out_dir / audit_subdir)
-    tools = default_tools(eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin)
-    box = GatedToolbox(eng, Gate(eng, audit_pin=log.record_dns_pin), log, tools)
+    # One writer per output folder, as for op06d run (op06d.writer_lock).
+    with acquire(out_dir, command="lab/scan_driver.py"):
+        eng = load_engagement(engagement_path)
+        log = AuditLog.for_engagement(eng, out_dir / audit_subdir)
+        tools = default_tools(eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin)
+        box = GatedToolbox(eng, Gate(eng, audit_pin=log.record_dns_pin), log, tools)
 
-    runs_summary = []
-    for i, (name, tool, target, params, ext) in enumerate(RUNS, 1):
-        # Progress only. Callers parse the --json summary file, never stdout.
-        print(f"starting row {i}/{len(RUNS)}: {name}", flush=True)
-        r = box.execute(ToolAction(tool, target, params), iteration=i)
-        row: dict = {
-            "name": name,
-            "tool": tool,
-            "target": target,
-            "outcome": r.outcome.value,
-            "status": r.status or None,
-            "stage": r.decision.stage,
-            "risk": r.risk.name if r.risk is not None else None,
-            "executed": r.executed,
-            "reason": r.decision.reason,
+        runs_summary = []
+        for i, (name, tool, target, params, ext) in enumerate(RUNS, 1):
+            # Progress only. Callers parse the --json summary file, never stdout.
+            print(f"starting row {i}/{len(RUNS)}: {name}", flush=True)
+            r = box.execute(ToolAction(tool, target, params), iteration=i)
+            row: dict = {
+                "name": name,
+                "tool": tool,
+                "target": target,
+                "outcome": r.outcome.value,
+                "status": r.status or None,
+                "stage": r.decision.stage,
+                "risk": r.risk.name if r.risk is not None else None,
+                "executed": r.executed,
+                "reason": r.decision.reason,
+            }
+            if r.executed:
+                raw = (r.raw_output if isinstance(r.raw_output, str)
+                       else json.dumps(r.raw_output, indent=2, default=repr))
+                (out_dir / f"{name}.{ext}").write_text(raw, encoding="utf-8")
+                (out_dir / f"{name}.findings.json").write_text(
+                    json.dumps(r.findings, indent=2, default=repr), encoding="utf-8"
+                )
+                row["findings"] = r.findings
+            runs_summary.append(row)
+
+        entries = read_log(log.path)
+        dns_pinned = {e.target: e.parameters.get("resolved_ips") for e in entries if e.event == "dns_pinned"}
+        action_executed = [
+            {"target": e.target, "tool": e.tool, "reason": e.reason}
+            for e in entries if e.event == "action_executed"
+        ]
+        return {
+            "runs": runs_summary,
+            "audit_entries": verify_log(log.path),
+            "audit_path": str(log.path),
+            "dns_pinned": dns_pinned,
+            "action_executed": action_executed,
         }
-        if r.executed:
-            raw = r.raw_output if isinstance(r.raw_output, str) else json.dumps(r.raw_output, indent=2, default=repr)
-            (out_dir / f"{name}.{ext}").write_text(raw, encoding="utf-8")
-            (out_dir / f"{name}.findings.json").write_text(
-                json.dumps(r.findings, indent=2, default=repr), encoding="utf-8"
-            )
-            row["findings"] = r.findings
-        runs_summary.append(row)
-
-    entries = read_log(log.path)
-    dns_pinned = {e.target: e.parameters.get("resolved_ips") for e in entries if e.event == "dns_pinned"}
-    action_executed = [
-        {"target": e.target, "tool": e.tool, "reason": e.reason}
-        for e in entries if e.event == "action_executed"
-    ]
-    return {
-        "runs": runs_summary,
-        "audit_entries": verify_log(log.path),
-        "audit_path": str(log.path),
-        "dns_pinned": dns_pinned,
-        "action_executed": action_executed,
-    }
 
 
 def main(argv: list[str] | None = None) -> int:

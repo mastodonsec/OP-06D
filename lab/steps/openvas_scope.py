@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import sys
 
 OUT_OF_SCOPE = ("172.31.77.10", "172.31.77.20", "172.31.77.30", "1.1.1.1")
@@ -51,6 +52,7 @@ class Refuse:
 
 def check(engagement: str, audit_dir: str) -> dict:
     from op06d.audit import AuditLog, read_log, verify_log
+    from op06d.writer_lock import acquire
     from op06d.engagement import load_engagement
     from op06d.gate import Gate
     from op06d.plugins import openvas
@@ -62,20 +64,22 @@ def check(engagement: str, audit_dir: str) -> dict:
     tools = [t for t in build_tools(eng) if t.name == openvas.NAME]
     if not tools:
         return {"ok": False, "why": "the engagement does not enable openvas (tool_options.openvas)", "targets": []}
-    log = AuditLog.for_engagement(eng, audit_dir)
-    box = GatedToolbox(eng, Gate(eng, audit_pin=log.record_dns_pin), log, tools, approver=Refuse())
-    rows = []
-    for i, target in enumerate(OUT_OF_SCOPE, start=1):
-        result = box.execute(ToolAction(openvas.NAME, target, {}), iteration=i)
-        rows.append({"target": target, "executed": result.executed, "stage": result.decision.stage,
-                     "reason": result.decision.reason})
-    # The same engagement without its pre-approval of OpenVAS (no packets-per-second cap).
-    unlisted = eng.model_copy(update={"intensity": eng.intensity.model_copy(update={"allow_uncapped": []})})
-    box = GatedToolbox(unlisted, Gate(unlisted, audit_pin=log.record_dns_pin), log,
-                       [t for t in build_tools(unlisted) if t.name == openvas.NAME], approver=Refuse())
-    result = box.execute(ToolAction(openvas.NAME, IN_SCOPE, {}), iteration=len(rows) + 1)
-    not_listed = {"target": IN_SCOPE, "executed": result.executed, "stage": result.decision.stage,
-                  "reason": result.decision.reason}
+    pathlib.Path(audit_dir).mkdir(parents=True, exist_ok=True)
+    with acquire(audit_dir, command="lab/steps/openvas_scope.py", engagement=eng.engagement):  # one writer
+        log = AuditLog.for_engagement(eng, audit_dir)
+        box = GatedToolbox(eng, Gate(eng, audit_pin=log.record_dns_pin), log, tools, approver=Refuse())
+        rows = []
+        for i, target in enumerate(OUT_OF_SCOPE, start=1):
+            result = box.execute(ToolAction(openvas.NAME, target, {}), iteration=i)
+            rows.append({"target": target, "executed": result.executed, "stage": result.decision.stage,
+                         "reason": result.decision.reason})
+        # The same engagement without its pre-approval of OpenVAS (no packets-per-second cap).
+        unlisted = eng.model_copy(update={"intensity": eng.intensity.model_copy(update={"allow_uncapped": []})})
+        box = GatedToolbox(unlisted, Gate(unlisted, audit_pin=log.record_dns_pin), log,
+                           [t for t in build_tools(unlisted) if t.name == openvas.NAME], approver=Refuse())
+        result = box.execute(ToolAction(openvas.NAME, IN_SCOPE, {}), iteration=len(rows) + 1)
+        not_listed = {"target": IN_SCOPE, "executed": result.executed, "stage": result.decision.stage,
+                      "reason": result.decision.reason}
     entries = read_log(log.path)
     events = [e.event for e in entries]
     ok = (all(not r["executed"] and r["stage"] == "scope" for r in rows)

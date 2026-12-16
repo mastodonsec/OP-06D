@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from op06d.audit import EVENT_FINDING_ADJUSTED, EVENT_FINDINGS_MERGED, AuditLog
+from op06d.audit import EVENT_FINDING_ADJUSTED, EVENT_FINDINGS_MERGED, AuditLog, parse_segment_name, segment_paths
 from op06d.evidence import STATUS_RUNNING, EvidenceError, EvidenceStore, FindingRow, RunRow
 from op06d.normalize import (
     Asset,
@@ -117,6 +117,20 @@ def _merge_findings(store: EvidenceStore, run: RunRow, rules: MergeRules, audit:
     )
 
 
+def spanned_segments(started_in: str | None, closing_in: Path) -> list[dict[str, Any]]:
+    """Every audit log segment a run spans, from the one it started in to the
+    one it is closed in, as ``{"path", "sha256"}``; empty when both are the
+    same segment (a run that did not span a recovery of the log)."""
+    if not started_in:
+        return []
+    first = parse_segment_name(Path(started_in.replace("\\", "/")).name)
+    last = parse_segment_name(closing_in.name)
+    if first is None or last is None or first[0] != last[0] or first[1] >= last[1]:
+        return []
+    return [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            for number, path in segment_paths(closing_in) if first[1] <= number <= last[1]]
+
+
 def close_run(
     store: EvidenceStore,
     run_id: str,
@@ -158,9 +172,10 @@ def close_run(
     _merge_findings(store, run, merge_rules if merge_rules is not None else load_finding_merge(), audit)
     if settle is not None:
         status = settle(status)
-    log_path = Path(getattr(log, "path", log))
+    log_path = Path(audit.path)
     audit_sha256 = hashlib.sha256(log_path.read_bytes()).hexdigest()
-    store.finish_run(run_id, status=status, audit_log_sha256=audit_sha256)
+    store.finish_run(run_id, status=status, audit_log_sha256=audit_sha256,
+                     audit_segments=spanned_segments(run.audit_log_path, log_path))
 
     report = build_report(store.reconstruct_run(run_id))
     # The store keeps one row per finding_id, so two actions that find the same
