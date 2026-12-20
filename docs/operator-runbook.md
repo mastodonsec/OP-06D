@@ -1093,7 +1093,8 @@ What to do:
    ([Stopping a run](#stopping-a-run)).
 
 A magenta `target suspect: ...` line means one soft signal (request errors, a time
-limit, a low rate) but the confirmation probe found the target answering: testing
+limit, a low rate, a port that sent no answer before httpx's timeout, nuclei
+stopped at its own run timeout) but the confirmation probe found the target answering: testing
 continues, and the next such signal on that address quarantines it. Watch for it.
 
 The confirmation probe is one TCP connect to each port this run saw open on the
@@ -2016,7 +2017,12 @@ Look for these in particular:
   TCP ports there, or no port scan of it completed:
   `httpx on <target> did not run: nmap found no open TCP ports on <address> in this run, so httpx had nothing to probe there`.
   When the nmap action failed, its own entry says why.
-- `httpx_no_http`: a port open in nmap's scan answered neither HTTPS nor HTTP:
+- `httpx_port_unreachable`: a port open in nmap's scan refused or reset httpx's connection, or
+  the connection got no reply:
+  `<address>:<port>/tcp (open in this run's port scan) did not accept httpx's connection (<refused|reset|silent>: <error>), so it was not assessed.`
+- `httpx_no_answer`: a port open in nmap's scan sent httpx no answer before its timeout:
+  `<address>:<port>/tcp (open in this run's port scan) sent httpx no answer before its timeout (<error>), so it was not assessed.`
+- `httpx_no_http`: a port open in nmap's scan answered, but neither as HTTPS nor as HTTP:
   `<address>:<port>/tcp (open in this run's port scan) answered neither HTTPS nor HTTP to httpx (<error>), so it was not assessed as a web service.`
 - `httpx_not_projectdiscovery`: the `httpx` on the path is not ProjectDiscovery's (the
   Python HTTP library installs a command of the same name), so httpx did not run. From

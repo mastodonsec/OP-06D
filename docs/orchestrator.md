@@ -201,16 +201,22 @@ missing or invalid file stops `op06d run` before anything is sent). An engagemen
 
 | Signal | Level | Default threshold |
 |---|---|---|
-| `port_lost`: a TCP port this run saw open is now refused, reset or silent (nmap, httpx) | hard | - |
-| `host_unresponsive`: nmap reports the host down, or nuclei skipped it as unresponsive | hard | - |
+| `port_lost`: a TCP port this run saw open is now refused, reset or silent (nmap, httpx, or nuclei skipping that `host:port` as unresponsive) | hard | - |
+| `host_unresponsive`: nmap reports the host down, or nuclei skipped it as unresponsive without naming a port | hard | - |
 | `connection_failed`: the tool failed with a connection error | hard | - |
 | `all_requests_failed`: every request the tool sent failed | hard | at least `connection_failures_min_requests` (5) sent |
+| `port_no_answer`: a TCP port this run saw open sent no answer before the tool's timeout, with an error that does not say whether the connection was made (`context deadline exceeded`): httpx, when no probed port on the address answered, or nuclei's unresponsive skip of that port | soft | - |
+| `tool_timeout`: nuclei did not finish within its own run timeout (not the action's deadline or an operator stop) | soft | - |
 | `request_errors`: ffuf or nuclei errors | soft | at least `request_errors_min` (25) and `request_error_ratio` (5%) of the requests sent |
 | `time_limit`: ffuf stopped at its own time limit before sending most of its requests | soft | under `time_limit_sent_ratio` (80%) of them sent |
 | `request_rate`: ffuf's achieved rate | soft | under `request_rate_ratio` (50%) of `max_rps`, over an action of at least `request_rate_min_seconds` (30 s) |
 
 Nothing counts for an address the run never saw answer (no open TCP port
 recorded), and a reset or timeout after the connection was made is no port state.
+A timeout that does not say whether the connection was made is at most
+`port_no_answer`, so the confirmation probe decides it. A port state counts only
+for a port this run saw open: nuclei skipping a port it tried on its own (80 or
+443 for a bare address) says nothing about the address.
 Each address is healthy, suspect or degraded:
 
 - A hard signal degrades the address at once.

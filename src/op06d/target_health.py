@@ -13,13 +13,18 @@ probe, suspect, degraded and quarantined); this module holds no state.
 
 Signals a plugin reports (dicts; anything malformed is dropped):
 
-* ``{"kind": "port", "port": int, "state": "open" | "refused" | "reset" | "silent",
-  "detail": str, "address": str (optional)}``: what the tool saw on one TCP port.
+* ``{"kind": "port", "port": int, "state": "open" | "refused" | "reset" | "silent"
+  | "no_answer", "detail": str, "address": str (optional)}``: what the tool saw
+  on one TCP port. ``no_answer``: a timeout that does not say whether the
+  connection was made (a dead host and a service that accepts the connection
+  but never answers read the same).
 * ``{"kind": "host_unresponsive", "detail": str, "address": str (optional)}``:
   the tool reports the host unresponsive (nmap: host down; nuclei: its
   max-host-error skip).
 * ``{"kind": "connection_failed", "detail": str}``: the tool failed with a
   connection error (refused, reset, unreachable, connect timeout).
+* ``{"kind": "timeout", "detail": str}``: the tool did not finish within its
+  own run timeout (not the action's deadline, not an operator stop).
 * ``{"kind": "requests", "sent": int, "errors": int, "planned": int | None,
   "stopped_at_time_limit": bool, "paced": bool}``: the requests the tool sent
   and how many failed; ``planned`` and ``stopped_at_time_limit`` when the tool
@@ -67,10 +72,14 @@ KIND_PORT = "port"
 KIND_HOST = "host_unresponsive"
 KIND_CONNECTION = "connection_failed"
 KIND_REQUESTS = "requests"
-PORT_STATES = ("open", "refused", "reset", "silent")
+KIND_TIMEOUT = "timeout"
+NO_ANSWER = "no_answer"
+PORT_STATES = ("open", "refused", "reset", "silent", NO_ANSWER)
 
 # What the toolbox found, by code.
 PORT_LOST = "port_lost"
+PORT_NO_ANSWER = "port_no_answer"
+TOOL_TIMEOUT = "tool_timeout"
 HOST_UNRESPONSIVE = "host_unresponsive"
 CONNECTION_FAILED = "connection_failed"
 ALL_REQUESTS_FAILED = "all_requests_failed"
@@ -215,6 +224,10 @@ _SILENT_RE = re.compile(
     r"no route to host|host is unreachable|network is unreachable|host unreachable"
     r"|dial tcp[^\n]*i/o timeout|connect: connection timed out|connection timed out"
     r"|connect timeout|timed out while connecting", re.I)
+# A timeout that names no connection step: httpx reports "context deadline
+# exceeded" both for an address that no longer answers at all and for a port
+# that accepts the connection and never answers.
+_NO_ANSWER_RE = re.compile(r"deadline exceeded|i/o timeout|timed out|timeout", re.I)
 
 
 def connection_state(text: object) -> str | None:
@@ -247,6 +260,25 @@ def failed_connection(findings: object) -> list[dict[str, Any]]:
     return [{"kind": KIND_CONNECTION, "detail": _clip(message)}] if connection_state(message) else []
 
 
+def no_answer(text: object) -> bool:
+    """Whether a tool's error is a timeout that names no connection state
+    (``connection_state`` is None): the target may be gone, or the service
+    may have taken the connection and never answered."""
+    return isinstance(text, str) and connection_state(text) is None and bool(_NO_ANSWER_RE.search(text))
+
+
+def timed_out(findings: object) -> list[dict[str, Any]]:
+    """For a tool's error result with code ``timeout`` (its own run timeout,
+    not ``deadline_reached`` or ``interrupted``): one ``timeout`` signal; else
+    none."""
+    if not isinstance(findings, Mapping) or findings.get("status") != "error":
+        return []
+    error = findings.get("error")
+    if not isinstance(error, Mapping) or error.get("code") != "timeout":
+        return []
+    return [{"kind": KIND_TIMEOUT, "detail": _clip(error.get("message"))}]
+
+
 def _clip(value: object, limit: int = MAX_DETAIL_CHARS) -> str:
     text = " ".join(str(value).split()) if value is not None else ""
     return text if len(text) <= limit else text[: limit - 3] + "..."
@@ -277,7 +309,7 @@ def checked_signals(raw: object) -> list[dict[str, Any]]:
             if port is None or not 1 <= port <= 65535 or s.get("state") not in PORT_STATES:
                 continue
             entry.update(port=port, state=s["state"], detail=_clip(s.get("detail")))
-        elif kind in (KIND_HOST, KIND_CONNECTION):
+        elif kind in (KIND_HOST, KIND_CONNECTION, KIND_TIMEOUT):
             entry["detail"] = _clip(s.get("detail"))
         elif kind == KIND_REQUESTS:
             sent, errors = _count(s.get("sent")), _count(s.get("errors"))
@@ -343,13 +375,20 @@ def assess(
         if kind == KIND_PORT:
             if s["state"] != "open" and s["port"] in seen_open:
                 detail = f" ({s['detail']})" if s.get("detail") else ""
-                found.append(Signal(HARD, PORT_LOST, f"port {s['port']}/tcp, open earlier in this run, is now "
-                                                     f"{s['state']}{detail}"))
+                if s["state"] == NO_ANSWER:
+                    found.append(Signal(SOFT, PORT_NO_ANSWER, f"port {s['port']}/tcp, open earlier in this run, "
+                                                              f"sent {tool} no answer before its timeout{detail}"))
+                else:
+                    found.append(Signal(HARD, PORT_LOST, f"port {s['port']}/tcp, open earlier in this run, is now "
+                                                         f"{s['state']}{detail}"))
         elif kind == KIND_HOST:
             found.append(Signal(HARD, HOST_UNRESPONSIVE, f"{tool} reports the host unresponsive"
                                 + (f" ({s['detail']})" if s.get("detail") else "")))
         elif kind == KIND_CONNECTION:
             found.append(Signal(HARD, CONNECTION_FAILED, f"{tool} failed with a connection error"
+                                + (f" ({s['detail']})" if s.get("detail") else "")))
+        elif kind == KIND_TIMEOUT:
+            found.append(Signal(SOFT, TOOL_TIMEOUT, f"{tool} did not finish within its time limit"
                                 + (f" ({s['detail']})" if s.get("detail") else "")))
         elif kind == KIND_REQUESTS:
             found += _request_signals(s, tool=tool, max_rps=max_rps, seconds=seconds, rules=rules)

@@ -67,7 +67,7 @@ from op06d.normalize import (
     tool_issue,
 )
 from op06d.report import NOT_RECORDED
-from op06d.target_health import KIND_PORT, connection_state, failed_connection
+from op06d.target_health import KIND_PORT, NO_ANSWER, connection_state, failed_connection, no_answer
 from op06d.toolplugin import PER_ADDRESS, PlanStep, ToolPlugin
 from op06d.tools import (
     DEADLINE_REACHED,
@@ -122,6 +122,18 @@ def _port_of(d: Mapping[str, Any]) -> int | None:
         return None
 
 
+def _input_port(d: Mapping[str, Any]) -> int | None:
+    """The port in the record's ``input`` (``host:port`` or a URL), if it names one.
+    httpx 1.13.1 puts the bare ``-u`` value there, which names none."""
+    raw = d.get("input")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return urlsplit(raw if "://" in raw else f"//{raw}").port
+    except ValueError:
+        return None
+
+
 def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -168,7 +180,7 @@ def parse_httpx_jsonl(text: str) -> tuple[list[dict[str, Any]], int]:
         url = _clip(d["url"], 500)
         entry: dict[str, Any] = {"url": url, "host": _host_of(d["url"]), "port": _port_of(d)}
         if d.get("failed") is True:
-            entry.update(failed=True, error=_clip(d.get("error"), 300))
+            entry.update(failed=True, error=_clip(d.get("error"), 300), input_port=_input_port(d))
         else:
             tech = d.get("tech")
             entry.update(
@@ -429,8 +441,25 @@ class HttpxTool:
             return _error("malformed_output", f"{bad} output line(s) were not httpx JSON results", raw=stdout)
 
         wanted = set(ports)
-        on_target = [r for r in parsed if _same_address(r["host"], target) and r["port"] in wanted]
-        off = sorted({r["url"] for r in parsed if r not in on_target})
+        on_target: list[dict[str, Any]] = []
+        strays: list[dict[str, Any]] = []  # failures on the address that name no probed port
+        off_urls: set[str] = set()
+        for r in parsed:
+            if not _same_address(r["host"], target):
+                off_urls.add(r["url"])
+            elif r["port"] in wanted:
+                on_target.append(r)
+            elif r["failed"]:
+                # A failure carries no response from anywhere. httpx names the
+                # scheme's default port when it drops a probed one from the URL
+                # (port 80 tried over HTTPS reads https://<ip>:443).
+                if r.get("input_port") in wanted:
+                    on_target.append({**r, "port": r["input_port"]})
+                else:
+                    strays.append(r)
+            else:
+                off_urls.add(r["url"])
+        off = sorted(off_urls)
         by_port: dict[int, dict[str, Any]] = {}
         for r in on_target:
             known = by_port.get(r["port"])
@@ -438,6 +467,12 @@ class HttpxTool:
             if known is None or (known["failed"] and not r["failed"]) or (
                     not r["failed"] and not known["failed"] and r.get("scheme") == "https"):
                 by_port[r["port"]] = r
+        if strays:
+            # Each probed port httpx gave no record of its own gets the failure:
+            # with one port probed, that port; with several, every such port.
+            stray = next((s for s in strays if connection_state(s["error"])), strays[0])
+            for port in ports:
+                by_port.setdefault(port, {**stray, "port": port})
         results = []
         for port in ports:
             r = by_port.get(port)
@@ -507,8 +542,10 @@ def normalize_httpx(
     findings: object, *, provenance: Provenance, in_scope: Callable[[str], bool] | None = None,
     severity_mapping: object = None,
 ) -> tuple[list[Finding], list[NormalizationIssue]]:
-    """One finding per port that answered HTTPS or HTTP (informational); a
-    ``httpx_no_http`` issue per probed port that answered neither; a redirect
+    """One finding per port that answered HTTPS or HTTP (informational); per
+    probed port that did not, an issue: ``httpx_port_unreachable`` when the
+    connection was refused, reset or got no reply, ``httpx_no_answer`` on a
+    timeout that names no connection step, else ``httpx_no_http``; a redirect
     is recorded on the finding and, as for nmap's http-title, a same-host one
     is a ``redirect_not_followed`` note and one to a host outside the scope a
     ``redirect_target_not_assessed`` note. Never raises."""
@@ -539,12 +576,21 @@ def normalize_httpx(
         port = r["port"]
         where = f"{ip}:{port}/tcp"
         if not r.get("answered"):
-            issues.append(tool_issue(
-                "httpx_no_http",
-                f"{where} (open in this run's port scan) answered neither HTTPS nor HTTP to httpx "
-                f"({r.get('error') or 'no response'}), so it was not assessed as a web service.",
-                {"port": port, "url": r.get("url"), "error": r.get("error")},
-            ))
+            error = r.get("error")
+            state = connection_state(error)
+            if state is not None:
+                kind, text = "httpx_port_unreachable", (
+                    f"{where} (open in this run's port scan) did not accept httpx's connection ({state}: "
+                    f"{error}), so it was not assessed.")
+            elif no_answer(error):
+                kind, text = "httpx_no_answer", (
+                    f"{where} (open in this run's port scan) sent httpx no answer before its timeout "
+                    f"({error}), so it was not assessed.")
+            else:
+                kind, text = "httpx_no_http", (
+                    f"{where} (open in this run's port scan) answered neither HTTPS nor HTTP to httpx "
+                    f"({error or 'no response'}), so it was not assessed as a web service.")
+            issues.append(tool_issue(kind, text, {"port": port, "url": r.get("url"), "error": error}))
             continue
         scheme = "https" if r.get("scheme") == "https" else "http"
         asset = Asset(hostname=hostname, ip=ip, port=port, protocol="tcp", scheme=scheme)
@@ -644,20 +690,24 @@ def http_observation(finding: Any) -> dict[str, Any] | None:
 def health_signals(findings: object) -> list[dict[str, Any]]:
     """What one httpx result says about the probed address (``ToolPlugin.health_signals``):
     a port that answered is open; one that failed with a connection error is
-    refused, reset or silent as the error names it. A port that sent nothing
-    back, or failed after the connection was made, says nothing. An httpx run
+    refused, reset or silent as the error names it. A timeout that names no
+    connection step is ``no_answer`` when no probed port answered (on an
+    address that answers elsewhere it is that service's own silence). A port
+    that failed after the connection was made says nothing. An httpx run
     that failed with a connection error is ``connection_failed``. Pure: reads
     the result only."""
     if not isinstance(findings, dict):
         return []
     out = failed_connection(findings)
-    for r in findings.get("results") or []:
-        if not isinstance(r, dict) or not isinstance(r.get("port"), int):
-            continue
+    results = [r for r in findings.get("results") or [] if isinstance(r, dict) and isinstance(r.get("port"), int)]
+    alive = any(r.get("answered") is True for r in results)
+    for r in results:
         if r.get("answered") is True:
             out.append({"kind": KIND_PORT, "port": r["port"], "state": "open", "detail": "httpx: answered"})
             continue
         state = connection_state(r.get("error"))
+        if state is None and not alive and no_answer(r.get("error")):
+            state = NO_ANSWER
         if state is not None:
             out.append({"kind": KIND_PORT, "port": r["port"], "state": state, "detail": f"httpx: {r.get('error')}"})
     return out

@@ -22,7 +22,15 @@ from op06d.normalize import (
 )
 from op06d.report import NOT_RECORDED
 from op06d.severity_mapping import SeverityMappingError
-from op06d.target_health import KIND_HOST, KIND_REQUESTS, failed_connection
+from op06d.target_health import (
+    KIND_HOST,
+    KIND_PORT,
+    KIND_REQUESTS,
+    NO_ANSWER,
+    connection_state,
+    failed_connection,
+    timed_out,
+)
 from op06d.toolplugin import PER_ENTRY, PlanStep, ToolPlugin
 
 NAME = "nuclei"
@@ -141,15 +149,25 @@ def http_observation(finding: Any) -> dict[str, Any] | None:
 
 def health_signals(findings: object) -> list[dict[str, Any]]:
     """What one nuclei result says about the target (``ToolPlugin.health_signals``):
-    the host skipped as unresponsive (its max-host-error skip), and the
+    each ``host:port`` it skipped as unresponsive (its max-host-error skip) as
+    that port's state (refused, reset or silent as the skip line's cause names
+    it, else no answer), or the host when the line names no port; and the
     requests it sent and how many failed, from its stats. A nuclei run that
-    failed with a connection error is ``connection_failed``. Pure: reads the
-    result only."""
+    failed with a connection error is ``connection_failed``; one stopped at
+    its own run timeout is ``timeout``. Pure: reads the result only."""
     if not isinstance(findings, dict):
         return []
-    out = failed_connection(findings)
+    out = failed_connection(findings) + timed_out(findings)
     summary = findings.get("summary") if isinstance(findings.get("summary"), dict) else {}
-    if summary.get("unresponsive") is True:
+    skipped = [p for p in summary.get("unresponsive_ports") or []
+               if isinstance(p, dict) and isinstance(p.get("port"), int) and not isinstance(p.get("port"), bool)]
+    for p in skipped:
+        # nuclei skips a host:port; it says something only about a port this
+        # run saw open (the toolbox decides), not about one nuclei guessed.
+        cause = p.get("cause") if isinstance(p.get("cause"), str) else ""
+        out.append({"kind": KIND_PORT, "port": p["port"], "state": connection_state(cause) or NO_ANSWER,
+                    "detail": f"nuclei skipped it as unresponsive: {cause}".rstrip(": ")})
+    if summary.get("unresponsive") is True and not skipped:
         out.append({"kind": KIND_HOST, "detail": "nuclei skipped the host as unresponsive (max host errors)"})
     sent, errors = summary.get("requests"), summary.get("errors")
     if isinstance(sent, int) and isinstance(errors, int):

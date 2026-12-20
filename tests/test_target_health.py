@@ -53,10 +53,12 @@ from op06d.target_health import (
     checked_signals,
     connection_state,
     load_target_health,
+    no_answer,
 )
 from op06d.toolchain import TOOLCHAIN_ENV
-from op06d.tools import GatedToolbox, Outcome, ToolAction
+from op06d.tools import GatedToolbox, Outcome, ToolAction, ToolOutput
 from test_cli import FakeFfufTool, FakeHttpxTool, FakeNmapTool, FakeNucleiTool
+from test_httpx_tool import HTTPX, Runner as HttpxRunner
 
 RULES = load_target_health()
 A, B = "203.0.113.11", "203.0.113.10"  # dvwa.test, shop.test
@@ -321,10 +323,39 @@ def test_malformed_signals_are_dropped():
     ("dial tcp 1.2.3.4:80: connect: no route to host", "silent"),
     ("read tcp 1.2.3.4:5->6.7.8.9:80: i/o timeout", None),  # a slow answer, not a closed port
     ('malformed HTTP response "SSH-2.0-OpenSSH_9.6"', None),
+    ('443 chain="no route to host"', "silent"),  # httpx 1.13.1, a stopped container
+    ("context deadline exceeded", None),  # the same, or a port that took the connection and never answered
     (None, None),
 ])
 def test_connection_state_names_only_connect_failures(text, state):
     assert connection_state(text) == state
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("context deadline exceeded", True),
+    ("read tcp 1.2.3.4:5->6.7.8.9:80: i/o timeout", True),
+    ("dial tcp 1.2.3.4:80: i/o timeout", False),  # silent: names the connect
+    ('443 chain="no route to host"', False),
+    ("8080", False),
+    (None, False),
+])
+def test_no_answer_is_a_timeout_that_names_no_connection_state(text, expected):
+    assert no_answer(text) is expected
+
+
+def test_a_port_seen_open_that_sends_no_answer_is_soft():
+    found = _assess({"kind": "port", "port": 80, "state": "no_answer", "detail": "httpx: context deadline exceeded"},
+                    tool="httpx")
+    assert _codes(found) == [(SOFT, "port_no_answer")]
+    assert found[0].text == ("port 80/tcp, open earlier in this run, sent httpx no answer before its timeout "
+                             "(httpx: context deadline exceeded)")
+    assert _assess({"kind": "port", "port": 81, "state": "no_answer"}) == []
+
+
+def test_a_tool_stopped_at_its_own_timeout_is_soft():
+    found = _assess({"kind": "timeout", "detail": "nuclei did not finish within 600s"}, tool="nuclei")
+    assert _codes(found) == [(SOFT, "tool_timeout")]
+    assert found[0].text == "nuclei did not finish within its time limit (nuclei did not finish within 600s)"
 
 
 # --- the plugins' health_signals hooks -----------------------------------------------------
@@ -362,6 +393,31 @@ def test_httpx_reports_answers_and_connect_failures_only():
     assert httpx_plugin.health_signals(stopped) == []
 
 
+def _httpx_on_stopped_dvwa(fixture, ports):
+    stdout = (Path(__file__).parent / "fixtures" / fixture).read_text(encoding="utf-8")
+    tool = httpx_plugin.HttpxTool(20, httpx_path=HTTPX, runner=HttpxRunner(stdout), which=lambda name: HTTPX)
+    out = tool.run("172.31.77.11", {}, open_ports=ports)
+    assert out.status == "ok"
+    return out.findings
+
+
+def test_httpx_on_a_stopped_target_degrades_it():
+    # The recorded output: one failed record, https://<ip>:443, "context deadline exceeded".
+    signals = httpx_plugin.health_signals(_httpx_on_stopped_dvwa("httpx_dvwa_stopped.jsonl", (80,)))
+    assert [(s["port"], s["state"]) for s in signals] == [(80, "no_answer")]
+    assert _codes(_assess(*checked_signals(signals), tool="httpx")) == [(SOFT, "port_no_answer")]
+    # The same stop, reported as no route to host: silent at the connection, so hard.
+    signals = httpx_plugin.health_signals(_httpx_on_stopped_dvwa("httpx_dvwa_stopped_two_ports.jsonl", (80, 8080)))
+    assert [(s["port"], s["state"]) for s in signals] == [(80, "silent")]
+    assert _codes(_assess(*checked_signals(signals), tool="httpx")) == [(HARD, "port_lost")]
+
+
+def test_a_timeout_on_an_address_that_answers_elsewhere_says_nothing():
+    findings = {"results": [{"port": 80, "answered": True},
+                            {"port": 3389, "answered": False, "error": "context deadline exceeded"}]}
+    assert [(s["port"], s["state"]) for s in httpx_plugin.health_signals(findings)] == [(80, "open")]
+
+
 def _juice_ffuf_services():
     return [{"scheme": "http", "port": 3000, "requests": JUICE_SENT, "planned_requests": JUICE_PLANNED,
              "errors": JUICE_ERRORS, "stopped_at_maxtime": True, "stopped_at_deadline": False}]
@@ -391,12 +447,50 @@ def test_nuclei_reads_its_stats_and_the_unresponsive_skip():
         '{"duration":"0:00:20","errors":"40","requests":"400"}',
         "not json {",
     ])
-    assert parse_request_stats(stderr) == {"requests": 400, "errors": 40, "unresponsive": True}
-    assert parse_request_stats("") == {"requests": None, "errors": None, "unresponsive": False}
-    signals = nuclei_plugin.health_signals({"summary": parse_request_stats(stderr)})
-    assert [s["kind"] for s in signals] == ["host_unresponsive", "requests"]
+    stats = parse_request_stats(stderr)
+    assert (stats["requests"], stats["errors"], stats["unresponsive"]) == (400, 40, True)
+    assert [p["port"] for p in stats["unresponsive_ports"]] == [80]
+    assert parse_request_stats("") == {"requests": None, "errors": None, "unresponsive": False,
+                                       "unresponsive_ports": []}
+    signals = nuclei_plugin.health_signals({"summary": stats})
+    assert [(s["kind"], s.get("port"), s.get("state")) for s in signals] == [
+        ("port", 80, "no_answer"), ("requests", None, None)]
     assert signals[1] == {"kind": "requests", "sent": 400, "errors": 40, "planned": None,
                           "stopped_at_time_limit": False, "paced": False}
+    # A skip line that names no port is about the host.
+    no_port = nuclei_plugin.health_signals({"summary": {"unresponsive": True, "unresponsive_ports": []}})
+    assert [s["kind"] for s in no_port] == ["host_unresponsive"]
+
+
+def test_nuclei_reads_the_skip_line_it_prints_for_a_stopped_target():
+    # nuclei v3.11.1 against the stopped lab container (the line -silent hides).
+    stderr = ('[INF] Skipped 172.31.77.11:80 from target list as found unresponsive permanently: Get '
+              '"http://172.31.77.11:80/wp-content/tmp/db/wp_users.sql": cause="port closed or filtered" '
+              'address=172.31.77.11:80 chain="no route to host"\n'
+              '{"duration":"0:00:03","errors":"24","hosts":"1","requests":"22","templates":"2894"}\n')
+    stats = parse_request_stats(stderr)
+    assert (stats["requests"], stats["errors"], stats["unresponsive"]) == (22, 24, True)
+    signals = checked_signals(nuclei_plugin.health_signals({"summary": stats}))
+    assert [(s["kind"], s.get("port"), s.get("state")) for s in signals] == [
+        ("port", 80, "silent"), ("requests", None, None)]
+    assert (HARD, "port_lost") in _codes(_assess(*signals, tool="nuclei"))
+
+
+def test_nuclei_skipping_a_port_the_run_never_saw_open_says_nothing_about_the_host():
+    # Juice Shop serves 3000 only; nuclei given the bare address also tries 80 and skips it.
+    stderr = ('[INF] Skipped 172.31.77.10:80 from target list as found unresponsive permanently: Get '
+              '"http://172.31.77.10:80/": address=172.31.77.10:80 chain="connection refused"\n')
+    signals = checked_signals(nuclei_plugin.health_signals({"summary": parse_request_stats(stderr)}))
+    assert [(s["kind"], s["port"], s["state"]) for s in signals] == [("port", 80, "refused")]
+    assert _assess(*signals, seen=frozenset({3000}), tool="nuclei") == []
+
+
+def test_nuclei_stopped_at_its_own_timeout_is_a_soft_signal():
+    timeout = {"status": "error", "error": {"code": "timeout", "message": "nuclei did not finish within 600s"}}
+    assert nuclei_plugin.health_signals(timeout) == [{"kind": "timeout",
+                                                      "detail": "nuclei did not finish within 600s"}]
+    for code in ("deadline_reached", "interrupted", "nuclei_failed"):
+        assert nuclei_plugin.health_signals({"status": "error", "error": {"code": code, "message": "x"}}) == []
 
 
 # --- the toolbox's decision path -------------------------------------------------------------
@@ -527,6 +621,37 @@ def test_a_soft_signal_that_no_port_answers_quarantines(tmp_path):
     [event] = nuclei.health
     assert event["state"] == "degraded" and probe.calls == [(A, 80, 5.0), (A, 443, 5.0)]
     assert "probe: 80/tcp silent, 443/tcp silent, nothing answered" in _events(log, "target_degraded")[0].reason
+
+
+def test_httpx_on_a_stopped_target_quarantines_it_right_after_httpx(tmp_path):
+    stdout = (Path(__file__).parent / "fixtures" / "httpx_dvwa_stopped.jsonl").read_text(encoding="utf-8")
+    httpx = httpx_plugin.HttpxTool(20, httpx_path=HTTPX, runner=HttpxRunner(stdout.replace("172.31.77.11", A)),
+                                   which=lambda name: HTTPX)
+    probe = Probe("silent")
+    box, log = _box(tmp_path, [FakeNmapTool(), httpx, FakeFfufTool()], probe=probe)
+    _, probed = _run(box, ("nmap", A), ("httpx", A))
+    assert probed.status == "ok"
+    [event] = probed.health
+    assert event["state"] == "degraded" and [s["code"] for s in event["signals"]] == ["port_no_answer"]
+    assert probe.calls == [(A, 80, 5.0)] and box.quarantined() == (A,)
+    ffuf = box.execute(ToolAction("ffuf", A, {}), iteration=3)
+    assert ffuf.outcome is Outcome.DENIED and ffuf.decision.reason.startswith("deny: target_degraded: ")
+
+
+class TimedOutNuclei(FakeNucleiTool):
+    def run(self, target, parameters, *, hostname=None, deadline=None):
+        return ToolOutput({"status": "error", "error": {"code": "timeout",
+                                                        "message": "nuclei did not finish within 600s"}},
+                          status="timeout")
+
+
+def test_nuclei_stopped_at_its_own_timeout_sends_the_probe(tmp_path):
+    probe = Probe("silent")
+    box, _ = _box(tmp_path, [FakeNmapTool(), TimedOutNuclei()], probe=probe)
+    _, nuclei = _run(box, ("nmap", A), ("nuclei", A))
+    [event] = nuclei.health
+    assert [s["code"] for s in event["signals"]] == ["tool_timeout"] and probe.calls == [(A, 80, 5.0)]
+    assert event["state"] == "degraded"
 
 
 def test_the_probe_stops_at_the_first_answer_and_tries_at_most_five_ports(tmp_path):

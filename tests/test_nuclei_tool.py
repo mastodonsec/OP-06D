@@ -140,7 +140,17 @@ def test_argv_is_a_list_and_target_follows_its_flag():
     ((argv, timeout),) = r.calls
     assert isinstance(argv, list) and all(isinstance(a, str) for a in argv) and argv[0] == NUCLEI_PATH
     assert argv.count(HOST) == 1 and value_after(argv, "-u") == HOST
-    assert "-jsonl" in argv and "-silent" in argv and timeout > 0
+    assert "-jsonl" in argv and timeout > 0
+    assert "-silent" not in argv  # it would hide the unresponsive-host skip line
+
+
+def test_the_routine_missing_ignore_file_line_is_never_the_failure_cause():
+    from op06d.nuclei_tool import failure_cause
+
+    ignore = "[ERR] Could not read nuclei-ignore file: open /tmp/x/nuclei/.nuclei-ignore: no such file or directory"
+    assert failure_cause(f"{ignore}\n[ERR] Could not run nuclei: no templates provided\n") == (
+        "Could not run nuclei: no templates provided")
+    assert failure_cause(ignore) == "nuclei reported an error (details are kept in the evidence)"
 
 
 def test_subprocess_is_started_without_a_shell(monkeypatch):
@@ -572,7 +582,7 @@ def test_a_result_from_a_redirect_to_an_out_of_scope_host_is_not_accepted():
     assert out.status == "off_target_activity"
     f = out.findings
     assert f["summary"] == {"findings": 3, "off_target": 1, "unparsed_lines": 0, "templates_loaded": None,
-                            "requests": None, "errors": None, "unresponsive": False}
+                            "requests": None, "errors": None, "unresponsive": False, "unresponsive_ports": []}
     assert all("evil.example.net" not in x["matched_at"] for x in f["findings"])
     assert f["off_target_hosts"] == ["https://evil.example.net/landing"]
     assert f["error"]["code"] == "off_target_activity"
