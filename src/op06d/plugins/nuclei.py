@@ -25,7 +25,6 @@ from op06d.severity_mapping import SeverityMappingError
 from op06d.target_health import (
     KIND_HOST,
     KIND_PORT,
-    KIND_REQUESTS,
     NO_ANSWER,
     connection_state,
     failed_connection,
@@ -151,8 +150,8 @@ def health_signals(findings: object) -> list[dict[str, Any]]:
     """What one nuclei result says about the target (``ToolPlugin.health_signals``):
     each ``host:port`` it skipped as unresponsive (its max-host-error skip) as
     that port's state (refused, reset or silent as the skip line's cause names
-    it, else no answer), or the host when the line names no port; and the
-    requests it sent and how many failed, from its stats. A nuclei run that
+    it, else no answer), or the host when the line names no port. Its request
+    stats are not a signal. A nuclei run that
     failed with a connection error is ``connection_failed``; one stopped at
     its own run timeout is ``timeout``. Pure: reads the result only."""
     if not isinstance(findings, dict):
@@ -169,10 +168,9 @@ def health_signals(findings: object) -> list[dict[str, Any]]:
                     "detail": f"nuclei skipped it as unresponsive: {cause}".rstrip(": ")})
     if summary.get("unresponsive") is True and not skipped:
         out.append({"kind": KIND_HOST, "detail": "nuclei skipped the host as unresponsive (max host errors)"})
-    sent, errors = summary.get("requests"), summary.get("errors")
-    if isinstance(sent, int) and isinstance(errors, int):
-        out.append({"kind": KIND_REQUESTS, "sent": sent, "errors": errors, "planned": None,
-                    "stopped_at_time_limit": False, "paced": False})
+    # No requests signal: nuclei's request stats cover every port it tried,
+    # including 80 and 443 it guesses for a bare address, so they say nothing
+    # about the ports this run saw open.
     return out
 
 

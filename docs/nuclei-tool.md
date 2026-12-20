@@ -396,6 +396,15 @@ findings on stdout stay pure JSONL, so `parse_nuclei_jsonl` is unaffected).
 nuclei runs without `-silent`, so its log lines reach stderr too, among them the
 max-host-error skip (`Skipped <host> from target list as found unresponsive`)
 that target health reads ([orchestrator.md](orchestrator.md#target-health)).
+
+nuclei's target health signals: each `host:port` it skipped as unresponsive is
+that port's state (refused, reset or silent as the skip line names it, else no
+answer), and counts only for a port the run saw open; a skip line that names no
+port is the host unresponsive; a run stopped at nuclei's own run timeout is a
+soft `tool_timeout`; a run that failed with a connection error is
+`connection_failed`. Its request and error counts are not a signal: given a bare
+address, nuclei also tries ports 80 and 443, so the counts mix in ports the run
+never saw open.
 `parse_templates_loaded` reads the last such line (nuclei reports `templates`
 as a numeric string, e.g. `"templates":"2820"`; both that and a real integer
 are accepted) and falls back to the plain-text `Templates loaded for scan: N`

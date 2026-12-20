@@ -95,7 +95,7 @@ class Probe:
 
 def test_the_bundled_thresholds_load_with_their_version_and_hash():
     raw = Path(DEFAULT_TARGET_HEALTH_PATH).read_bytes()
-    assert RULES.version == "1" and RULES.file == "target_health.json"
+    assert RULES.version == "2" and RULES.file == "target_health.json"
     assert RULES.sha256 == hashlib.sha256(raw).hexdigest()
     assert dict(RULES.thresholds) == DEFAULTS
     assert set(json.loads(raw)) == {"description", "version", "thresholds"}
@@ -453,10 +453,7 @@ def test_nuclei_reads_its_stats_and_the_unresponsive_skip():
     assert parse_request_stats("") == {"requests": None, "errors": None, "unresponsive": False,
                                        "unresponsive_ports": []}
     signals = nuclei_plugin.health_signals({"summary": stats})
-    assert [(s["kind"], s.get("port"), s.get("state")) for s in signals] == [
-        ("port", 80, "no_answer"), ("requests", None, None)]
-    assert signals[1] == {"kind": "requests", "sent": 400, "errors": 40, "planned": None,
-                          "stopped_at_time_limit": False, "paced": False}
+    assert [(s["kind"], s.get("port"), s.get("state")) for s in signals] == [("port", 80, "no_answer")]
     # A skip line that names no port is about the host.
     no_port = nuclei_plugin.health_signals({"summary": {"unresponsive": True, "unresponsive_ports": []}})
     assert [s["kind"] for s in no_port] == ["host_unresponsive"]
@@ -471,9 +468,15 @@ def test_nuclei_reads_the_skip_line_it_prints_for_a_stopped_target():
     stats = parse_request_stats(stderr)
     assert (stats["requests"], stats["errors"], stats["unresponsive"]) == (22, 24, True)
     signals = checked_signals(nuclei_plugin.health_signals({"summary": stats}))
-    assert [(s["kind"], s.get("port"), s.get("state")) for s in signals] == [
-        ("port", 80, "silent"), ("requests", None, None)]
-    assert (HARD, "port_lost") in _codes(_assess(*signals, tool="nuclei"))
+    assert [(s["kind"], s.get("port"), s.get("state")) for s in signals] == [("port", 80, "silent")]
+    assert _codes(_assess(*signals, tool="nuclei")) == [(HARD, "port_lost")]
+
+
+@pytest.mark.parametrize("requests, errors", [(195, 197), (1000, 100), (2510, 172), (160, 160)])
+def test_nuclei_request_stats_are_no_signal(requests, errors):
+    # Its stats include the ports it guesses for a bare address (80, 443), closed on Juice Shop.
+    summary = {"requests": requests, "errors": errors, "unresponsive": False, "unresponsive_ports": []}
+    assert nuclei_plugin.health_signals({"summary": summary}) == []
 
 
 def test_nuclei_skipping_a_port_the_run_never_saw_open_says_nothing_about_the_host():
@@ -528,7 +531,8 @@ class Yes:
 
 
 UNRESPONSIVE = {"unresponsive": True}
-STRAINED = {"requests": 1000, "errors": 100}  # 10% errors: a soft signal
+# nuclei skipped port 80 (seen open) on a timeout that names no connection step: a soft signal.
+STRAINED = {"unresponsive": True, "unresponsive_ports": [{"port": 80, "cause": "context deadline exceeded"}]}
 
 
 def _box(tmp_path, tools, *, probe=None, in_scope=(A, B), gate_cls=Gate, **extra):
@@ -559,7 +563,7 @@ def test_a_hard_signal_quarantines_at_once_without_a_probe(tmp_path):
     [entry] = _events(log, "target_degraded")
     assert entry.seq == event["audit_seq"] and entry.tool == "nuclei" and A in entry.target
     p = entry.parameters
-    assert p["thresholds"]["file"] == "target_health.json" and p["thresholds"]["version"] == "1"
+    assert p["thresholds"]["file"] == "target_health.json" and p["thresholds"]["version"] == "2"
     assert p["thresholds"]["sha256"] == RULES.sha256 and p["thresholds"]["thresholds"] == DEFAULTS
     assert p["executed_seq"] == _events(log, "action_executed")[-1].seq  # the action that tripped it
     assert "quarantined: no further action is sent to it in this run" in entry.reason
