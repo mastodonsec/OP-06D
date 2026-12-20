@@ -57,7 +57,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from op06d.engagement import Engagement
 from op06d.normalize import Finding, NormalizedResult
@@ -254,6 +254,33 @@ CREATE TABLE IF NOT EXISTS finding_history (
     recorded_at    TEXT NOT NULL,
     PRIMARY KEY (run_id, finding_id, n)
 );
+
+-- Target health (op06d.target_health): each change of an address's state in the
+-- run, as it happened (state suspect or degraded), numbered from 1: the action that
+-- showed it, its target_degraded/target_suspect audit entry, and the event as the
+-- toolbox recorded it (signals, probe, thresholds).
+CREATE TABLE IF NOT EXISTS target_health (
+    run_id      TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    n           INTEGER NOT NULL,
+    address     TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    action_id   TEXT REFERENCES actions(action_id) ON DELETE CASCADE,
+    audit_seq   INTEGER,
+    at          TEXT NOT NULL,
+    event_json  TEXT NOT NULL,
+    PRIMARY KEY (run_id, n)
+);
+
+-- Findings first recorded by the action that showed their address degraded. The
+-- findings rows are unchanged; the report leaves these out of its findings, counts
+-- and merges and lists them in an appendix. audit_seq: the target_degraded entry.
+CREATE TABLE IF NOT EXISTS degraded_findings (
+    run_id      TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    finding_id  TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    audit_seq   INTEGER,
+    PRIMARY KEY (run_id, finding_id)
+);
 """
 
 # Columns added to existing tables after their first release: (table, column, type).
@@ -284,6 +311,8 @@ STATUS_EXITED = "exited"  # the operator chose EXIT at the run brief; no action 
 STATUS_INCOMPLETE = "incomplete"
 STATUS_FAILED = "failed"  # OP-06D hit an internal error during the run and closed it itself
 STATUS_CRASHED = "crashed"  # the process died without closing the run; closed by op06d runs --close
+# Every in-scope address was quarantined as degraded (op06d.target_health); the run ended.
+STATUS_TARGETS_DEGRADED = "targets_degraded"
 
 
 class EvidenceError(Exception):
@@ -427,6 +456,10 @@ class ReconstructedRun(_Frozen):
     merges: dict[str, Any] | None = None
     # The run's use of the OpenVAS egress gateway (op06d.egress); None when it had none.
     egress: dict[str, Any] | None = None
+    # Target health events, in order (EvidenceStore.list_health_events), and the
+    # findings collected while their target was degraded: finding_id -> {reason, audit_seq}.
+    health_events: list[dict[str, Any]] = Field(default_factory=list)
+    degraded_findings: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class ChildRow(_Frozen):
@@ -700,8 +733,10 @@ class EvidenceStore:
         (kind ``rerecorded``) after ``on_rerecorded`` is called with
         ``finding_id``, ``previous_action_id``, ``action_id``, ``title`` and
         ``changed`` (the field names that differ). ``on_rerecorded`` writes the
-        audit entry and returns its seq; if it raises, nothing is recorded."""
+        audit entry and returns its seq; if it raises, nothing is recorded.
+        Returns the finding ids this action recorded first (new to the run)."""
         now = _iso(_utcnow())
+        first: list[str] = []
         with self._write() as conn:
             for f in normalized.findings:
                 values = scrub((
@@ -714,6 +749,7 @@ class EvidenceStore:
                 old = conn.execute("SELECT * FROM findings WHERE run_id=? AND finding_id=?",
                                    (run_id, finding_id)).fetchone()
                 if old is None:
+                    first.append(finding_id)
                     conn.execute(
                         "INSERT INTO findings (run_id, action_id, finding_id, "
                         + ", ".join(_CONTENT_COLUMNS) + ") VALUES (?,?,?," + ",".join("?" * len(_CONTENT_COLUMNS))
@@ -740,6 +776,47 @@ class EvidenceStore:
                         json.dumps(issue.raw, default=repr) if issue.raw is not None else None,
                     )),
                 )
+        return first
+
+    def record_health_event(self, run_id: str, action_id: str | None, event: dict[str, Any]) -> None:
+        """Keep one target health event (``ExecutionResult.health``) of the run, after its action."""
+        with self._write() as conn:
+            n = conn.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM target_health WHERE run_id=?",
+                             (run_id,)).fetchone()[0]
+            conn.execute(
+                "INSERT INTO target_health (run_id, n, address, state, action_id, audit_seq, at, event_json) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (run_id, n, str(event.get("address") or ""), str(event.get("state") or ""), action_id,
+                 event.get("audit_seq"), str(event.get("at") or _iso(_utcnow())),
+                 json.dumps(scrub(event), default=repr, sort_keys=True)))
+
+    def mark_degraded_findings(self, run_id: str, finding_ids: list[str], *, reason: str,
+                               audit_seq: int | None) -> None:
+        """Mark findings as collected while their target was degraded. The findings rows are not changed."""
+        with self._write() as conn:
+            for finding_id in finding_ids:
+                conn.execute("INSERT OR IGNORE INTO degraded_findings (run_id, finding_id, reason, audit_seq) "
+                             "VALUES (?,?,?,?)", (run_id, finding_id, scrub(reason), audit_seq))
+
+    def list_health_events(self, run_id: str) -> list[dict[str, Any]]:
+        """The run's target health events, oldest first, each with its ``action_id``."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM target_health WHERE run_id=? ORDER BY n", (run_id,)).fetchall()
+        out = []
+        for r in rows:
+            event = _loads(r["event_json"], {})
+            event = dict(event) if isinstance(event, dict) else {}
+            event.update(action_id=r["action_id"], audit_seq=r["audit_seq"], address=r["address"],
+                         state=r["state"], at=r["at"])
+            out.append(event)
+        return out
+
+    def degraded_findings(self, run_id: str) -> dict[str, dict[str, Any]]:
+        """finding_id -> {reason, audit_seq} for the findings collected while their target was degraded."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM degraded_findings WHERE run_id=? ORDER BY rowid",
+                                (run_id,)).fetchall()
+        return {r["finding_id"]: {"reason": r["reason"], "audit_seq": r["audit_seq"]} for r in rows}
 
     @staticmethod
     def _history(conn: sqlite3.Connection, run_id: str, old: sqlite3.Row, kind: str, rule_id: str | None,
@@ -1054,7 +1131,8 @@ class EvidenceStore:
         return [_issue_row(r) for r in rows]
 
     def run_counts(self) -> dict[str, RunCounts]:
-        """Per run: actions by outcome (the run summary's counts) and stored findings."""
+        """Per run: actions by outcome (the run summary's counts) and stored findings, without those
+        collected while their target was degraded."""
         counts: dict[str, dict[str, int]] = {}
         field_of = {"executed": "executed", "denied": "denied", "rate_limited": "denied",
                     "declined": "declined", "tool_error": "tool_errors"}
@@ -1065,7 +1143,9 @@ class EvidenceStore:
                 if name:
                     c = counts.setdefault(row["run_id"], {})
                     c[name] = c.get(name, 0) + row["n"]
-            for row in conn.execute("SELECT run_id, count(*) AS n FROM findings GROUP BY run_id"):
+            for row in conn.execute("SELECT run_id, count(*) AS n FROM findings f WHERE NOT EXISTS ("
+                                    "SELECT 1 FROM degraded_findings d WHERE d.run_id = f.run_id AND "
+                                    "d.finding_id = f.finding_id) GROUP BY run_id"):
                 counts.setdefault(row["run_id"], {})["findings"] = row["n"]
         return {run_id: RunCounts(**c) for run_id, c in counts.items()}
 
@@ -1080,4 +1160,5 @@ class EvidenceStore:
             issues=self.list_issues(run_id), planner=self.get_planner(run_id),
             address_plan=self.get_address_plan(run_id), interruption=self.get_interruption(run_id),
             merges=self.get_merges(run_id), egress=self.get_egress(run_id),
+            health_events=self.list_health_events(run_id), degraded_findings=self.degraded_findings(run_id),
         )

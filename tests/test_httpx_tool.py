@@ -45,6 +45,10 @@ JUICE = (FIXTURES / "httpx_juice_shop.jsonl").read_text(encoding="utf-8")
 DVWA = (FIXTURES / "httpx_dvwa.jsonl").read_text(encoding="utf-8")
 CROSS = (FIXTURES / "httpx_cross_host_redirect.jsonl").read_text(encoding="utf-8")
 TLS = (FIXTURES / "httpx_tls.jsonl").read_text(encoding="utf-8")
+# httpx v1.13.1 from the lab scanner after `docker compose kill dvwa`, with the
+# plugin's argv: port 80, then ports 80 and 8080.
+STOPPED = (FIXTURES / "httpx_dvwa_stopped.jsonl").read_text(encoding="utf-8")
+STOPPED_TWO = (FIXTURES / "httpx_dvwa_stopped_two_ports.jsonl").read_text(encoding="utf-8")
 HTTPX = "/usr/local/bin/httpx"
 # What ProjectDiscovery's httpx v1.13.1 prints for -version (on stderr), from the image.
 PD_VERSION = (FIXTURES / "httpx_version_projectdiscovery.txt").read_text(encoding="utf-8")
@@ -248,6 +252,44 @@ def test_results_for_another_host_or_port_are_removed_and_flagged():
     assert out.findings["off_target_hosts"] == ["http://172.31.77.99:80"]
 
 
+def test_a_stopped_targets_failure_is_its_probed_port_not_off_target():
+    # httpx 1.13.1 on a stopped container, probing port 80: the record names
+    # https://<ip>:443 (the scheme's default port) and no port field.
+    out = tool(runner=Runner(STOPPED)).run("172.31.77.11", {}, open_ports=(80,))
+    assert out.status == "ok" and out.findings["summary"]["off_target"] == 0
+    assert out.findings["results"] == [{"port": 80, "answered": False, "url": "https://172.31.77.11:443",
+                                        "error": "context deadline exceeded"}]
+
+
+def test_with_several_ports_a_failure_naming_none_goes_to_each_port_without_a_record():
+    out = tool(runner=Runner(STOPPED_TWO)).run("172.31.77.11", {}, open_ports=(80, 8080))
+    assert out.status == "ok"
+    by_port = {r["port"]: r["error"] for r in out.findings["results"]}
+    assert by_port == {80: '443 chain="no route to host"', 8080: "8080"}  # 8080 keeps its own record
+    out = tool(runner=Runner(STOPPED)).run("172.31.77.11", {}, open_ports=(80, 3000))
+    assert {r["port"]: r["error"] for r in out.findings["results"]} == {
+        80: "context deadline exceeded", 3000: "context deadline exceeded"}
+
+
+def test_a_failure_whose_input_names_a_probed_port_is_that_port():
+    line = ('{"url":"https://172.31.77.11:443","input":"172.31.77.11:80","failed":true,'
+            '"error":"context deadline exceeded"}\n')
+    out = tool(runner=Runner(line + DVWA.replace(":80", ":8080").replace('"80"', '"8080"'))).run(
+        "172.31.77.11", {}, open_ports=(80, 8080))
+    assert out.status == "ok"
+    results = {r["port"]: r for r in out.findings["results"]}
+    assert results[80]["error"] == "context deadline exceeded" and results[8080]["answered"] is True
+
+
+def test_an_answer_from_an_unprobed_port_or_a_failure_on_another_host_is_still_off_target():
+    answer = DVWA.replace(":80", ":8081").replace('"80"', '"8081"')
+    out = tool(runner=Runner(DVWA + answer)).run("172.31.77.11", {}, open_ports=(80,))
+    assert out.status == "off_target_activity" and out.findings["off_target_hosts"] == ["http://172.31.77.11:8081"]
+    elsewhere = STOPPED.replace("172.31.77.11", "172.31.77.99")
+    out = tool(runner=Runner(DVWA + elsewhere)).run("172.31.77.11", {}, open_ports=(80,))
+    assert out.status == "off_target_activity" and out.findings["off_target_hosts"] == ["https://172.31.77.99:443"]
+
+
 def test_a_failed_httpx_says_why():
     r = Runner(stdout="", stderr="[FTL] Could not read flags: bad flag\n", returncode=1)
     out = tool(runner=r).run("172.31.77.10", {}, open_ports=(80,))
@@ -288,7 +330,25 @@ def test_one_informational_finding_per_http_port_and_a_note_for_the_rest():
         "172.31.77.10", "juice-shop.lab", 3000, "http")
     assert f.evidence["status_code"] == 200 and f.evidence["title"] == "OWASP Juice Shop"
     [note] = issues
-    assert note.kind == "httpx_no_http" and "172.31.77.10:22/tcp" in note.detail
+    assert note.kind == "httpx_port_unreachable" and "172.31.77.10:22/tcp" in note.detail
+    assert "did not accept httpx's connection (refused: " in note.detail
+
+
+def test_a_port_that_answers_something_else_is_no_web_service():
+    ssh = ('{"url":"http://172.31.77.10:22","input":"172.31.77.10","failed":true,'
+           '"error":"malformed HTTP response \\"SSH-2.0-OpenSSH_9.6\\""}\n')
+    _, [note] = _normalized(ssh, "172.31.77.10", (22,))
+    assert note.kind == "httpx_no_http" and "answered neither HTTPS nor HTTP" in note.detail
+
+
+def test_a_stopped_target_is_not_reported_as_no_web_service():
+    _, [note] = _normalized(STOPPED, "172.31.77.11", (80,))
+    assert note.kind == "httpx_no_answer"
+    assert note.detail == ("172.31.77.11:80/tcp (open in this run's port scan) sent httpx no answer before its "
+                           "timeout (context deadline exceeded), so it was not assessed.")
+    _, notes = _normalized(STOPPED_TWO, "172.31.77.11", (80, 8080))
+    assert [(n.kind, n.raw["port"]) for n in notes] == [("httpx_port_unreachable", 80), ("httpx_no_http", 8080)]
+    assert "did not accept httpx's connection (silent: 443 chain=\"no route to host\")" in notes[0].detail
 
 
 def test_dvwa_records_server_technologies_and_the_same_host_redirect():

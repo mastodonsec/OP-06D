@@ -87,6 +87,7 @@ from op06d.normalize import (
 from op06d.plugins import ffuf_identity
 from op06d.report import NOT_RECORDED
 from op06d.severity_mapping import SeverityMappingError
+from op06d.target_health import KIND_REQUESTS, failed_connection
 from op06d.toolplugin import PER_ADDRESS, PlanStep, ToolPlugin
 from op06d.tools import (
     DEADLINE_REACHED,
@@ -891,6 +892,30 @@ def version_display(v: Mapping[str, Any]) -> str:
     return f"ffuf {v[NAME]} (wordlist {WORDLIST_NAME}{size})"
 
 
+def health_signals(findings: object) -> list[dict[str, Any]]:
+    """What one ffuf result says about the target (``ToolPlugin.health_signals``):
+    the requests it sent over all its services, how many failed and how many
+    it planned, whether it stopped at its own time limit (-maxtime, not the
+    action's deadline), and that it is paced at max_rps. An ffuf run that
+    failed with a connection error is ``connection_failed``. Pure: reads the
+    result only."""
+    if not isinstance(findings, dict):
+        return []
+    out = failed_connection(findings)
+    services = [s for s in findings.get("services") or [] if isinstance(s, dict)]
+    counts = [(s.get("requests"), s.get("errors"), s.get("planned_requests")) for s in services]
+    if counts and all(isinstance(v, int) and not isinstance(v, bool) for c in counts for v in c):
+        out.append({
+            "kind": KIND_REQUESTS,
+            "sent": sum(c[0] for c in counts), "errors": sum(c[1] for c in counts),
+            "planned": sum(c[2] for c in counts),
+            "stopped_at_time_limit": any(s.get("stopped_at_maxtime") and not s.get("stopped_at_deadline")
+                                         for s in services),
+            "paced": True,
+        })
+    return out
+
+
 PLUGIN = ToolPlugin(
     name=NAME,
     plan_order=18,
@@ -918,4 +943,5 @@ PLUGIN = ToolPlugin(
     severity_rule=severity_rule,
     fixed_plan_only=True,
     performs=("web content and directory discovery",),
+    health_signals=health_signals,
 )

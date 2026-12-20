@@ -120,6 +120,8 @@ LLM call.
 | Rate block | sleep `retry_after` (capped at 60 s), retry the **same** action without another LLM call, up to `max_rate_retries` (default 5); then tell the planner it was rate limited and continue |
 | Scope / tool refusal | feed the reason back, remember the action, **never retry it**; re-proposing the identical action is short-circuited before it reaches the gate |
 | Operator decline | the same, and the planner is told not to propose a broader, louder or higher-risk variant against the same target either ([llm-planner.md](llm-planner.md#approvals-and-declines)); the run goes on |
+| Quarantined target (`deny: target_degraded: ...`) | a tool refusal: feed the reason back and never retry it. When an action showed a target degraded, the planner is also told the address is off limits for the rest of the run ([Target health](#target-health)) |
+| Every in-scope address quarantined | terminate (`targets_degraded`) |
 | Window denial | terminate (`window_expired` / `window_not_open`) |
 | Engagement limits unusable | terminate (`gate_unusable`) |
 | Audit failure | terminate (`audit_failure`) |
@@ -160,11 +162,12 @@ observations are replaced by a one-line elision; the opening message is kept.
 | `max_cost` | same, for `RunLimits.max_cost_usd` |
 | `model_failure` | the adapter raised `LLMError` (non-retryable API error, retries exhausted) |
 | `model_refused` | the adapter raised `LLMRefused` (the model declined the request) |
+| `targets_degraded` | after an action, every in-scope address is quarantined as degraded ([Target health](#target-health)) |
 | `interrupted` | the operator stopped the run with SIGINT or SIGTERM (see below) |
 | `internal_error` | any other exception escaped the loop: `loop_terminated` is written (if the audit log still accepts writes) and the exception is re-raised |
 
 `TERMINATION_STATUS` maps every termination to the run status `op06d run` closes
-the run with (`completed`, `incomplete`, `interrupted` or `failed`); a termination
+the run with (`completed`, `incomplete`, `targets_degraded`, `interrupted` or `failed`); a termination
 missing from it is a test failure, never a silent `completed`.
 
 **Operator stop.** While `op06d run` is running, SIGINT and SIGTERM are handled by
@@ -183,6 +186,68 @@ and writes the report.
 The model only produces a JSON proposal. It is parsed strictly (anything else is
 an invalid reply and counts toward `planner_failure`). Nothing in a reply or in
 tool output can change the engagement, the gate, the window or the rate.
+
+## Target health
+
+`GatedToolbox` watches each target's health after every executed action, for the
+fixed and the LLM planner alike, outside the model. It reads only what the run
+already has: each plugin's `health_signals` hook turns the tool's result into
+signals ([plugin-boundary.md](plugin-boundary.md#what-a-plugin-declares)),
+and the toolbox judges them per pinned address against the thresholds in the
+bundled `src/op06d/target_health.json` (versioned; its SHA-256 is recorded; a
+missing or invalid file stops `op06d run` before anything is sent). An engagement's
+`target_health` block may only make them stricter
+([engagement-parser.md](engagement-parser.md#target_health)).
+
+| Signal | Level | Default threshold |
+|---|---|---|
+| `port_lost`: a TCP port this run saw open is now refused, reset or silent (nmap, httpx, or nuclei skipping that `host:port` as unresponsive) | hard | - |
+| `host_unresponsive`: nmap reports the host down, or nuclei skipped it as unresponsive without naming a port | hard | - |
+| `connection_failed`: the tool failed with a connection error | hard | - |
+| `all_requests_failed`: every request ffuf sent failed | hard | at least `connection_failures_min_requests` (5) sent |
+| `port_no_answer`: a TCP port this run saw open sent no answer before the tool's timeout, with an error that does not say whether the connection was made (`context deadline exceeded`): httpx, when no probed port on the address answered, or nuclei's unresponsive skip of that port | soft | - |
+| `tool_timeout`: nuclei did not finish within its own run timeout (not the action's deadline or an operator stop) | soft | - |
+| `request_errors`: ffuf's request errors (nuclei's request stats are no signal: they include the ports nuclei tries on its own for a bare address) | soft | at least `request_errors_min` (25) and `request_error_ratio` (5%) of the requests sent |
+| `time_limit`: ffuf stopped at its own time limit before sending most of its requests | soft | under `time_limit_sent_ratio` (80%) of them sent |
+| `request_rate`: ffuf's achieved rate | soft | under `request_rate_ratio` (50%) of `max_rps`, over an action of at least `request_rate_min_seconds` (30 s) |
+
+Nothing counts for an address the run never saw answer (no open TCP port
+recorded), and a reset or timeout after the connection was made is no port state.
+A timeout that does not say whether the connection was made is at most
+`port_no_answer`, so the confirmation probe decides it. A port state counts only
+for a port this run saw open: nuclei skipping a port it tried on its own (80 or
+443 for a bare address) says nothing about the address.
+Each address is healthy, suspect or degraded:
+
+- A hard signal degrades the address at once.
+- A soft signal on a healthy address sends one confirmation probe: a TCP connect
+  to each port this run saw open there (at most 5, in port order), one try each,
+  5 s timeout, stopping at the first that answers. The probe goes through the gate
+  (scope, window, rate cap and a `gate_decision` entry for tool `target_health`)
+  from the OP-06D container. Nothing answers: degraded. A port answers, or the
+  gate refuses the probe: suspect (`target_suspect` in the audit log).
+- A soft signal on a suspect address degrades it, with no further probe.
+
+A healthy run sends no probe: its plan, traffic and counts do not change.
+
+A degraded address is quarantined for the rest of the run (`target_degraded` in
+the audit log: the address, the signals, the thresholds file name, version and
+SHA-256, the probe and the `action_executed` entry of the action that tripped it).
+Every later action against it, or against a range that holds it, is refused before
+the gate as `deny: target_degraded: <address> was found degraded at <time> during
+<tool> on <target> (step <n>) and is quarantined for the rest of this run; ...`,
+with no rate slot or approval; OpenVAS is refused before its egress check. The
+LLM planner is told after that step that the address is off limits; other targets
+carry on. When every in-scope address is quarantined (each listed IP and each
+address a listed name pinned; never with a listed range), the run ends:
+`targets_degraded`, which is also the run status. The quarantine lasts the run;
+re-assessing the target is a new run.
+
+The findings of the action that tripped detection stay in the evidence store
+unchanged and are marked in its `degraded_findings` table; the report leaves them
+out of Findings, the counts and the merges and lists them in an appendix. The
+store keeps each health event (`target_health` table), so `op06d runs --close` of a
+crashed run reports them too.
 
 ## Approval hook and risk threshold
 
@@ -254,6 +319,7 @@ One entry type per step, all on the engagement's audit log, all carrying
 | `approval` | the toolbox: approved / declined, and why approval was needed |
 | `injection_flag` | the sanitizer |
 | `action_executed` | the toolbox: status, output length and the **sha256 of the raw output** |
+| `target_suspect`, `target_degraded` | the toolbox: an address showed strain after an action, or was quarantined ([Target health](#target-health)) |
 | `loop_terminated` | the loop: the termination reason |
 
 A normal executed step reads `iteration -> gate_decision -> [injection_flag] ->

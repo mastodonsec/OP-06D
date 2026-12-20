@@ -172,7 +172,7 @@ RESULT: PASS - lab isolation confirmed (host-side and from inside). You may proc
 
 If it prints anything else, stop. `INCONCLUSIVE` usually means the stack is still
 starting: wait and run it again. `FAIL ... REACHABLE` means the lab is not sealed: run
-step 10 and don't scan. The runbook's
+step 11 and don't scan. The runbook's
 [Step 4](RUNBOOK.md#step-4-isolation-gate-blocking) explains every result.
 
 ## 5. Generate this session's engagement
@@ -421,7 +421,7 @@ To let a model plan the actions, the model relay overlay opens one path to one u
 This uses Ollama running on your host; its setup per platform is in
 [model-relay.md](model-relay.md).
 
-Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 10 first.
+Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 11 first.
 The relay brings up its own copy of the lab.
 
 Build the overlay images (internet needed).
@@ -449,7 +449,7 @@ targets to answer. If it prints `failed: ...` instead, run `down` (below) and st
 again.
 
 `up` asks Docker what is running and starts nothing over a running lab. If the lab from
-steps 3 to 7 is still up, it prints this and exits; run step 10, then `up` again:
+steps 3 to 7 is still up, it prints this and exits; run step 11, then `up` again:
 
 ```
 refused: the base lab is already running (dvwa, juice-shop, redirect, scanner). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
@@ -890,10 +890,76 @@ bash (Kali):
 docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml down
 ```
 
-Then the lab (step 10). Greenbone's volumes, with the loaded feed data, stay for the next
+Then the lab (step 11). Greenbone's volumes, with the loaded feed data, stay for the next
 session; add `-v` to the command above to remove them too.
 
-## 10. Tear down
+## 10. Optional: a target that degrades during a run
+
+This checks that OP-06D notices a target that stops answering during a run: it
+quarantines it, says so at once, carries on with the other target and leads the
+report with it ([A target degrades during the
+run](../docs/operator-runbook.md#a-target-degrades-during-the-run)). A host-side
+script stops DVWA right after the run's nmap scan of it; OP-06D itself has no
+Docker access. Start from the lab of steps 3 to 5, with DVWA running.
+
+`lab/engagement-degraded.yaml` is the lab engagement with `dvwa.lab` listed first,
+so the plan scans DVWA (steps 1 to 4) before Juice Shop (steps 5 to 8). Generate
+this session's copy:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-degraded.now.yaml --template /lab/engagement-degraded.yaml
+```
+
+In a second terminal, from the repository root, start the script that stops DVWA
+once the run's nmap scan of `dvwa.lab` is in the audit log:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+uv run python lab/stop_target_after.py --audit-dir lab/captures/degraded/audit --target dvwa.lab --service dvwa
+```
+
+It prints `waiting for nmap on dvwa.lab in lab/captures/degraded/audit ...`. In the
+first terminal, run OP-06D into a new folder and answer `run`:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-degraded.now.yaml --out /captures/degraded
+```
+
+**Expected:**
+
+- the second terminal prints `nmap on dvwa.lab done; stopped dvwa at <time>` right
+  after `done     [1/8] nmap`;
+- a red `health` line, `TARGET DEGRADED 172.31.77.11 (dvwa.lab) during [2/8] httpx:
+  ...` (or `during [3/8] ffuf`, when httpx finished before DVWA stopped), naming
+  the signals, then `Quarantined: OP-06D sends it nothing more in this run. Call the
+  client's stop contact now.`;
+- DVWA's remaining steps refused: `gate     [n/8] DENIED ... target_degraded: 172.31.77.11
+  was found degraded at ...`;
+- Juice Shop's four steps (5 to 8) run as in the quick start;
+- `status: completed`;
+- in the report (`lab/captures/degraded/`), the Executive Summary opens with
+  **Target disruption** for 172.31.77.11 (dvwa.lab), naming the tool and DVWA's
+  steps that were not assessed; Limitations lists `target_degraded` first; the audit
+  log has a `target_degraded` entry.
+
+Start DVWA again before the next check:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml start dvwa
+```
+
+A healthy quick start (step 6) shows no `health` or `probe` line, the same eight
+actions and the same plan SHA-256 in its `brief` line as before this check, and
+`merge    38 findings from the tools, reported as 37`.
+
+## 11. Tear down
 
 PowerShell 7 or bash / zsh:
 

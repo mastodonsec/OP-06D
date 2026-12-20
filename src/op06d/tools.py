@@ -136,7 +136,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum, IntEnum
 from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
 
-from op06d import children, interrupt, remote
+from op06d import children, health_probe, interrupt, remote
 from op06d.activity import clip_answer
 from op06d.audit import (
     EVENT_ACTION_INTERRUPTED,
@@ -144,6 +144,8 @@ from op06d.audit import (
     EVENT_DEADLINE_REACHED,
     EVENT_INJECTION_FLAG,
     EVENT_PRE_APPROVED,
+    EVENT_TARGET_DEGRADED,
+    EVENT_TARGET_SUSPECT,
     AuditError,
     AuditLog,
 )
@@ -152,6 +154,22 @@ from op06d.engagement import Engagement
 from op06d.gate import ALLOWED, DENIED_AUDIT, DENIED_RATE, Gate, GateDecision
 from op06d.redaction import scrub
 from op06d.sanitize import SanitizedOutput, sanitize_tool_output, sha256_of
+from op06d.target_health import (
+    DEGRADED,
+    HARD,
+    PROBE_ANSWERED,
+    PROBE_MAX_PORTS,
+    PROBE_TIMEOUT_S,
+    SUSPECT,
+    TARGET_DEGRADED,
+    HealthRules,
+    assess,
+    by_address,
+    checked_signals,
+    load_target_health,
+    probe_text,
+    signals_text,
+)
 from op06d.toolplugin import RATE_BELOW_FLOOR, UNCAPPED_NOT_AUTHORIZED, LongRunning, active_registry
 
 STAGE_TOOL = "tool"  # denied before the gate: unknown tool, bad parameters, destructive
@@ -168,6 +186,7 @@ DEADLINE_PASSED = "deadline_passed"  # refused: the wall-clock end has passed
 DEADLINE_REACHED = "deadline_reached"  # status: stopped at its deadline
 NO_OPEN_PORTS = "no_open_ports"  # refused: no open TCP ports from this run for the target's address
 NO_HTTP_SERVICES = "no_http_services"  # refused: no HTTP(S) service confirmed in this run on the target's address
+HEALTH_PROBE = "target_health"  # the tool name on the confirmation probe's gate decision
 WINDOW_END = "authorization window end"
 WALL_CLOCK_END = "run wall-clock end"
 
@@ -345,6 +364,10 @@ class ExecutionResult:
     # holds the decision above) and of its action_executed entry; None when not written.
     gate_seq: int | None = None
     executed_seq: int | None = None
+    # What target health decided after this action, one entry per address it changed
+    # (op06d.target_health): the address, its new state (suspect or degraded), the
+    # signals, the probe, the thresholds and the target_degraded/target_suspect seq.
+    health: tuple[dict[str, Any], ...] = ()
 
 
 PREVIEW_REFUSED = "refused"  # refused before the gate (validation, destructive, refusal_for)
@@ -668,6 +691,8 @@ class GatedToolbox:
         activity: Any = None,
         sleep: Callable[[float], None] | None = None,
         egress: EgressGuard | None = None,
+        health: HealthRules | None = None,
+        probe: Callable[[str, int, float], str] | None = None,
     ) -> None:
         """``activity`` (``op06d.activity.ActivityStream``) is told when an
         approval is requested (and holds its lines while the prompt waits) and
@@ -677,7 +702,11 @@ class GatedToolbox:
         ``egress`` is the run's OpenVAS egress gateway (``op06d.egress``): a
         tool whose plugin sets ``egress_gateway`` is refused without it, and
         with it unless the gateway holds this run's allowlist and the egress
-        check passed."""
+        check passed. ``health`` is the run's target health thresholds
+        (``op06d.target_health``; default: the bundled file, tightened by the
+        engagement's ``target_health``); ``probe`` the confirmation probe's one
+        TCP connect (default ``op06d.health_probe.tcp_connect``; tests pass a
+        fake)."""
         self.__activity = activity
         self.__tools: dict[str, Tool] = {}
         for t in tools:
@@ -714,6 +743,14 @@ class GatedToolbox:
                                 "signed_scope_ref": engagement.authorization.signed_scope_ref}
         self.__credential_refs = engagement.credential_refs()
         self.__sleep = sleep or time.sleep
+        # Target health: the thresholds, the probe, and address -> its latest health
+        # event (state suspect or degraded); an address without one is healthy.
+        overrides = engagement.target_health.values() if engagement.target_health is not None else None
+        self.__health_rules = health if health is not None else load_target_health().tightened(overrides)
+        self.__probe = probe or health_probe.tcp_connect
+        self.__health: dict[str, dict[str, Any]] = {}
+        self.__max_rps = engagement.intensity.max_rps
+        self.__in_scope = tuple(engagement.scope.in_scope)
 
     # -- read-only description for the system prompt (no callables) ----------
     def describe(self) -> list[dict[str, Any]]:
@@ -734,6 +771,36 @@ class GatedToolbox:
         tool = self.__tools.get(action.tool) if isinstance(action.tool, str) else None
         sensitive = getattr(tool, "sensitive_parameters", ()) if tool else ()
         return redact_parameters(action.parameters, sensitive)
+
+    # -- target health: read-only ------------------------------------------------
+    def quarantined(self) -> tuple[str, ...]:
+        """The addresses quarantined as degraded so far, in the order they were."""
+        return tuple(a for a, e in self.__health.items() if e["state"] == DEGRADED)
+
+    def all_quarantined(self) -> bool:
+        """Whether every in-scope address is quarantined: each listed IP, and
+        each address the gate pinned for a listed name. False while nothing is,
+        and always with a listed range (its addresses are not known one by
+        one). Never raises."""
+        try:
+            degraded = set(self.quarantined())
+            if not degraded:
+                return False
+            addresses: set[str] = set()
+            for entry in self.__in_scope:
+                decision = self.__gate.preview_decision(entry)
+                if not decision.allowed:
+                    continue
+                if decision.resolved_ips:
+                    addresses.update(str(ipaddress.ip_address(ip)) for ip in decision.resolved_ips)
+                    continue
+                try:
+                    addresses.add(str(ipaddress.ip_address(entry)))
+                except ValueError:
+                    return False
+            return bool(addresses) and addresses <= degraded
+        except Exception:
+            return False
 
     # -- the only door --------------------------------------------------------
     def execute(self, action: ToolAction, *, iteration: int,
@@ -775,6 +842,8 @@ class GatedToolbox:
         target = action.target if isinstance(action, ToolAction) and isinstance(action.target, str) else ""
         params = self.redact(action) if isinstance(action, ToolAction) else {}
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
+        if tool is not None:
+            refusal = self.__quarantine_refusal(action) or refusal
         # A tool that works on what this run found (open ports, HTTP(S) services): the
         # plan says which, since they are known only when it runs.
         inputs = _inputs_from_run(tool)
@@ -1074,6 +1143,8 @@ class GatedToolbox:
         sink = self.__sink(action, iteration, seqs=gate_seqs)
 
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
+        if tool is not None:  # a quarantined address: before the run inputs and the egress check
+            refusal = self.__quarantine_refusal(action) or refusal
         if not refusal and tool is not None and _inputs_from_run(tool):
             refusal = self.__run_inputs_refusal(action, tool, not_after)
         if not refusal and tool is not None and tool.name in self.__egress_tools:
@@ -1270,6 +1341,13 @@ class GatedToolbox:
                 outcome = Outcome.TOOL_ERROR
         else:
             raw = findings = produced
+        # Target health reads this result against what the run saw before it.
+        seen = dict(self.__open_ports)
+        signals = self.__health_signals(tool, findings)
+        try:
+            seconds = max(0.0, (self.__gate.now() - started).total_seconds())
+        except Exception:
+            seconds = 0.0
         if outcome is Outcome.EXECUTED:
             self.__note_open_ports(tool, findings)
 
@@ -1298,8 +1376,166 @@ class GatedToolbox:
             executed_seq = getattr(entry, "seq", None)
         except AuditError:
             recorded = False
+        health = self.__judge_health(action, iteration, signals, seen, scan_target, seconds, executed_seq,
+                                     not_after) if signals else ()
         return ExecutionResult(action, outcome, decision, True, raw, sanitized, status,
-                               recorded, findings, risk, after_store, executed_seq=executed_seq)
+                               recorded, findings, risk, after_store, executed_seq=executed_seq, health=health)
+
+    # -- target health -------------------------------------------------------------
+    @staticmethod
+    def __health_signals(tool: Tool, findings: object) -> list[dict[str, Any]]:
+        """The tool's plugin's ``health_signals`` for this result, checked;
+        none when it has no hook or the hook fails."""
+        plugin = active_registry().get(tool.name)
+        hook = plugin.health_signals if plugin is not None else None
+        if hook is None:
+            return []
+        try:
+            return checked_signals(hook(findings))
+        except Exception:
+            return []
+
+    def __quarantine_refusal(self, action: ToolAction) -> str | None:
+        """``deny: target_degraded: ...`` for an action whose pinned address
+        is quarantined (or whose range holds one); None otherwise, and for a
+        target the gate would deny (the gate decides that)."""
+        degraded = self.quarantined()
+        if not degraded or not isinstance(action, ToolAction) or not isinstance(action.target, str):
+            return None
+        decision = self.__gate.preview_decision(action.target)
+        if not decision.allowed:
+            return None
+        hit = None
+        if decision.resolved_ips:
+            hit = next((a for a in degraded if a == str(decision.resolved_ips[0])), None)
+        else:
+            try:
+                network = ipaddress.ip_network(action.target, strict=False)
+                hit = next((a for a in degraded if ipaddress.ip_address(a) in network), None)
+            except ValueError:
+                hit = None
+        if hit is None:
+            return None
+        e = self.__health[hit]
+        return (f"deny: {TARGET_DEGRADED}: {hit} was found degraded at {e['at']} during {e['tool']} on "
+                f"{e['target']} (step {e['iteration']}) and is quarantined for the rest of this run; re-assess "
+                "it in a new run once the client confirms it has recovered")
+
+    def __judge_health(self, action: ToolAction, iteration: int, signals: list[dict[str, Any]],
+                       seen: dict[str, tuple[tuple[str, ...], frozenset[int]]], scan_target: str,
+                       seconds: float, executed_seq: int | None,
+                       not_after: datetime | None) -> tuple[dict[str, Any], ...]:
+        """Per address the signals name: a hard signal, or a soft one on a
+        suspect address, quarantines it as degraded; a soft one on a healthy
+        address sends the confirmation probe: nothing answers, degraded;
+        something answers (or the probe could not be sent), suspect. Each
+        change is audited (target_degraded, target_suspect) and returned."""
+        events: list[dict[str, Any]] = []
+        default = scan_target if "/" not in scan_target else None
+        for address, items in by_address(signals, default).items():
+            try:
+                key = str(ipaddress.ip_address(address))
+            except ValueError:
+                continue
+            previous = self.__health.get(key)
+            if previous is not None and previous["state"] == DEGRADED:
+                continue
+            _, ports = seen.get(key, ((), frozenset()))
+            found = assess(items, tool=action.tool, seen_open=ports, seen_alive=bool(ports),
+                           max_rps=self.__max_rps, seconds=seconds, rules=self.__health_rules)
+            if not found:
+                continue
+            probe: dict[str, Any] | None = None
+            if any(s.level == HARD for s in found) or previous is not None:
+                state = DEGRADED
+            else:
+                probe = self.__confirm(action, iteration, key, ports, scan_target, not_after)
+                answered = any(r.get("result") == PROBE_ANSWERED for r in probe.get("results") or [])
+                state = SUSPECT if answered or not probe["sent"] else DEGRADED
+            events.append(self.__record_health(action, iteration, key, state, found, probe, previous,
+                                               executed_seq))
+        return tuple(events)
+
+    def __confirm(self, action: ToolAction, iteration: int, address: str, ports: frozenset[int],
+                  scan_target: str, not_after: datetime | None) -> dict[str, Any]:
+        """The confirmation probe, through the gate (scope, window, rate cap,
+        audit): one TCP connect to each port this run saw open on ``address``
+        (at most PROBE_MAX_PORTS), one try each, stopping at the first that
+        answers; nothing after the action's deadline."""
+        chosen = sorted(ports)[:PROBE_MAX_PORTS]
+        target = action.target if address == scan_target else address
+        sink = self.__log.sink(tool=HEALTH_PROBE, parameters={
+            "iteration": iteration, "probe": "tcp_connect", "address": address, "ports": chosen})
+        decision = self.__gate.check(target, audit=sink)
+        if not decision.allowed and decision.stage == DENIED_RATE:
+            # Wait for the rate cap once, then ask again: no extra traffic, only later.
+            with contextlib.suppress(Exception):
+                self.__sleep(max(0.0, min(decision.retry_after or 1.0, 2.0)))
+            decision = self.__gate.check(target, audit=sink)
+        out: dict[str, Any] = {"method": "tcp_connect", "ports": chosen, "timeout_s": PROBE_TIMEOUT_S}
+        if not decision.allowed:
+            return {**out, "sent": False, "why": clip(decision.reason, 300)}
+        pinned = str(decision.resolved_ips[0]) if decision.resolved_ips else target
+        if pinned != address:
+            return {**out, "sent": False, "why": f"the gate pinned {pinned}, not {address}"}
+        deadline, which, _ = self.__deadline(not_after)
+        results: list[dict[str, Any]] = []
+        for port in chosen:
+            try:
+                left = (deadline - self.__gate.now()).total_seconds()
+            except Exception:
+                left = 0.0
+            timeout = min(PROBE_TIMEOUT_S, left)
+            if timeout < 0.5:
+                results.append({"port": port, "result": f"not sent: the {which} is too near"})
+                continue
+            try:
+                result = self.__probe(address, port, timeout)
+            except Exception as exc:
+                result = f"error: {type(exc).__name__}"
+            results.append({"port": port, "result": clip(str(result), 200)})
+            if result == PROBE_ANSWERED:
+                break
+        return {**out, "sent": any(not str(r["result"]).startswith("not sent") for r in results),
+                "results": results}
+
+    def __record_health(self, action: ToolAction, iteration: int, address: str, state: str,
+                        found: list[Any], probe: dict[str, Any] | None, previous: dict[str, Any] | None,
+                        executed_seq: int | None) -> dict[str, Any]:
+        """Keep and audit one address's new health state."""
+        try:
+            at = self.__gate.now().astimezone(timezone.utc).isoformat()
+        except Exception:
+            at = datetime.now(timezone.utc).isoformat()
+        named = f"{address} ({action.target})" if action.target != address else address
+        event: dict[str, Any] = {
+            "address": address, "state": state, "at": at, "tool": action.tool, "target": action.target,
+            "iteration": iteration, "executed_seq": executed_seq,
+            "signals": [s.as_dict() for s in found], "probe": probe,
+            "thresholds": self.__health_rules.as_dict(),
+        }
+        if previous is not None:
+            event["previously"] = {k: previous.get(k) for k in ("state", "at", "tool", "target", "iteration",
+                                                                 "audit_seq")}
+        what = signals_text(found)
+        if state == DEGRADED:
+            why = (f"{named} degraded during {action.tool} (step {iteration}): {what}"
+                   + (f"; {probe_text(probe)}, nothing answered" if probe else "")
+                   + ("; it was already suspect" if previous is not None else "")
+                   + "; quarantined: no further action is sent to it in this run")
+        else:
+            why = (f"{named} suspect after {action.tool} (step {iteration}): {what}; {probe_text(probe)}; "
+                   "testing continues, and the next such signal quarantines it")
+        try:
+            entry = self.__log.record(
+                EVENT_TARGET_DEGRADED if state == DEGRADED else EVENT_TARGET_SUSPECT,
+                target=action.target, tool=action.tool, parameters={**event}, reason=clip(why, 2_000))
+            event["audit_seq"] = getattr(entry, "seq", None)
+        except AuditError:
+            event["audit_seq"] = None  # still quarantined: the next audit write ends the run
+        event["reason"] = clip(why, 2_000)
+        self.__health[address] = event
+        return dict(event)
 
     @staticmethod
     def __deny_after_gate(action: ToolAction, sink, decision: GateDecision, reason: str,

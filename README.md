@@ -493,6 +493,14 @@ once, says how many findings the tools reported, shows the version each tool rep
 and lists each merged finding's members, while the evidence store keeps every tool
 finding unchanged. See [Merged findings](docs/operator-runbook.md#merged-findings).
 
+A target that stops answering normally during a run (ports it had open refuse or go
+silent, requests fail in numbers, it slows to a crawl) is quarantined: a red `TARGET
+DEGRADED` line tells you to call the client's stop contact, every later action
+against it is refused as `target_degraded`, the other targets carry on, and the run
+ends with status `targets_degraded` when every in-scope address is quarantined. The
+report's Executive Summary opens with **Target disruption**. See [A target degrades
+during the run](docs/operator-runbook.md#a-target-degrades-during-the-run).
+
 For an unattended run (a script, CI, or `docker run` without `-it`), add `--run-now`:
 it answers RUN NOW in advance, and the brief is still printed. Without a terminal and
 without `--run-now`, the run prints the brief, says that nothing was run and that an
@@ -572,9 +580,11 @@ intensity:
 objective: "External attack surface recon"
 planner:                  # optional; without it only the local LLM provider may plan
   allowed_providers: [local]   # local and/or anthropic (hosted: findings leave the host)
+target_health:            # optional; stricter thresholds for a target that degrades during the run
+  request_errors_min: 10
 ```
 
-The `planner:` block, `name_and_ip`, `approve_ports_over` and `allow_uncapped` are not in `examples/engagement.yaml`;
+The `planner:` block, `name_and_ip`, `approve_ports_over`, `allow_uncapped` and `target_health` are not in `examples/engagement.yaml`;
 `--planner fixed` ignores the `planner:` block. All fields are documented in
 [docs/engagement-parser.md](docs/engagement-parser.md).
 
@@ -797,6 +807,7 @@ src/op06d/
   finding_merge.json     bundled finding merge rules: same product by CPE (OpenVAS by NVT OID), version checks per product
   finding_merge.py       loads and checks the merge rules (fail closed) and merges duplicate findings for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
+  health_probe.py        the target health confirmation probe: one TCP connect, sent only after the gate allowed it
   interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
   limits.py              time-window and rate-cap primitives used by the gate
   llm.py                 LLM planner adapters: hosted Anthropic, local Ollama / llama.cpp / OpenAI-compatible
@@ -823,6 +834,8 @@ src/op06d/
   scope.py               scope decision logic (deny wins, fail closed)
   severity_mapping.json  bundled severity mapping: raise-only rules for common hardening findings and for web services served over HTTP without TLS, nuclei tag categories
   severity_mapping.py    loads and checks the severity mapping (fail closed: op06d run refuses to start without it)
+  target_health.json     bundled target health thresholds: when a target that degrades during a run is quarantined
+  target_health.py       loads and checks the thresholds (fail closed) and reads the tools' health signals
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools

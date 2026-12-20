@@ -217,7 +217,12 @@ class ToolPlugin:
     (the tool's packets leave only through the OpenVAS egress gateway,
     ``op06d.egress``: the toolbox refuses each action unless the gateway holds
     this run's allowlist and the egress check passed, and its refusals are
-    listed under ``<name>_not_run``; needs a long-running, opt-in plugin)."""
+    listed under ``<name>_not_run``; needs a long-running, opt-in plugin);
+    ``health_signals`` (``findings -> signals``: what one result of the tool
+    says about the target's health, as data, ``op06d.target_health``; the
+    toolbox calls it after every action that ran, ok or not, and decides from
+    the signals whether the address is suspect or degraded. Pure: no process,
+    network or file use)."""
 
     name: str
     plan_order: int
@@ -253,6 +258,7 @@ class ToolPlugin:
     opt_in: bool = False
     methodology: Callable[[list[Mapping[str, Any]], list[Any]], list[str]] | None = None
     egress_gateway: bool = False
+    health_signals: Callable[[Any], Sequence[Mapping[str, Any]]] | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.isidentifier():

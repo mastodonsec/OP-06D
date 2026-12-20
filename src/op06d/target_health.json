@@ -1,0 +1,12 @@
+{
+  "description": "Target health thresholds. After each action the toolbox compares what the action's tool reported about the target with what this run saw earlier, for each address it pinned. A hard signal quarantines the address at once: a port this run saw open is now refused, reset or silent; the tool reports the host unresponsive; the tool failed with a connection error; or every request it sent failed, with at least connection_failures_min_requests sent. A soft signal sends one confirmation probe: a port this run saw open sent no answer before the tool's timeout, with an error that does not say whether the connection was made; the tool did not finish within its own run timeout; ffuf request errors at or above request_error_ratio of the requests sent, and at least request_errors_min of them; a stop at the tool's own time limit with fewer than time_limit_sent_ratio of its planned requests sent; or, for a tool paced at max_rps, an achieved request rate under request_rate_ratio of max_rps over an action that ran at least request_rate_min_seconds. An engagement's target_health block may only make these stricter.",
+  "version": "2",
+  "thresholds": {
+    "request_error_ratio": 0.05,
+    "request_errors_min": 25,
+    "time_limit_sent_ratio": 0.8,
+    "request_rate_ratio": 0.5,
+    "request_rate_min_seconds": 30,
+    "connection_failures_min_requests": 5
+  }
+}

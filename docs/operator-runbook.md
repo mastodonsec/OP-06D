@@ -825,6 +825,8 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `error` | an action ran and failed: its error code (for example `timeout`, or `deadline_reached`) and how long it took |
 | `deadline` | an action stopped at its deadline: `stopped at the authorization window end (<time>) after <n>s` (or `the run wall-clock end` with the LLM planner); its `error` line follows |
 | `flag` | tool output looked like an instruction to the planner (it is treated as data) |
+| `health` | target health: `TARGET DEGRADED <address> (<target>) during <step> <tool>: <signals>; <probe>. Quarantined: OP-06D sends it nothing more in this run. Call the client's stop contact now.` in red, or `target suspect: ...` in magenta when a confirmation probe found it still answering ([A target degrades during the run](#a-target-degrades-during-the-run)). In JSONL, `address` and `signals` (the signal codes) |
+| `probe` | the target health confirmation probe's gate decision: `allowed confirmation probe of <address> (tcp connect to <ports>)`, or `DENIED ...` with the reason |
 | `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
 | `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)` ([Merged findings](#merged-findings)) |
@@ -863,7 +865,10 @@ the gate or the audit log) shows `status: incomplete (the planner ended before i
 objective: <reason>)`. A stopped run shows
 `status: interrupted` ([Stopping a run](#stopping-a-run)), and a run that ended at the
 brief `status: exited (EXIT at the run brief; nothing was run)` ([The run
-brief](#the-run-brief)). `denied` counts refused
+brief](#the-run-brief)). A run that quarantined every in-scope address shows
+`status: targets_degraded (every in-scope address was quarantined as degraded; the
+run ended. Read Target disruption in the report)`
+([A target degrades during the run](#a-target-degrades-during-the-run)). `denied` counts refused
 actions (window, scope, rate, destructive or invalid), `declined` actions you did not
 approve, `tool_errors` actions that ran and failed. The paths are inside the container: `/out` is your `out` directory.
 
@@ -1052,6 +1057,48 @@ With OpenVAS enabled:
   within 30 s, and one whose stop was not confirmed, is left with its target and port
   list; delete them in Greenbone once the task has stopped. The scan config stays for
   the next run.
+
+### A target degrades during the run
+
+OP-06D watches each target's health from what its tools already report and,
+when a target stops answering normally, stops scanning it for the rest of the
+run. The signals and thresholds are in
+[orchestrator.md](orchestrator.md#target-health); an engagement can make them
+stricter ([engagement-parser.md](engagement-parser.md#target_health)).
+
+The stream shows a red line the moment it happens, for example:
+
+```
+08:02:41Z  health   TARGET DEGRADED 172.31.77.11 (dvwa.lab) during [2/8] httpx: port 80/tcp, open earlier in this run, is now silent (httpx: dial tcp 172.31.77.11:80: connect: no route to host). Quarantined: OP-06D sends it nothing more in this run. Call the client's stop contact now.
+```
+
+It means the target refused, dropped or stopped answering connections it
+accepted earlier in this run, its tools' requests failed in numbers, or (after a
+confirmation probe found nothing answering) it slowed down badly. OP-06D may have
+caused it. What happens next:
+
+- every later action against that address is refused as
+  `deny: target_degraded: ...`: `gate` lines show `DENIED` with that reason;
+- the other targets carry on;
+- when every in-scope address is quarantined, the run ends with status
+  `targets_degraded` and writes its report.
+
+What to do:
+
+1. Call the client's stop contact now, with the address, the time and the tool
+   on the line. Do not wait for the run to finish.
+2. Do not scan the target again in this run; OP-06D will not. Re-assess it in a
+   new run once the client confirms it has recovered.
+3. Stop the whole run (Ctrl+C) if the client asks you to stop testing altogether
+   ([Stopping a run](#stopping-a-run)).
+
+A magenta `target suspect: ...` line means one soft signal (request errors, a time
+limit, a low rate, a port that sent no answer before httpx's timeout, nuclei
+stopped at its own run timeout) but the confirmation probe found the target answering: testing
+continues, and the next such signal on that address quarantines it. Watch for it.
+
+The confirmation probe is one TCP connect to each port this run saw open on the
+address (at most 5), sent through the gate; its decision is a `probe` line.
 
 ### Follow the audit log
 
@@ -1639,6 +1686,22 @@ are missing or cut, a "Coverage is incomplete" sentence. Then read Assessment co
 assessed, and Limitations & Notes
 ([Read Limitations before calling a target clean](#read-limitations-before-calling-a-target-clean)).
 
+When the run quarantined a target, the Executive Summary opens with **Target
+disruption**: which address, when, which tool was running, the signals and the
+probe, and what was not assessed on it. Limitations lists it first as
+`target_degraded` (and `target_suspect` for a target that showed strain but kept
+answering). Assessment coverage marks each of the target's remaining steps
+`Not run: <address> was found degraded at <time> during <tool> on <target> (step
+<n>) and is quarantined for the rest of this run. See Target disruption in the
+Executive Summary.`, and the tripping action's entry starts `Ran while the
+target degraded (step <n>)`. The findings of the
+action that showed the target degraded are not in Findings, the counts or the
+merged findings: a struggling target answers wrongly (a web server out of memory
+can answer junk paths with 200). They are listed in the appendix **Collected while
+the target was degraded**, and the evidence store keeps them unchanged. Findings
+from the target's earlier actions stand. Tell the client what was not assessed,
+and plan the re-assessment as a new run.
+
 An nmap open-port finding's title states only what nmap confirmed, for example
 `Open 80/tcp - HTTP (Apache httpd 2.4.25)`. A service nmap only guessed is a
 `Possible:` line under the finding, with how it guessed and its confidence, for
@@ -1954,7 +2017,12 @@ Look for these in particular:
   TCP ports there, or no port scan of it completed:
   `httpx on <target> did not run: nmap found no open TCP ports on <address> in this run, so httpx had nothing to probe there`.
   When the nmap action failed, its own entry says why.
-- `httpx_no_http`: a port open in nmap's scan answered neither HTTPS nor HTTP:
+- `httpx_port_unreachable`: a port open in nmap's scan refused or reset httpx's connection, or
+  the connection got no reply:
+  `<address>:<port>/tcp (open in this run's port scan) did not accept httpx's connection (<refused|reset|silent>: <error>), so it was not assessed.`
+- `httpx_no_answer`: a port open in nmap's scan sent httpx no answer before its timeout:
+  `<address>:<port>/tcp (open in this run's port scan) sent httpx no answer before its timeout (<error>), so it was not assessed.`
+- `httpx_no_http`: a port open in nmap's scan answered, but neither as HTTPS nor as HTTP:
   `<address>:<port>/tcp (open in this run's port scan) answered neither HTTPS nor HTTP to httpx (<error>), so it was not assessed as a web service.`
 - `httpx_not_projectdiscovery`: the `httpx` on the path is not ProjectDiscovery's (the
   Python HTTP library installs a command of the same name), so httpx did not run. From

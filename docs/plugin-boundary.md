@@ -98,6 +98,7 @@ A `ToolPlugin` carries everything the core needs to know about its tool:
 | `long_running` | a `LongRunning`: the tool is a remote service the toolbox drives through the plugin's remote handle, with a watchdog before the deadline, a rate mapping and floor, a pre-approval in the engagement (`intensity.allow_uncapped`) when it has no packets-per-second cap, recovery after a crash and its own credentials. A plugin with it set must set `fixed_plan_only`. [long-running-tools.md](long-running-tools.md) describes it. openvas sets it. |
 | `check_options` | the engagement file's `tool_options.<name>`: called with the entry and the `tool_credentials` names when the file is loaded; returns the checked options or raises `ValueError`, and the load fails with `tool_options.<name>: <message>`. `Engagement.tool_options_for(name)` returns what it returned. A plugin without it takes no options, and `tool_options` naming it is refused. openvas sets it. |
 | `opt_in` | the plugin runs only when the engagement enables it: `build_tools` leaves it out, the fixed planner plans none of its steps and the plan line does not name it unless `tool_options` names the plugin. Without that, the plan, its `plan_sha256` and its counts are what they would be without the plugin. It needs `check_options`. openvas sets it. |
+| `health_signals(findings)` | target health ([orchestrator.md](orchestrator.md#target-health)): what one result says about the target, as data. Each signal is a dict with `kind` `port` (`port`, `state` `open`, `refused`, `reset`, `silent` or `no_answer`, a timeout that does not say whether the connection was made), `host_unresponsive`, `connection_failed`, `timeout` (the tool did not finish within its own run timeout) or `requests` (how many requests the tool sent, how many failed and how many it meant to send, whether it stopped at its own time limit, and whether it is paced at `max_rps`), an optional `address` (default: the address the action scanned) and a `detail`. The toolbox drops a malformed signal and decides what the signals mean. nmap, httpx, ffuf and nuclei set it. |
 | `methodology(coverages, findings)` | the report's Methodology: lines under the tool's own heading, from the coverage of each of its completed actions and its findings (openvas: the scan config, the feed versions, the load settings and the data notices) |
 
 Correlations across tools stay in the core: the rating of an nmap port as
@@ -239,16 +240,25 @@ or use the network, directly, through a helper, or by reflection such as
 `getattr(self, "_runner")`. A hook name with a leading underscore is still a
 hook.
 
+`health_signals`, which the toolbox calls after a run, is data only: it reads
+the result it is given and returns signals. It, every function of its module it
+reaches, and the `op06d.target_health` helpers the plugins import
+(`connection_state`, `failed_connection`) use no file, process, network,
+environment, output or reflection, and import nothing.
+
 ## Deliberate exceptions
 
-Two modules outside the tool layer use the network. Both are allowlisted in
-`NETWORK_USE_ALLOWLIST`, scoped to the functions that do it, and neither
-reaches a scan target.
+Modules outside the tool layer that use the network are allowlisted in
+`NETWORK_USE_ALLOWLIST`, scoped to the functions that do it. Only
+`health_probe.py` reaches a scan target, and only after the gate allowed it.
 
 | Module | Functions | Why |
 |---|---|---|
 | `llm.py` | `_local_transport`, `_NoRedirect`, `AnthropicLLM.__init__`, and the module-level `urllib.request` import | The planner's model endpoint. That is the model, not a target: the endpoint comes from operator configuration and is validated, and the planner never chooses where it goes. |
 | `resolve.py` | `system_resolver`, and the module-level `socket` import | The resolve-once DNS lookup. The gate resolves a hostname once and every tool gets the pinned address. |
+| `egress.py` | `_exchange`, and the module-level `socket` import | The run's client of the OpenVAS egress gateway and probe: one request and answer on a Unix socket, never a scan target. |
+| `egress_service.py` | `serve`, `tcp_connect`, `interfaces`, `add_local_route`, and the module-level `socket` import | Runs in the egress gateway and probe containers, not in a run ([openvas-tool.md](openvas-tool.md#egress-gateway)). |
+| `health_probe.py` | `tcp_connect`, and the module-level `socket` import | The target health confirmation probe: after a soft signal, one TCP connect to a port this run saw open on a pinned address, which `GatedToolbox` sends only after `Gate.check` allowed it (scope, window, rate cap, audit). It takes an IP literal and never resolves a name. |
 
 Anything else that needs the network belongs in a tool's `run`, behind the gate.
 
@@ -285,7 +295,8 @@ the probe's one TCP connect per request
 |---|---|
 | `check_layout` | a subpackage of `src/op06d` other than `plugins/` |
 | `check_process` | process creation outside `tools.run_subprocess` and the egress gateway's `nft` call (`egress_service._run_command`), by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
-| `check_network` | a network import or use outside a tool's `run` scopes, a long-running plugin's remote handle and recovery stop, and the `llm.py`, `resolve.py`, `egress.py` and `egress_service.py` functions |
+| `check_network` | a network import or use outside a tool's `run` scopes, a long-running plugin's remote handle and recovery stop, and the `llm.py`, `resolve.py`, `egress.py`, `egress_service.py` and `health_probe.py` functions |
+| `check_data_only` | a file, process, network, environment, output or reflection use, or an import, in a plugin's `health_signals` hook, a function it reaches, or an `op06d.target_health` helper a plugin imports |
 | `check_remote_references` | a remote handle class or recovery stop named in a tool module outside the remote scopes, the `run` scopes and the `LongRunning(...)` declaration (a hook or normalizer that would reach the service) |
 | `check_tool_runner` | the process runner touched outside `run` scopes in a tool module, including in a hook; a method that reaches `run` |
 | `check_wrapper_references` | a plugin module imported outside `registry.py`'s module level and other plugin modules; a tool class named outside its own module; a plugin's `build` called outside `TOOL_CONSTRUCTORS`; `build_tools` called outside `default_tools` |
@@ -298,8 +309,10 @@ the probe's one TCP connect per request
 
 Each rule has a negative fixture in `tests/fixtures/chokepoint/` that breaks
 it, among them `plugin_remote_network_in_normalizer.py` (a remote plugin's
-normalizer opens a socket) and `plugin_remote_handle_from_hook.py` (tool hooks
-call the remote handle and the recovery stop). Two positive fixtures must pass
+normalizer opens a socket), `plugin_remote_handle_from_hook.py` (tool hooks
+call the remote handle and the recovery stop) and
+`plugin_health_signals_file.py` (a `health_signals` hook reads a file and its
+helper opens a socket). Two positive fixtures must pass
 every check: `plugin_clean.py`, a minimal plugin whose `run` opens a socket and
 whose hooks are clean, and `plugin_remote_clean.py`, a long-running plugin
 whose remote handle and recovery stop open sockets. To run the checks:

@@ -90,6 +90,7 @@ from op06d.evidence import (
     STATUS_INTERRUPTED,
     STATUS_REFUSED,
     STATUS_RUNNING,
+    STATUS_TARGETS_DEGRADED,
     EvidenceError,
     EvidenceStore,
 )
@@ -113,6 +114,13 @@ from op06d.resolve import Resolver, system_resolver
 from op06d.scope import evaluate_scope
 from op06d.finding_merge import DEFAULT_FINDING_MERGE_PATH, FindingMergeError, MergeRules, load_finding_merge
 from op06d.severity_mapping import DEFAULT_SEVERITY_MAPPING_PATH, SeverityMappingError, load_severity_mapping
+from op06d.target_health import (
+    DEFAULT_TARGET_HEALTH_PATH,
+    DEGRADED,
+    TARGETS_DEGRADED,
+    TargetHealthError,
+    load_target_health,
+)
 from op06d.targets import Preview, TargetPlan, opted_in_for, plan_targets
 from op06d.toolplugin import active_registry
 from op06d.toolchain import ToolchainError, load_toolchain, resolve_run_toolchain, version_text
@@ -483,6 +491,7 @@ def run_engagement(
     brief_prompt: Callable[[str], None] | None = None,
     severity_mapping_path: str = DEFAULT_SEVERITY_MAPPING_PATH,
     finding_merge_path: str = DEFAULT_FINDING_MERGE_PATH,
+    target_health_path: str = DEFAULT_TARGET_HEALTH_PATH,
     egress: EgressGuard | None = None,
 ) -> RunSummary:
     """One engagement file to a client report.
@@ -531,7 +540,15 @@ def run_engagement(
     ``severity_mapping.json``) is loaded first; if it cannot be loaded or is
     invalid, nothing runs (``SeverityMappingError``). So are the finding merge
     rules (``finding_merge_path``, default the bundled ``finding_merge.json``;
-    ``FindingMergeError``).
+    ``FindingMergeError``), and the target health thresholds
+    (``target_health_path``, default the bundled ``target_health.json``,
+    tightened by the engagement's ``target_health``; ``TargetHealthError``).
+
+    Target health (``op06d.target_health``): an address the toolbox finds
+    degraded is quarantined for the rest of the run; the findings of the action
+    that showed it are marked in the store, and the report leaves them out of
+    its counts. When every in-scope address is quarantined, the run ends with
+    status and termination ``targets_degraded``.
     """
     if planner_mode not in PLANNERS:
         raise PlannerPolicyError(f"planner must be one of {PLANNERS}")
@@ -541,6 +558,8 @@ def run_engagement(
     if planner_mode == "fixed":
         prepare_output_dir(out_dir, require_volume=require_output_volume)
     eng = load_engagement(engagement_path)
+    health_rules = load_target_health(target_health_path).tightened(
+        eng.target_health.values() if eng.target_health is not None else None)
 
     settings = _planner_settings(eng, planner_mode, llm_settings)
 
@@ -589,7 +608,8 @@ def run_engagement(
             egress = _egress_guard(eng, egress_names)
         elif not egress_names:
             egress = None
-        box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity, egress=egress)
+        box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity, egress=egress,
+                           health=health_rules)
         if hasattr(llm, "set_tool_parameters"):
             # The same description the planner prompt is built from. The toolbox is the only
             # reader of the tools, so the model adapter gets their parameter schemas from it.
@@ -743,11 +763,22 @@ def run_engagement(
             if result.executed:
                 normalized = normalize_execution_result(result, engagement=eng.engagement, scope=eng.scope,
                                                         severity_mapping=severity_mapping)
-                store.record_findings(run_id, action_id, normalized, on_rerecorded=lambda change: log.record(
+                first = store.record_findings(run_id, action_id, normalized, on_rerecorded=lambda change: log.record(
                     EVENT_FINDING_RERECORDED, tool=result.action.tool, target=result.action.target,
                     parameters={"iteration": i, **change},
                     reason=f"{change['title']} ({change['finding_id']}) recorded again by a later action; "
                            f"changed: {', '.join(change['changed'])}").seq)
+                for event in result.health:
+                    # Target health: kept as it happened. The findings this action recorded first are
+                    # marked when it showed its address degraded; the findings rows stay as they are.
+                    store.record_health_event(run_id, action_id, event)
+                    if event.get("state") == DEGRADED:
+                        store.mark_degraded_findings(
+                            run_id, [f for f in first if _finding_address(normalized, f) in
+                                     (event.get("address"), None)],
+                            reason=f"collected by {result.action.tool} on {result.action.target} (step {i}), "
+                                   f"the action that showed {event.get('address')} degraded",
+                            audit_seq=event.get("audit_seq"))
                 if result.after_store is not None:
                     result.after_store()  # a remote tool's cleanup on its service, now that it is stored
                 if activity is not None:
@@ -865,6 +896,17 @@ def run_engagement(
                         stop.check()
                         record(box.execute(action, iteration=i), i)
                         done = i
+                        if box.all_quarantined():
+                            # Every in-scope address is quarantined: nothing left may be sent.
+                            termination, status = TARGETS_DEGRADED, STATUS_TARGETS_DEGRADED
+                            store.record_interruption(run_id, {
+                                TARGETS_DEGRADED: True, "at": datetime.now(timezone.utc).isoformat(),
+                                "planner": planner_mode, "quarantined": list(box.quarantined()),
+                                "not_run": [{"tool": a.tool, "target": a.target,
+                                             "parameters": redact_parameters(a.parameters)}
+                                            for a in planned[i:]],
+                            })
+                            break
                 else:
                     assert llm is not None and run_limits is not None
                     planner_info = {
@@ -969,6 +1011,14 @@ def run_engagement(
         writer.release()
 
 
+def _finding_address(normalized, finding_id: str) -> str | None:
+    """The IP of the normalized finding ``finding_id`` (None when it has none)."""
+    for f in normalized.findings:
+        if f.finding_id == finding_id:
+            return f.asset.ip
+    return None
+
+
 def _print_summary(summary: RunSummary, *, out=None) -> None:
     out = sys.stdout if out is None else out  # resolved at call time, not import time
     print(f"run_id: {summary.run_id}", file=out)
@@ -981,6 +1031,9 @@ def _print_summary(summary: RunSummary, *, out=None) -> None:
     elif summary.status == STATUS_INCOMPLETE:
         print(f"status: {summary.status} (the planner ended before its objective: "
               f"{summary.termination})", file=out)
+    elif summary.status == STATUS_TARGETS_DEGRADED:
+        print(f"status: {summary.status} (every in-scope address was quarantined as degraded; the run "
+              "ended. Read Target disruption in the report)", file=out)
     else:
         print(f"status: {summary.status}", file=out)
     if summary.termination:
@@ -1056,7 +1109,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             if activity is not None:
                 activity.close()
     except (EngagementError, PlannerPolicyError, ToolchainError, OutputDirectoryError,
-            SeverityMappingError, FindingMergeError) as exc:
+            SeverityMappingError, FindingMergeError, TargetHealthError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
     except WriterLockHeld as exc:
@@ -1115,7 +1168,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             args.engagement, planner_mode=args.planner,
             template_dir=chain.template_dir, templates_pin=chain.templates_pin, **llm_kwargs,
         )
-    except (EngagementError, PlannerPolicyError, ToolchainError, OSError) as exc:
+    except (EngagementError, PlannerPolicyError, ToolchainError, TargetHealthError, OSError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
     for line in render_preflight(preflight):

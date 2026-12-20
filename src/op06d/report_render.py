@@ -39,6 +39,9 @@ from pathlib import Path
 from op06d.evidence import EvidenceStore
 from op06d.report import (
     COVERAGE_INTRO,
+    DEGRADED_APPENDIX,
+    DEGRADED_APPENDIX_INTRO,
+    DISRUPTION_HEADING,
     EMPTY_LIMITATIONS,
     NO_COVERAGE,
     ActionView,
@@ -159,6 +162,9 @@ tr { break-inside: avoid; page-break-inside: avoid; }
 .members { margin-top: 0.5rem; }
 .members summary { cursor: pointer; font-weight: 600; color: var(--muted); }
 .members table { margin-top: 0.3rem; }
+.disruption { border: 1px solid #7f1d1d; border-left: 5px solid #7f1d1d; background: #fee2e2;
+  border-radius: 4px; padding: 0.4rem 0.9rem; margin: 0.5rem 0 1rem; }
+.disruption h3 { color: #7f1d1d; margin-top: 0.4rem; }
 .section { page-break-before: always; break-before: page; }
 .section:first-of-type { page-break-before: auto; break-before: auto; }
 code { font-family: "Consolas", "SFMono-Regular", Menlo, monospace; font-size: 9.5pt; }
@@ -203,9 +209,14 @@ def _render_executive_summary(report: Report) -> str:
     rows = "".join(
         f"<tr><td>{_severity_badge(c.severity)}</td><td>{c.count}</td></tr>" for c in s.severity_counts
     )
+    disruption = ""
+    if s.disruptions:
+        items = "".join(f"<p>{_e(d.text)}</p>" for d in s.disruptions)
+        disruption = f'<div class="disruption"><h3>{_e(DISRUPTION_HEADING)}</h3>{items}</div>'
     return f"""
 <div class="section">
   <h2>Executive Summary</h2>
+  {disruption}
   <p>{_e(s.headline)}</p>
   <p>Assets tested: <strong>{s.assets_tested}</strong></p>
   <table>
@@ -409,6 +420,23 @@ def _render_limitations(report: Report) -> str:
     return f'<div class="section"><h2>Limitations &amp; Notes</h2>{body}</div>'
 
 
+def _render_degraded_appendix(report: Report) -> str:
+    degraded = report.findings.degraded
+    if not degraded:
+        return ""
+    def port(f: FindingView) -> str:
+        return f"{f.port}/{f.protocol or 'tcp'}" if f.port is not None else "-"
+
+    rows = "".join(
+        f"<tr><td><code>{_e(f.finding_id)}</code></td><td>{_e(f.source_tool)}</td>"
+        f"<td>{_severity_badge(f.severity)}</td><td>{_e(f.hostname or f.ip or '-')}</td>"
+        f"<td>{_e(port(f))}</td><td>{_e(f.title)}</td></tr>" for f in degraded)
+    return (f'<div class="section"><h2>Appendix: {_e(DEGRADED_APPENDIX.lower())}</h2>'
+            f"<p>{_e(DEGRADED_APPENDIX_INTRO)}</p><table><thead><tr><th>Finding ID</th><th>Tool</th>"
+            f"<th>Severity</th><th>Host</th><th>Port</th><th>Title</th></tr></thead><tbody>{rows}</tbody>"
+            "</table></div>")
+
+
 def _render_planner(report: Report) -> str:
     if report.planner is None:
         return ""
@@ -435,6 +463,7 @@ def render_html(report: Report, *, expanded: bool = False) -> str:
         _render_audit_trail(report),
         _render_planner(report),
         _render_limitations(report),
+        _render_degraded_appendix(report),
     ])
     title = _e(f"Security Assessment Report - {report.header.engagement}")
     return (
