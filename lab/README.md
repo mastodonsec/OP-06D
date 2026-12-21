@@ -955,6 +955,63 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml start dvwa
 ```
 
+### A target that stops answering while a tool runs
+
+This checks the watchdog: when a target stops answering while a long action runs,
+OP-06D notices within about a minute, stops the tool, quarantines the target and
+carries on with the other one ([The
+watchdog](../docs/orchestrator.md#the-watchdog)). A host-side script stops Juice
+Shop 45 seconds after the run's ffuf of it starts. Start from the lab of steps 3 to
+5, with Juice Shop running. The engagement of step 5 scans Juice Shop first (steps
+1 to 4).
+
+In a second terminal, from the repository root, start the script that stops Juice
+Shop once the run's ffuf of `juice-shop.lab` has started:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+uv run python lab/stop_target_after.py --audit-dir lab/captures/watchdog/audit --target juice-shop.lab --service juice-shop --tool ffuf --when started --delay 45
+```
+
+It prints `waiting for ffuf on juice-shop.lab to have started in
+lab/captures/watchdog/audit ...`. In the first terminal, run OP-06D into a new folder
+and answer `run`:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/watchdog
+```
+
+**Expected:**
+
+- the second terminal prints `ffuf on juice-shop.lab started; stopping juice-shop in
+  45s ...`, then `ffuf on juice-shop.lab started; stopped juice-shop at <time>`;
+- two red `probe` lines within about a minute of that: `[3/8] watchdog round 1 of
+  172.31.77.10 (ffuf running 1m): 3000/tcp silent, HEAD http://172.31.77.10:3000/
+  silent`, and round 2 at `ffuf running 1m30s` (`silent` or `unreachable`);
+- a red `health` line, `TARGET DEGRADED 172.31.77.10 (juice-shop.lab) during [3/8]
+  ffuf: the watchdog stopped ffuf (2 round(s) in a row without an answer: ...)`,
+  then `Quarantined: OP-06D sends it nothing more in this run. Call the client's stop
+  contact now.`;
+- `error    [3/8] ffuf target_unresponsive`, and nuclei on Juice Shop refused:
+  `gate     [4/8] DENIED nuclei juice-shop.lab: target_degraded: 172.31.77.10 was
+  found degraded at ...`;
+- DVWA's four steps (5 to 8) run as in the quick start;
+- `status: completed` and `actions: executed=6 denied=1 declined=0 tool_errors=1`;
+- in the report (`lab/captures/watchdog/`), the Executive Summary opens with
+  **Target disruption** for 172.31.77.10 (juice-shop.lab), naming the watchdog; the
+  audit log has `watchdog_round`, `watchdog_stop` and `target_degraded` entries.
+
+Start Juice Shop again before the next check:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml start juice-shop
+```
+
 A healthy quick start (step 6) shows no `health` or `probe` line, the same eight
 actions and the same plan SHA-256 in its `brief` line as before this check, and
 `merge    38 findings from the tools, reported as 37`.

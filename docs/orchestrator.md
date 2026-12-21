@@ -204,6 +204,7 @@ missing or invalid file stops `op06d run` before anything is sent). An engagemen
 | `port_lost`: a TCP port this run saw open is now refused, reset or silent (nmap, httpx, or nuclei skipping that `host:port` as unresponsive) | hard | - |
 | `host_unresponsive`: nmap reports the host down, or nuclei skipped it as unresponsive without naming a port | hard | - |
 | `connection_failed`: the tool failed with a connection error | hard | - |
+| `watchdog_stop`: the watchdog stopped the action because the target stopped answering ([The watchdog](#the-watchdog)) | hard | one round refused, or `watchdog_silent_rounds` (2) rounds in a row without an answer |
 | `all_requests_failed`: every request ffuf sent failed | hard | at least `connection_failures_min_requests` (5) sent |
 | `port_no_answer`: a TCP port this run saw open sent no answer before the tool's timeout, with an error that does not say whether the connection was made (`context deadline exceeded`): httpx, when no probed port on the address answered, or nuclei's unresponsive skip of that port | soft | - |
 | `tool_timeout`: nuclei did not finish within its own run timeout (not the action's deadline or an operator stop) | soft | - |
@@ -228,7 +229,50 @@ Each address is healthy, suspect or degraded:
   gate refuses the probe: suspect (`target_suspect` in the audit log).
 - A soft signal on a suspect address degrades it, with no further probe.
 
-A healthy run sends no probe: its plan, traffic and counts do not change.
+A healthy run sends no confirmation probe. The watchdog's rounds are the only
+health traffic it adds: its plan and counts do not change.
+
+### The watchdog
+
+While a long action runs, the toolbox checks that its target still answers.
+Once the action has run `watchdog_start_seconds` (60 s), it sends a round to the
+address the gate pinned for it, then one every `watchdog_interval_seconds` (30 s)
+until the action ends. This holds for local tools and OpenVAS alike. An action
+on a range, or on an address with no open TCP port recorded in this run, has no
+watchdog. A round is:
+
+- a TCP connect to each port this run saw open there (at most 5, in port order),
+  one try each, 5 s timeout;
+- one HTTP `HEAD /` to one web service httpx confirmed there (the action's own
+  first), if any: no redirects, 10 s timeout, sent to the pinned address with the
+  `Host` header and TLS SNI the action uses.
+
+Each round goes through the gate (scope, window, rate cap, and a `gate_decision`
+entry for tool `watchdog`) and counts against `max_rps`. A round the gate refuses
+is not sent, and it is neither an answer nor a failure. The tool is never slowed
+or paused for a round. Each round sent is audited as `watchdog_round`: each
+port's result, the HEAD's, and the round's verdict.
+
+The stop rule:
+
+- a port refused or reset the connection: stop after that round;
+- every port silent or unreachable, or the HEAD got no answer: stop after
+  `watchdog_silent_rounds` (2) such rounds in a row;
+- any answer resets the count.
+
+A stop ends the tool the way the deadline does. A local tool's processes are
+terminated, and its action ends `target_unresponsive` with its partial output
+not used. An OpenVAS scan is asked to stop through gvmd, and its partial results
+are kept and labelled as for a deadline stop (`stopped_by` `watchdog`, action
+status `target_unresponsive`). The audit log gets `watchdog_stop` (the rounds
+and the reason), then the action's `action_executed`. The action then carries
+the hard signal `watchdog_stop`: the address is degraded and quarantined at
+once, with no confirmation probe.
+
+In the activity stream, a round that answered shows nothing. A round that failed
+shows as a red `probe` line, `[<step>] watchdog round <n> of <address> (<tool>
+running <time>): <results>`, and a stop then shows the red health line,
+`TARGET DEGRADED <address> ...: the watchdog stopped <tool> (<rounds>)`.
 
 A degraded address is quarantined for the rest of the run (`target_degraded` in
 the audit log: the address, the signals, the thresholds file name, version and
@@ -320,6 +364,7 @@ One entry type per step, all on the engagement's audit log, all carrying
 | `injection_flag` | the sanitizer |
 | `action_executed` | the toolbox: status, output length and the **sha256 of the raw output** |
 | `target_suspect`, `target_degraded` | the toolbox: an address showed strain after an action, or was quarantined ([Target health](#target-health)) |
+| `watchdog_round`, `watchdog_stop` | the toolbox: one watchdog round while an action ran, and the watchdog stopping it ([The watchdog](#the-watchdog)) |
 | `loop_terminated` | the loop: the termination reason |
 
 A normal executed step reads `iteration -> gate_decision -> [injection_flag] ->

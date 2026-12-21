@@ -807,7 +807,7 @@ src/op06d/
   finding_merge.json     bundled finding merge rules: same product by CPE (OpenVAS by NVT OID), version checks per product
   finding_merge.py       loads and checks the merge rules (fail closed) and merges duplicate findings for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
-  health_probe.py        the target health confirmation probe: one TCP connect, sent only after the gate allowed it
+  health_probe.py        the target health probes: one TCP connect, or the watchdog's one HTTP HEAD, sent only after the gate allowed it
   interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
   limits.py              time-window and rate-cap primitives used by the gate
   llm.py                 LLM planner adapters: hosted Anthropic, local Ollama / llama.cpp / OpenAI-compatible
@@ -834,11 +834,12 @@ src/op06d/
   scope.py               scope decision logic (deny wins, fail closed)
   severity_mapping.json  bundled severity mapping: raise-only rules for common hardening findings and for web services served over HTTP without TLS, nuclei tag categories
   severity_mapping.py    loads and checks the severity mapping (fail closed: op06d run refuses to start without it)
-  target_health.json     bundled target health thresholds: when a target that degrades during a run is quarantined
+  target_health.json     bundled target health thresholds: when a target that degrades during a run is quarantined, and the watchdog's cadence
   target_health.py       loads and checks the thresholds (fail closed) and reads the tools' health signals
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools
+  watchdog.py            the target health watchdog: when its rounds during a long action stop the tool
   writer_lock.py         one writer per output folder: the OS file lock on out/op06d.lock
 examples/
   demo_gate.py           the scope-check demo above

@@ -64,7 +64,8 @@ RULES = load_target_health()
 A, B = "203.0.113.11", "203.0.113.10"  # dvwa.test, shop.test
 NAMES = {"dvwa.test": A, "shop.test": B}
 DEFAULTS = {"request_error_ratio": 0.05, "request_errors_min": 25, "time_limit_sent_ratio": 0.8,
-            "request_rate_ratio": 0.5, "request_rate_min_seconds": 30, "connection_failures_min_requests": 5}
+            "request_rate_ratio": 0.5, "request_rate_min_seconds": 30, "connection_failures_min_requests": 5,
+            "watchdog_start_seconds": 60, "watchdog_interval_seconds": 30, "watchdog_silent_rounds": 2}
 # The Juice Shop case: ffuf at max_rps 50 drove the target out of memory.
 JUICE_SENT, JUICE_PLANNED, JUICE_ERRORS = 4055, 7417, 293
 
@@ -95,7 +96,7 @@ class Probe:
 
 def test_the_bundled_thresholds_load_with_their_version_and_hash():
     raw = Path(DEFAULT_TARGET_HEALTH_PATH).read_bytes()
-    assert RULES.version == "2" and RULES.file == "target_health.json"
+    assert RULES.version == "3" and RULES.file == "target_health.json"
     assert RULES.sha256 == hashlib.sha256(raw).hexdigest()
     assert dict(RULES.thresholds) == DEFAULTS
     assert set(json.loads(raw)) == {"description", "version", "thresholds"}
@@ -169,9 +170,11 @@ def _resolver(host):
 
 
 STRICTER = {"request_error_ratio": 0.02, "request_errors_min": 10, "time_limit_sent_ratio": 0.9,
-            "request_rate_ratio": 0.75, "request_rate_min_seconds": 10, "connection_failures_min_requests": 3}
+            "request_rate_ratio": 0.75, "request_rate_min_seconds": 10, "connection_failures_min_requests": 3,
+            "watchdog_start_seconds": 30, "watchdog_interval_seconds": 15, "watchdog_silent_rounds": 1}
 LOOSER = {"request_error_ratio": 0.1, "request_errors_min": 50, "time_limit_sent_ratio": 0.5,
-          "request_rate_ratio": 0.25, "request_rate_min_seconds": 60, "connection_failures_min_requests": 10}
+          "request_rate_ratio": 0.25, "request_rate_min_seconds": 60, "connection_failures_min_requests": 10,
+          "watchdog_start_seconds": 120, "watchdog_interval_seconds": 60, "watchdog_silent_rounds": 3}
 
 
 def test_the_engagement_may_make_every_threshold_stricter():
@@ -563,7 +566,7 @@ def test_a_hard_signal_quarantines_at_once_without_a_probe(tmp_path):
     [entry] = _events(log, "target_degraded")
     assert entry.seq == event["audit_seq"] and entry.tool == "nuclei" and A in entry.target
     p = entry.parameters
-    assert p["thresholds"]["file"] == "target_health.json" and p["thresholds"]["version"] == "2"
+    assert p["thresholds"]["file"] == "target_health.json" and p["thresholds"]["version"] == "3"
     assert p["thresholds"]["sha256"] == RULES.sha256 and p["thresholds"]["thresholds"] == DEFAULTS
     assert p["executed_seq"] == _events(log, "action_executed")[-1].seq  # the action that tripped it
     assert "quarantined: no further action is sent to it in this run" in entry.reason

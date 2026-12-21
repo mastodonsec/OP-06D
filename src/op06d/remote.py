@@ -23,6 +23,10 @@ local state.
 
 Watchdog. The scan is stopped once the deadline less the plugin's
 ``stop_lead_seconds`` is reached; the deadline guard stays the backstop. The
+target health watchdog (``op06d.watchdog``, ``RemoteRun.watchdog``) is ticked
+on every poll: when its rounds find the target no longer answering, the scan is
+stopped the same way (``stopped_by`` ``watchdog``, status
+``target_unresponsive``), with its partial results kept. The
 stop lead is at least ``MIN_STOP_LEAD_S``, so the stop and its kill
 escalation are asked for before the deadline guard fires. A remote tool keeps
 the partial results it can read when it is stopped (at the deadline, by the
@@ -94,10 +98,12 @@ MIN_STOP_LEAD_S = math.ceil(interrupt.DEADLINE_STOP_LEAD_S + interrupt.TERMINATE
 BY_OPERATOR = "operator"
 BY_DEADLINE = "deadline"
 BY_ERROR = "error"
+BY_WATCHDOG = "watchdog"
 
 STATUS_INTERRUPTED = "interrupted"  # stopped by the operator; partial results kept
 STATUS_DEADLINE = "deadline_reached"  # stopped at its deadline; partial results kept
 STATUS_REMOTE_ERROR = "remote_error"  # the service failed; partial results kept
+STATUS_TARGET_UNRESPONSIVE = "target_unresponsive"  # the watchdog stopped it; partial results kept
 STATUS_OFF_TARGET = "off_target_activity"  # results for other addresses were dropped
 STATUS_RESULTS_TRUNCATED = "results_truncated"  # more results than MAX_RESULT_ROWS; the first ones kept
 STATUS_OUTPUT_TOO_LARGE = "output_too_large"  # more than MAX_RESULT_BYTES of results; the first ones kept
@@ -466,6 +472,9 @@ class RemoteRun:
     # A tool without a packets-per-second cap that the engagement pre-approved: who
     # authorized it and the sentence the plan showed; kept with the coverage.
     pre_approved: Mapping[str, Any] | None = None
+    # The target health watchdog (op06d.watchdog.Watchdog), ticked on every poll with the
+    # seconds since the scan started; True stops the scan.
+    watchdog: Any = None
 
 
 @dataclass(frozen=True)
@@ -619,14 +628,15 @@ def _poll(run: RemoteRun, handle: RemoteHandle, guard: interrupt.DeadlineGuard, 
     """Poll until the task is done or a stop is asked for (the watchdog, the
     deadline guard, failed polls). Interruptible sleeps: an operator stop
     raises ``RunInterrupted`` here."""
-    watchdog_at = run.deadline - timedelta(seconds=run.stop_lead_seconds)
+    stop_at = run.deadline - timedelta(seconds=run.stop_lead_seconds)
+    began = run.clock()
     last: RemoteStatus | None = None
     reported_at: datetime | None = None
     failures = 0
     while True:
         interrupt.checkpoint()
         now = run.clock()
-        if guard.fired or now >= watchdog_at:
+        if guard.fired or now >= stop_at:
             stop(BY_DEADLINE)
             return last
         try:
@@ -647,6 +657,14 @@ def _poll(run: RemoteRun, handle: RemoteHandle, guard: interrupt.DeadlineGuard, 
                        f"{current.state}" + (f" {current.percent}%" if current.percent is not None else ""))
                 reported_at = now
             last = current
+            if not current.done and run.watchdog is not None:
+                try:
+                    unresponsive = run.watchdog.tick(max(0.0, (run.clock() - began).total_seconds()))
+                except Exception:
+                    unresponsive = False  # a watchdog bug never stops a scan
+                if unresponsive:
+                    stop(BY_WATCHDOG)
+                    return last
             if current.done:
                 # Done on the service: finished, unless a stop asked for it meanwhile
                 # (an operator stop or the deadline guard stopping it from another thread).
@@ -654,7 +672,7 @@ def _poll(run: RemoteRun, handle: RemoteHandle, guard: interrupt.DeadlineGuard, 
                 if guard.fired or state.terminate_requested or state.kill_requested:
                     stop(BY_DEADLINE)
                 return current
-        left = (watchdog_at - run.clock()).total_seconds()
+        left = (stop_at - run.clock()).total_seconds()
         with interrupt.interruptible():
             run.sleep(max(0.0, min(run.poll_interval_s, left)))
 
@@ -719,6 +737,8 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
         status = STATUS_DEADLINE
     elif stopped_by == BY_OPERATOR:
         status = STATUS_INTERRUPTED
+    elif stopped_by == BY_WATCHDOG:
+        status = STATUS_TARGET_UNRESPONSIVE
     elif stopped_by == BY_ERROR:
         status = STATUS_REMOTE_ERROR
     elif cap == "bytes":
@@ -765,7 +785,7 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
             f"{task_id} and kept the first {len(kept)} ({limits_note}); the rest are not in this report.")})
     if unconfirmed:
         why = {BY_DEADLINE: f"before the {run.deadline_of}", BY_OPERATOR: "for the operator's stop",
-               BY_ERROR: "after the service failed"}.get(str(stopped_by), "")
+               BY_ERROR: "after the service failed", BY_WATCHDOG: "when the target stopped answering"}.get(str(stopped_by), "")
         limitations.append({"kind": f"{run.plugin}_stop_not_confirmed", "detail": (
             f"{run.plugin} asked remote task {task_id} at {endpoint} to stop {why} and the service did not "
             f"confirm it ({remote_stop}). The remote scan may still be running; stop it on the service. "
@@ -776,6 +796,8 @@ def _outcome(run: RemoteRun, handle: RemoteHandle, state: _StopState, task_id: s
         findings["error"] = {"code": status, "message": message or {
             STATUS_DEADLINE: f"stopped before the {run.deadline_of} ({run.deadline.isoformat()}); partial results kept",
             STATUS_INTERRUPTED: "stopped by the operator; partial results kept",
+            STATUS_TARGET_UNRESPONSIVE: ("stopped by the watchdog: the target stopped answering; partial results "
+                                         "kept"),
             STATUS_OFF_TARGET: f"results for {len(dropped)} address(es) other than the target were dropped",
             STATUS_RESULTS_TRUNCATED: f"{len(on_target)} results read, the first {len(kept)} kept ({limits_note})",
             STATUS_OUTPUT_TOO_LARGE: f"{len(on_target)} results read, the first {len(kept)} kept ({limits_note})",

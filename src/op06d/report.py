@@ -540,6 +540,7 @@ _STATUS_CAUSES = {
     "interrupted": "stopped by the operator",  # a long-running remote tool; its partial results are kept
     "remote_error": "the remote scanning service failed",
     "results_truncated": "more results than OP-06D keeps for one action; the first ones are kept",
+    "target_unresponsive": "stopped by the watchdog when the target stopped answering",
 }
 _WALL_CLOCK_CAUSE = "stopped at the run's wall-clock limit"
 _PROFILE_TOO_SLOW = "deny: profile_too_slow:"
@@ -757,7 +758,8 @@ NOT_PERFORMED: tuple[str, ...] = (
 NOT_RECORDED = "what this action covered was not recorded."
 
 
-_STOPPED_BY = {"operator": "stopped by the operator", "error": "stopped after the remote service failed"}
+_STOPPED_BY = {"operator": "stopped by the operator", "error": "stopped after the remote service failed",
+               "watchdog": "stopped by the watchdog when the target stopped answering"}
 
 
 def _partial_text(run: ReconstructedRun, a: ActionRow) -> str:

@@ -31,7 +31,7 @@ A remote tool's `ToolPlugin` sets `long_running` to a `LongRunning`:
 | Field | Meaning |
 |---|---|
 | `handle_factory(tool, request)` | builds the plugin's `RemoteHandle` (below) for one action, from the plugin's tool object and a `RemoteRequest`: `target` (the address the gate pinned), `hostname` (the original hostname, for display or SNI only), `parameters`, `limits` (the rate mapping's result), `deadline` and `open_ports` (for a tool with `open_ports_from_run`: the open TCP ports this run's port scans found on the address, sorted). It makes no network call. |
-| `min_run_seconds` | the least time a scan needs before its watchdog stops it. With less than `min_run_seconds + stop_lead_seconds` left before the deadline, the action is refused as `window_too_short`. |
+| `min_run_seconds` | the least time a scan needs before the deadline stop ends it. With less than `min_run_seconds + stop_lead_seconds` left before the deadline, the action is refused as `window_too_short`. |
 | `stop_lead_seconds` | how long before the deadline the toolbox asks the remote task to stop, and how long it then waits for the stop to be confirmed. At least `op06d.remote.MIN_STOP_LEAD_S` (6 seconds: the toolbox's deadline lead `DEADLINE_STOP_LEAD_S` plus the terminate grace `TERMINATE_GRACE_S`), so the stop and its kill escalation are both asked for before the deadline guard fires. `LongRunning` refuses a lower value, 0 included. |
 | `rate_mapping(intensity)` | a pure function from the engagement's `intensity` to the tool's own limits, for example `{"max_hosts": 1, "max_checks": 4}`: identifier keys, integer, string or boolean values. |
 | `rate_floor` | the lowest `max_rps` the tool runs at. |
@@ -95,7 +95,7 @@ A remote tool's action goes through `GatedToolbox.execute` like every other:
 3. Less than `min_run_seconds + stop_lead_seconds` before the deadline:
    refused as `deny: window_too_short: <tool> needs <min_run>s to run plus
    its <lead>s stop lead (<sum>s) and <n>s are left (deadline: ...)`. The
-   watchdog stops the scan at the deadline less the stop lead, so the scan
+   deadline stop ends the scan at the deadline less the stop lead, so the scan
    gets its minimum run time only with both left.
 4. The gate: scope, window, rate cap and the resolve-once DNS pin.
 5. Pre-approval and approval. A tool with no packets-per-second cap that the
@@ -142,8 +142,9 @@ for a tool process.
 
 | Who stops it | When | Action status |
 |---|---|---|
-| The plugin's watchdog | the deadline less `stop_lead_seconds` is reached (the deadline is the authorization window end, or the LLM planner's wall-clock end) | `deadline_reached` |
+| The deadline stop | the deadline less `stop_lead_seconds` is reached (the deadline is the authorization window end, or the LLM planner's wall-clock end) | `deadline_reached` |
 | The deadline guard | the action's time budget runs out (the backstop) | `deadline_reached` |
+| The target health watchdog | the target stops answering while the scan runs ([orchestrator.md](orchestrator.md#the-watchdog)) | `target_unresponsive` |
 | The operator | Ctrl+C or SIGTERM | `interrupted` |
 | OP-06D | three status polls in a row fail, or `start` fails | `remote_error` |
 

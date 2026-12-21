@@ -826,7 +826,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `deadline` | an action stopped at its deadline: `stopped at the authorization window end (<time>) after <n>s` (or `the run wall-clock end` with the LLM planner); its `error` line follows |
 | `flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `health` | target health: `TARGET DEGRADED <address> (<target>) during <step> <tool>: <signals>; <probe>. Quarantined: OP-06D sends it nothing more in this run. Call the client's stop contact now.` in red, or `target suspect: ...` in magenta when a confirmation probe found it still answering ([A target degrades during the run](#a-target-degrades-during-the-run)). In JSONL, `address` and `signals` (the signal codes) |
-| `probe` | the target health confirmation probe's gate decision: `allowed confirmation probe of <address> (tcp connect to <ports>)`, or `DENIED ...` with the reason |
+| `probe` | the target health confirmation probe's gate decision: `allowed confirmation probe of <address> (tcp connect to <ports>)`, or `DENIED ...` with the reason. In red, a watchdog round that got no answer or a refusal while a long action ran: `[<step>] watchdog round <n> of <address> (<tool> running <time>): <port and HEAD results>` ([A target degrades during the run](#a-target-degrades-during-the-run)) |
 | `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
 | `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)` ([Merged findings](#merged-findings)) |
@@ -1045,7 +1045,7 @@ With OpenVAS enabled:
   `still running` line every minute with OpenVAS's state and percent, and `remote task
   <id> finished` with the result count. The audit log has `scan_started` (with the feed
   versions and the scan config's name, id and hash), `scan_progress` and `scan_finished`.
-- **Stopping.** The watchdog asks gvmd to stop the task 60 s before the window end;
+- **Stopping.** The deadline stop asks gvmd to stop the task 60 s before the window end;
   Ctrl+C or `docker stop` asks it at once. A stopped OpenVAS task keeps the results it
   had, and the report shows them as partial. If gvmd does not confirm the stop, the
   console prints a `warning` that the remote scan may still be running, and the report's
@@ -1099,6 +1099,26 @@ continues, and the next such signal on that address quarantines it. Watch for it
 
 The confirmation probe is one TCP connect to each port this run saw open on the
 address (at most 5), sent through the gate; its decision is a `probe` line.
+
+While a long action runs (ffuf, nuclei, OpenVAS), the watchdog checks that its
+target still answers: from 60 s in, every 30 s, a TCP connect to the ports this run
+saw open there and one `HEAD /` to a web service httpx confirmed, each round through
+the gate ([orchestrator.md](orchestrator.md#the-watchdog)). A round that answered
+shows nothing. A round that failed shows as a red `probe` line, and when a port
+refuses, or two rounds in a row get no answer, the watchdog stops the tool, for
+example:
+
+```
+00:13:47Z  probe    [3/8] watchdog round 1 of 172.31.77.10 (ffuf running 1m): 3000/tcp silent, HEAD http://172.31.77.10:3000/ silent
+00:14:05Z  probe    [3/8] watchdog round 2 of 172.31.77.10 (ffuf running 1m30s): 3000/tcp unreachable, HEAD http://172.31.77.10:3000/ unreachable
+00:14:06Z  health   TARGET DEGRADED 172.31.77.10 (juice-shop.lab) during [3/8] ffuf: the watchdog stopped ffuf (2 round(s) in a row without an answer: round 1: 3000/tcp silent, HEAD http://172.31.77.10:3000/ silent; round 2: 3000/tcp unreachable, HEAD http://172.31.77.10:3000/ unreachable). Quarantined: OP-06D sends it nothing more in this run. Call the client's stop contact now.
+00:14:06Z  error    [3/8] ffuf target_unresponsive 1m34s
+```
+
+The address is quarantined as above, and the same steps apply. A stopped local
+tool's partial output is not used: the report lists what it would have covered as
+not assessed. A stopped OpenVAS scan keeps the results gvmd had, marked partial
+([openvas-tool.md](openvas-tool.md#a-target-that-stops-answering-during-a-scan)).
 
 ### Follow the audit log
 

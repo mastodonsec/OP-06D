@@ -307,7 +307,9 @@ are the same as they would be without the plugin.
 ## target_health
 
 OP-06D notices a target that degrades during a run and quarantines it
-([orchestrator.md](orchestrator.md#target-health)). The thresholds come from the
+([orchestrator.md](orchestrator.md#target-health)), and its watchdog stops a
+long action whose target stops answering
+([orchestrator.md](orchestrator.md#the-watchdog)). The thresholds come from the
 bundled `src/op06d/target_health.json`. The optional `target_health` block sets
 any of them stricter for this engagement, for a fragile client system:
 
@@ -319,6 +321,9 @@ target_health:
   request_rate_ratio: 0.75             # default 0.5: share of max_rps ffuf must achieve
   request_rate_min_seconds: 10         # default 30: shortest action whose rate is judged
   connection_failures_min_requests: 3  # default 5: requests sent before "every request failed" counts
+  watchdog_start_seconds: 30           # default 60: how long an action runs before the watchdog's first round
+  watchdog_interval_seconds: 15        # default 30: seconds between the watchdog's rounds
+  watchdog_silent_rounds: 1            # default 2: rounds in a row without an answer that stop the tool
 ```
 
 | Key | Type | Stricter is | Allowed values |
@@ -329,6 +334,9 @@ target_health:
 | `request_rate_ratio` | number | higher | more than 0, at most 1 |
 | `request_rate_min_seconds` | whole number | lower | 1 to 86,400 |
 | `connection_failures_min_requests` | whole number | lower | 1 to 1,000,000 |
+| `watchdog_start_seconds` | whole number | lower | 10 to 3,600 |
+| `watchdog_interval_seconds` | whole number | lower | 5 to 600 |
+| `watchdog_silent_rounds` | whole number | lower | 1 to 10 |
 
 Every key is optional; a key left out keeps the bundled value. A value that
 would loosen a threshold is refused at load, for example under `target_health`:

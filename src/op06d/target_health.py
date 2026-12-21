@@ -25,6 +25,9 @@ Signals a plugin reports (dicts; anything malformed is dropped):
   connection error (refused, reset, unreachable, connect timeout).
 * ``{"kind": "timeout", "detail": str}``: the tool did not finish within its
   own run timeout (not the action's deadline, not an operator stop).
+* ``{"kind": "watchdog", "detail": str}``: the watchdog (``op06d.watchdog``)
+  stopped the action because the address stopped answering its rounds. Only
+  the toolbox reports it, never a plugin.
 * ``{"kind": "requests", "sent": int, "errors": int, "planned": int | None,
   "stopped_at_time_limit": bool, "paced": bool}``: the requests the tool sent
   and how many failed; ``planned`` and ``stopped_at_time_limit`` when the tool
@@ -73,6 +76,7 @@ KIND_HOST = "host_unresponsive"
 KIND_CONNECTION = "connection_failed"
 KIND_REQUESTS = "requests"
 KIND_TIMEOUT = "timeout"
+KIND_WATCHDOG = "watchdog"
 NO_ANSWER = "no_answer"
 PORT_STATES = ("open", "refused", "reset", "silent", NO_ANSWER)
 
@@ -80,6 +84,9 @@ PORT_STATES = ("open", "refused", "reset", "silent", NO_ANSWER)
 PORT_LOST = "port_lost"
 PORT_NO_ANSWER = "port_no_answer"
 TOOL_TIMEOUT = "tool_timeout"
+WATCHDOG_STOP = "watchdog_stop"
+# The status of an action the watchdog stopped.
+TARGET_UNRESPONSIVE = "target_unresponsive"
 HOST_UNRESPONSIVE = "host_unresponsive"
 CONNECTION_FAILED = "connection_failed"
 ALL_REQUESTS_FAILED = "all_requests_failed"
@@ -96,6 +103,9 @@ THRESHOLDS: Mapping[str, tuple[type, str, float, float]] = MappingProxyType({
     "request_rate_ratio": (float, "higher", 0.0, 1.0),
     "request_rate_min_seconds": (int, "lower", 1, 86_400),
     "connection_failures_min_requests": (int, "lower", 1, 1_000_000),
+    "watchdog_start_seconds": (int, "lower", 10, 3_600),
+    "watchdog_interval_seconds": (int, "lower", 5, 600),
+    "watchdog_silent_rounds": (int, "lower", 1, 10),
 })
 _TOP_KEYS = frozenset({"description", "version", "thresholds"})
 MAX_DETAIL_CHARS = 300
@@ -254,7 +264,8 @@ def failed_connection(findings: object) -> list[dict[str, Any]]:
     if not isinstance(findings, Mapping) or findings.get("status") != "error":
         return []
     error = findings.get("error")
-    if not isinstance(error, Mapping) or error.get("code") in ("deadline_reached", "interrupted"):
+    if not isinstance(error, Mapping) or error.get("code") in ("deadline_reached", "interrupted",
+                                                                 TARGET_UNRESPONSIVE):
         return []
     message = error.get("message")
     return [{"kind": KIND_CONNECTION, "detail": _clip(message)}] if connection_state(message) else []
@@ -290,7 +301,8 @@ def _count(value: object) -> int | None:
 
 def checked_signals(raw: object) -> list[dict[str, Any]]:
     """A plugin's signals, checked: each a dict of a known kind with usable
-    values; anything else is dropped. At most 1000."""
+    values; anything else is dropped, and so is the ``watchdog`` kind, which
+    only the toolbox reports. At most 1000."""
     out: list[dict[str, Any]] = []
     if not isinstance(raw, (list, tuple)):
         return out
@@ -386,6 +398,9 @@ def assess(
                                 + (f" ({s['detail']})" if s.get("detail") else "")))
         elif kind == KIND_CONNECTION:
             found.append(Signal(HARD, CONNECTION_FAILED, f"{tool} failed with a connection error"
+                                + (f" ({s['detail']})" if s.get("detail") else "")))
+        elif kind == KIND_WATCHDOG:
+            found.append(Signal(HARD, WATCHDOG_STOP, f"the watchdog stopped {tool}"
                                 + (f" ({s['detail']})" if s.get("detail") else "")))
         elif kind == KIND_TIMEOUT:
             found.append(Signal(SOFT, TOOL_TIMEOUT, f"{tool} did not finish within its time limit"
