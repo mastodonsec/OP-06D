@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Long-running remote tools (op06d.remote), proven with the fake remote tool
 in ``tests/fake_remote_tool.py``: the plugin declaration, the remote handle's
-stop path (worker threads, never the signal handler), the watchdog and the
-deadline guard, partial results, the target list and rate checks, the audit
+stop path (worker threads, never the signal handler), the deadline stop and
+the deadline guard, partial results, the target list and rate checks, the audit
 events, recovery by ``op06d runs --close`` and the credential rules."""
 
 from __future__ import annotations
@@ -272,7 +272,7 @@ def test_a_hostname_target_scans_the_pinned_address(with_fake, tmp_path):
 
 # --- the deadline -----------------------------------------------------------------------------
 
-def test_the_watchdog_stops_the_scan_before_the_deadline_and_keeps_partial_results(with_fake, tmp_path):
+def test_the_deadline_stop_ends_the_scan_before_the_deadline_and_keeps_partial_results(with_fake, tmp_path):
     b = _box(tmp_path, seconds_left=400, duration_s=600)
     result = b.run()
     assert result.executed and result.status == "deadline_reached"
@@ -321,7 +321,7 @@ def test_a_window_shorter_than_the_minimum_run_is_refused_before_the_gate(with_f
 
 @pytest.mark.parametrize("seconds_left, refused", [(309, True), (310, False)])
 def test_the_window_check_includes_the_stop_lead(with_fake, tmp_path, seconds_left, refused):
-    # min_run_seconds 300 + stop_lead_seconds 10: the watchdog stops the scan at the deadline less 10 s
+    # min_run_seconds 300 + stop_lead_seconds 10: the deadline stop ends the scan at the deadline less 10 s
     b = _box(tmp_path, seconds_left=seconds_left)
     preview = b.box.preview(ToolAction(fake.NAME, IP, {}))
     if refused:

@@ -463,6 +463,17 @@ class ActivityStream:
             else:
                 why = reason[6:] if reason.startswith("deny: ") else reason
                 self._audit(e, "probe", f"{label} DENIED {what}: {why}", outcome="denied", colour="red", **common)
+        elif ev == "gate_decision" and p.get("watchdog"):
+            pass  # a watchdog round's gate decision: a round that failed has its own line
+        elif ev == "watchdog_round":
+            if p.get("verdict") in ("refused", "silent"):
+                address = clean(p.get("address"), 64)
+                ran = p.get("ran_s") if isinstance(p.get("ran_s"), int) else 0
+                self._audit(e, "probe", f"{label} watchdog round {clean(p.get('round'), 6)} of {address} "
+                            f"({tool} running {_duration(ran)}): {reason}", outcome=str(p.get("verdict")),
+                            colour="red", address=address or None, **common)
+        elif ev == "watchdog_stop":
+            pass  # the target_degraded line that follows names the watchdog and its rounds
         elif ev in ("target_degraded", "target_suspect"):
             address = clean(p.get("address"), 64)
             named = f"{address} ({target})" if target and target != address else address

@@ -153,12 +153,14 @@ NETWORK_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
         "interfaces": frozenset({"socket"}),         # the gateway's own addresses (SIOCGIFADDR)
         "add_local_route": frozenset({"socket"}),    # the gateway's stand-in pool route (rtnetlink)
     },
-    # health_probe.py is the target health confirmation probe: after a soft
-    # signal, one TCP connect to a port the run saw open on a pinned address,
-    # sent only after the gate allowed it (GatedToolbox, scope, rate cap, audit).
+    # health_probe.py is the target health probes: the confirmation probe's and
+    # the watchdog's TCP connect to a port the run saw open on a pinned address,
+    # and the watchdog's one HTTP HEAD there, sent only after the gate allowed
+    # them (GatedToolbox, scope, rate cap, audit).
     "health_probe.py": {
-        "": frozenset({"socket"}),             # the module-level import
-        "tcp_connect": frozenset({"socket"}),  # one TCP connect to an IP literal
+        "": frozenset({"socket", "ssl"}),             # the module-level imports
+        "tcp_connect": frozenset({"socket"}),         # one TCP connect to an IP literal
+        "http_head": frozenset({"socket", "ssl"}),    # one HEAD / to an IP literal, SNI from the action
     },
 }
 

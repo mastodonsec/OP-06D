@@ -329,18 +329,30 @@ engagement file, not at a prompt during the run:
 | Setting | Value |
 |---|---|
 | Least run time | 600 seconds. With less than 660 seconds (600 plus the stop lead) left before the window end, the action is refused as `window_too_short`. |
-| Stop lead | 60 seconds: the watchdog asks gvmd to stop the task 60 seconds before the window end. |
+| Stop lead | 60 seconds: the deadline stop asks gvmd to stop the task 60 seconds before the window end. |
 | Status poll | every 30 seconds |
 
 A DVWA-sized target (one web port) takes about 6 minutes at `max_checks=2`.
 
 The stop is GMP `stop_task` by task id, on its own connection. A stopped task
 keeps the results it had, and OP-06D keeps them as partial results (the
-action is `deadline_reached` or `interrupted`). A stop gvmd does not confirm
+action is `deadline_reached`, `interrupted` or `target_unresponsive`). A stop gvmd does not confirm
 leaves the task recorded: the report's Limitations has
 `openvas_stop_not_confirmed`, and `op06d runs --close <run_id>` asks gvmd to
 stop it again, through the same socket and credential. Its answers are
 `stopped`, `already stopped` (or done), or `not found on the service`.
+
+### A target that stops answering during a scan
+
+While the scan runs, the target health watchdog checks that the target still
+answers: from 60 seconds in, every 30 seconds, a TCP connect to the ports nmap
+found open and one `HEAD /` to a web service httpx confirmed, each round through
+the gate ([orchestrator.md](orchestrator.md#the-watchdog)). The rounds run in
+the status poll loop, so a round is sent at the first poll after it is due. When a
+port refuses, or two rounds in a row get no answer, OP-06D asks gvmd to stop the
+task as for the window end. The results gvmd had are kept and labelled
+partial (coverage `stopped_by` `watchdog`), the action is `target_unresponsive`,
+and the address is quarantined for the rest of the run.
 
 ## Results and findings
 

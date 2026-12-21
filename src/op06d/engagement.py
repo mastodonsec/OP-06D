@@ -309,6 +309,9 @@ class TargetHealthSettings(_Frozen):
     request_rate_ratio: Any = None
     request_rate_min_seconds: Any = None
     connection_failures_min_requests: Any = None
+    watchdog_start_seconds: Any = None
+    watchdog_interval_seconds: Any = None
+    watchdog_silent_rounds: Any = None
 
     @field_validator("*", mode="before")
     @classmethod

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Docker-free tests of lab/stop_target_after.py: it stops the service only
-after the run's action_executed entry for the tool on the target, written
-after it started, and gives up after its timeout without stopping anything.
+after the run's action_executed entry for the tool on the target (or, with
+--when started, its allowed gate_decision), written after it started, and
+after --delay; it gives up after its timeout without stopping anything.
 Also: lab/engagement-degraded.yaml is lab/engagement.yaml with dvwa.lab first."""
 
 from __future__ import annotations
@@ -22,9 +23,9 @@ import stop_target_after as stopper  # noqa: E402
 START = dt.datetime(2026, 12, 1, 10, 0, tzinfo=dt.timezone.utc)
 
 
-def _line(event, tool, target, minutes):
+def _line(event, tool, target, minutes, **more):
     ts = (START + dt.timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
-    return json.dumps({"event": event, "tool": tool, "target": target, "ts": ts})
+    return json.dumps({"event": event, "tool": tool, "target": target, "ts": ts, **more})
 
 
 def test_only_the_tools_executed_entry_on_the_target_after_the_start_counts():
@@ -35,6 +36,17 @@ def test_only_the_tools_executed_entry_on_the_target_after_the_start_counts():
              '{"event": "action_exe']                                  # still being written
     assert not stopper.executed(lines, "nmap", "dvwa.lab", START)
     assert stopper.executed(lines + [_line("action_executed", "nmap", "'dvwa.lab'", 2)], "nmap", "dvwa.lab", START)
+
+
+def test_started_is_the_tools_allowed_gate_decision_on_the_target():
+    lines = [_line("gate_decision", "ffuf", "'juice-shop.lab'", 1, allowed=False),
+             _line("gate_decision", "watchdog", "'juice-shop.lab'", 1, allowed=True),
+             _line("gate_decision", "ffuf", "'dvwa.lab'", 1, allowed=True),
+             _line("gate_decision", "ffuf", "'juice-shop.lab'", -1, allowed=True)]  # an earlier run's
+    assert not stopper.executed(lines, "ffuf", "juice-shop.lab", START, "started")
+    started = lines + [_line("gate_decision", "ffuf", "'juice-shop.lab'", 2, allowed=True)]
+    assert stopper.executed(started, "ffuf", "juice-shop.lab", START, "started")
+    assert not stopper.executed(started, "ffuf", "juice-shop.lab", START)  # not executed yet
 
 
 class Compose:
@@ -53,6 +65,17 @@ def test_it_stops_the_service_once_the_entry_is_there(tmp_path):
     rc = stopper.main(["--audit-dir", str(tmp_path), "--target", "dvwa.lab", "--service", "dvwa", "--timeout", "0"],
                       run=compose, now=lambda: START)
     assert rc == 0 and compose.calls == [["docker", "compose", "-f", "lab/docker-compose.yml", "kill", "dvwa"]]
+
+
+def test_with_when_started_it_stops_the_service_after_the_delay(tmp_path):
+    (tmp_path / "lab.audit.jsonl").write_text(
+        _line("gate_decision", "openvas", "'dvwa.lab'", 1, allowed=True) + "\n", encoding="utf-8")
+    compose, sleeps = Compose(), []
+    rc = stopper.main(["--audit-dir", str(tmp_path), "--target", "dvwa.lab", "--service", "dvwa", "--tool", "openvas",
+                       "--when", "started", "--delay", "90", "--timeout", "0"],
+                      run=compose, now=lambda: START, sleep=sleeps.append)
+    assert rc == 0 and sleeps == [90.0]
+    assert compose.calls == [["docker", "compose", "-f", "lab/docker-compose.yml", "kill", "dvwa"]]
 
 
 def test_it_gives_up_without_stopping_anything(tmp_path):
