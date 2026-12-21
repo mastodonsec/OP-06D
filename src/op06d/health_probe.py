@@ -103,6 +103,8 @@ def http_head(address: str, port: int, scheme: str, host: str | None, timeout: f
         try:
             if scheme == "https":
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                # TLS 1.2 or later; an older-only server fails the handshake, which still answers.
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
                 # SNI only for a name: never for an IP literal (RFC 6066).

@@ -531,3 +531,8 @@ def test_a_head_to_a_closed_port_is_refused():
 
 def test_the_head_goes_to_an_address_only():
     assert real_http_head("dvwa.test", 80, "http", None, 1.0).startswith("not sent: ")
+
+
+def test_an_https_head_counts_a_tls_handshake_failure_as_an_answer(server):
+    # the plain-HTTP server answers the TLS ClientHello with HTTP: the handshake fails, so something answered
+    assert real_http_head("127.0.0.1", server.port, "https", "dvwa.test", 3.0) == ANSWERED
