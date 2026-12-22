@@ -833,7 +833,7 @@ def postflight_checks(opts: PostflightOptions, state: dict[str, Any]) -> list[Ch
             files.extend(p for p in report_paths(other.engagement, other.run_id, out) if p.is_file())
         store_files = [db, *_wal_files(db)]
         audit = [p for _, p in segment_paths(out / "audit" / segment_name(e.engagement, 1)) if p.is_file()]
-        launch_files = sorted(p for kind in (PREFLIGHT, POSTFLIGHT, MANIFEST)
+        launch_files = sorted(p for kind in (PREFLIGHT, POSTFLIGHT, MANIFEST, *launch.LAUNCHER_KINDS)
                               for p in launch.record_paths(out, e.engagement, kind))
         before = {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in store_files}
         listed = []

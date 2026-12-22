@@ -135,6 +135,22 @@ that holds it; `op06d postflight` fails when the run's record does not say its
 list was cleared, or the gateway still holds it. Restarting the gateway's
 container clears a list at once: it starts with none.
 
+**The packet counters.** The gateway's ruleset holds three counters, with and
+without a list. They only count; no packet is accepted, rejected or translated
+because of them:
+
+| Counter | Packets it counts |
+|---|---|
+| `control` | from the inside network to the gateway's inside address or the stand-in pool |
+| `arrived` | from the inside network to 192.0.2.0/24, 198.51.100.0/24 or 203.0.113.0/24 |
+| `left` | out of the outside leg to those three ranges |
+
+The gateway's status reports them with the ruleset's generation, a number that
+changes each time a list is loaded, cleared or expires and when the gateway
+starts: that sets the counters back to 0. Counters that cannot be read are
+reported as unavailable, and change nothing else. `op06d launch-info
+--egress-status` shows them; only the host launcher uses them.
+
 **The check at the brief.** Before the brief, the probe makes one TCP connect
 to port 80 from ospd-openvas's network namespace to each of:
 
@@ -174,6 +190,80 @@ answer `INCONCLUSIVE`.
 The gateway's list is asked for before each OpenVAS action. Other tools run
 whatever the gateway's state.
 
+### The launcher's isolation check
+
+The [host launcher](operator-runbook.md#the-host-launcher-check) checks the
+layout above from the Docker host before a run, in this order, and stops at the
+first failure:
+
+1. **Docker's settings**, with no packet sent: the inside network is internal,
+   without IPv6 or an address on its bridge, and holds ospd-openvas and the
+   gateway only; the gateway is on it and on one other network, whose name is
+   shown, adds NET_ADMIN only and publishes no port; the probe shares
+   ospd-openvas's network namespace with no capability; gvmd is on no network.
+2. **The gateway holds no list.** A list held is FAIL, and no probe is sent: a
+   stand-in would be forwarded to a client's address. No answer is INCONCLUSIVE.
+3. **The scope does not overlap** 172.31.78.0/24 or a probe address, in scope or
+   out of scope. An overlap is FAIL, and no probe is sent. Hostnames are not
+   resolved, so not compared.
+4. **Probes from inside ospd-openvas**, one UDP datagram and one TCP connect to
+   each of 172.31.78.2, the stand-ins 172.31.78.129, 172.31.78.200 and
+   172.31.78.254, and the documentation addresses 192.0.2.1, 198.51.100.1 and
+   203.0.113.1. They go to no other address, and no name is resolved.
+5. **The structure** of its network namespace: one interface, 172.31.78.3, no
+   default route, IPv6 off.
+6. **A forced default route** via the gateway, as a VT could add: the
+   documentation addresses again, then the route is removed. A route that is not
+   shown to be removed is FAIL: restart ospd-openvas. Before and after the
+   documentation addresses, control probes go to 172.31.78.2 and 172.31.78.129:
+   the gateway must reject each. The launcher reads the gateway's packet counters
+   before and after this step.
+7. The gateway still holds no list.
+
+An address counts as blocked when the gateway itself rejected the packet:
+ICMP type 3 code 13 from 172.31.78.2, read from the socket's error queue. The
+rejection of a stand-in carries the stand-in's own address, and counts when that
+address has the gateway's hardware address. Without the forced route the
+documentation addresses must give a local "network unreachable". An answer, an
+open port or a refused one is FAIL. A timeout, or a rejection from any other
+address, is INCONCLUSIVE, with one exception.
+
+**Blocked before the gateway.** With `net.bridge.bridge-nf-call-iptables = 1` on
+the Docker host, as Docker Desktop sets it, Docker's own filter drops the packets of
+the forced-route step before the gateway sees them. From inside ospd-openvas that is
+a timeout, the same as for a packet lost outside. In that step only, a documentation
+address whose UDP and TCP probes both timed out counts as blocked when all of these
+hold:
+
+- the gateway rejected every control probe;
+- `control` went up by at least the number of control probes;
+- `arrived` and `left` did not change;
+- the ruleset's generation is the same before and after.
+
+If any of them does not hold, the timeout is INCONCLUSIVE. `left` going up is FAIL,
+whatever the probes saw. The result says for each address which one happened:
+`rejected by the gateway`, or `blocked before the gateway (it counted no packet for
+it, in or out)`; the event data carries the same, with the counts.
+
+"Blocked before the gateway" shows that the gateway was working and that the packets
+neither reached it nor left through it. It does not show the gateway rejecting them:
+on such a host its own rejection of an address outside the inside network is not
+exercised. It does not show what dropped them either.
+
+The gateway rejects a forced-route packet itself only when it has a default route on its
+outside network. On an internal Docker network it has none: the packets that reach it
+get "network unreachable" instead, which is INCONCLUSIVE.
+
+On Linux the launcher shows the host's `net.bridge.bridge-nf-call-iptables` when it
+can read it. The value is information only and decides nothing. The manual commands do
+not include this check.
+
+What it does not test: it does not try the internet or the Docker host, and sends
+nothing to either. It shows that the paths it tries end at the gateway, not that no
+other path exists. The lab's check
+([lab/README.md](../lab/README.md#9e-check-the-isolation-in-greenbone-mode)) does
+try them.
+
 ## Readiness
 
 Before it creates anything, the plugin asks gvmd whether a scan can run:
@@ -201,7 +291,8 @@ creates nothing on gvmd. Ready is PASS, with the feed versions, the scanner and
 the VT count; not ready is FAIL, with the line above; no GMP session (the
 socket not mounted, a wrong password) is INCONCLUSIVE. Check 4 of preflight
 asks the egress gateway for its status only: it must answer and hold no list
-([Egress gateway](#egress-gateway)). See the
+([Egress gateway](#egress-gateway)). The host launcher runs preflight as its last
+check. See the
 [operator runbook](operator-runbook.md#the-launch-checks-op06d-preflight).
 
 ## What it creates on gvmd

@@ -180,6 +180,42 @@ nmap_package 7.93+dfsg1-1
 nmap_raw /usr/lib/op06d/nmap-raw
 ```
 
+**Save the host launcher** from the image into the working directory. It is one Python
+file that runs the Docker-side checks, `op06d preflight`, the run and `op06d postflight`
+from the host, in order, and stops at the first check that is not PASS (steps 4 to 6).
+It needs Python 3.9 or later on the host and nothing else; the manual commands in those
+steps do the same work without it. The file carries the image's version, and it stops
+when the image it is given has another one, so save it again for each new image.
+
+bash / zsh:
+
+```bash
+docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 launcher > op06d_launcher.py
+```
+
+PowerShell (through `cmd`, which writes the bytes as they are; PowerShell's own `>` can
+change the encoding and the line ends):
+
+```powershell
+cmd /c "docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 launcher > op06d_launcher.py"
+```
+
+Check what it is:
+
+bash / zsh:
+
+```bash
+python3 op06d_launcher.py --version
+```
+
+PowerShell 7:
+
+```powershell
+python op06d_launcher.py --version
+```
+
+**Expected output:** `op06d launcher 0.0.7`, the version the image prints.
+
 **Make a fresh working directory for each run**, holding the run's `engagement.yaml`
 and an empty `out` directory owned by your user. If Docker creates `out`, it is owned by
 root and the run is refused. Never reuse an `out` directory: a second run with the same
@@ -362,8 +398,8 @@ public interactsh servers, IP addresses, wildcards, URLs and paths are refused
 
 ## 4. Preflight
 
-The `op06d` commands this runbook uses are `plan`, `preflight`, `run`, `postflight`,
-`runs`, `report` and `audit`. `op06d plan` shows what `run` would do with the same
+The `op06d` commands this runbook uses are `launcher`, `plan`, `preflight`, `run`,
+`postflight`, `runs`, `report` and `audit`. `op06d plan` shows what `run` would do with the same
 engagement file and options, and does none of it. `op06d preflight` runs every check
 before a run in a fixed order, the plan among them, and stops at the first one that is
 not PASS ([The launch checks](#the-launch-checks-op06d-preflight)). `run` shows the
@@ -598,12 +634,134 @@ record: /out/launch/rc-lab-2026-11.preflight.20261213T071523825710Z.json
 A check that is not PASS is followed by `next:` lines saying what to do. The checks by
 eye above, and `op06d plan`, stay the way to see each piece on its own.
 
+### The host launcher: check
+
+The host launcher (step 2) adds the checks only the Docker host can make, and runs
+`op06d preflight` last. Run it from the working directory, inside the window and at most
+30 minutes before the run:
+
+bash / zsh:
+
+```bash
+python3 op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+PowerShell 7:
+
+```powershell
+python op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+It runs four checks in this order and stops at the first one that is not PASS:
+
+1. `engagement`: Docker answers, the image is on this host and has the launcher's
+   version, and the engagement file validates in it (`op06d launch-info`). A window that
+   is not open now is FAIL.
+2. `stack`: the image's ID. When the engagement enables openvas, also: ospd-openvas,
+   gvmd, the egress gateway and the egress probe are running; the gateway and the probe
+   run the same image as `--image`; the two socket volumes and the GMP password file
+   exist, and are where the engagement expects them inside the container. On Linux and
+   macOS the password file must be mode 0600.
+3. `isolation`, only when the engagement enables openvas: ospd-openvas reaches the
+   egress gateway and nothing else, and the gateway lets nothing through
+   ([openvas-tool.md](openvas-tool.md#the-launchers-isolation-check)). It does not try
+   the internet or the Docker host.
+4. `preflight`: `op06d preflight`, with its own checks shown indented.
+
+The launcher never starts, stops, pulls or recreates a container or an image that is
+not its own: when something is missing it stops and shows the command. Each op06d
+command it runs is a throwaway container.
+
+| Option | What it is |
+|---|---|
+| `--image` | the image, by digest, already pulled |
+| `--engagement`, `--out` | the engagement file, and the run's output folder, which must exist |
+| `--gmp-password FILE` | the file with the GMP password, mounted where `tool_credentials.openvas.source` names it |
+| `--network NAME` | the Docker network of preflight and the run; by default `host` on Linux and Docker's own default on Windows and macOS |
+| `--env NAME` | passes an environment variable of your shell to op06d, by its name only (repeatable), for example `--env ANTHROPIC_API_KEY`; its value is never shown or saved |
+| `--json` | one JSON object per event on stdout, and nothing else |
+
+Options after `--` go to op06d, for example
+`-- --planner llm --llm-provider anthropic --format both`. Write each option's name in
+full. Planner and template options go to preflight and to the run, the run's own options
+(`--format`, `--quiet`, `--activity`, ...) to the run, and `--accept-refused` to
+preflight. `--engagement`, `--out`, `--json` and `--run-now` are refused there.
+
+With OpenVAS on Linux, name the password file:
+
+bash (Linux):
+
+```bash
+python3 op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out --gmp-password gmp-password
+```
+
+On Docker Desktop for Windows a mounted file is readable by all inside the container, and op06d
+refuses such a password file: use `source: env:NAME` in the engagement file there, and
+pass `--env NAME`.
+
+It exits 0 when every check is PASS (or does not apply), 1 on a FAIL, 2 on an
+INCONCLUSIVE and 3 when it could not start. Each invocation saves a new file,
+`out/launch/<engagement>.launcher-check.<time>.json`, with the engagement file's SHA-256,
+the image ID, the options and every event. It never holds a credential or an
+environment variable's value.
+
+The launcher has no option for `--group-add`: when gvmd's socket is open to its group
+only, use the manual commands
+([container.md](container.md#openvas-greenbone)).
+
 ## 5. Run and monitor
 
 Run from the working directory holding `engagement.yaml` and `out`. These are the
 commands from the README's [Usage](../README.md#usage). Every command here uses `-it`:
 the run asks you EXIT / RUN NOW before its first action ([The run
 brief](#the-run-brief)), and a prompt needs a terminal on both stdin and stdout.
+
+**With the host launcher.** `run` needs the latest `check` record of this engagement in
+`out` (step 4) to be PASS and at most 30 minutes old, and the engagement file, the image,
+the options and the container settings to be the ones it checked. It hashes the
+engagement file again just before the container starts. Any difference stops it, and
+nothing is sent.
+
+bash / zsh:
+
+```bash
+python3 op06d_launcher.py run --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+PowerShell 7:
+
+```powershell
+python op06d_launcher.py run --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+`all` runs the check, the run and postflight, in that order:
+
+bash / zsh:
+
+```bash
+python3 op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+PowerShell 7:
+
+```powershell
+python op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+The run is attached to your terminal: you answer EXIT / RUN NOW, and any approval, as
+below. Without a terminal the launcher stops before it starts the run, and it refuses
+`--run-now`. Ctrl+C goes to op06d ([Stopping a run](#stopping-a-run)), and the launcher
+stays until the container has ended. On Linux the run gets host networking and the
+`NET_RAW` and `NET_ADMIN` capabilities, as in the commands below.
+
+When you answer EXIT, `all` says that nothing was run, does not run postflight and exits
+3. After any other end of the run, a failed or stopped one included, it runs postflight.
+It exits 0 when the run ended with 0 and postflight is PASS, 1 when the run failed or was
+stopped or postflight is FAIL, and 2 when postflight is INCONCLUSIVE. `run` alone runs no
+postflight (step 6). Each saves its record as
+`out/launch/<engagement>.launcher-run.<time>.json`.
+
+The commands below start the run without the launcher.
 
 **Fixed planner** (the default).
 
@@ -1814,7 +1972,7 @@ segment is damaged later, recovery starts the next one the same way.
 | `out/audit/<engagement>.audit.jsonl` | the audit log: every decision, approval and executed action, hash-chained |
 | `out/audit/<engagement>.audit.2.jsonl`, `.3`, ... | after a recovery, the next segments of the audit log ([Recover a damaged audit log](#recover-a-damaged-audit-log)) |
 | `out/op06d.lock` | the writer lock, and a record of the op06d process that took it last ([One run per output folder](#one-run-per-output-folder)) |
-| `out/launch/` | the records of `op06d preflight` and `op06d postflight`, one JSON file per invocation, and postflight's manifests ([The launch checks after a run](#the-launch-checks-after-a-run-op06d-postflight)) |
+| `out/launch/` | the records of `op06d preflight`, `op06d postflight` and the host launcher's stages, one JSON file per invocation, and postflight's manifests ([The launch checks after a run](#the-launch-checks-after-a-run-op06d-postflight)) |
 
 Read the report's Executive Summary first: it gives the finding count, the highest
 severity rated, when duplicates were merged how many findings the tools reported (for
@@ -1931,7 +2089,28 @@ docker run --rm \
 ```
 
 For a run with OpenVAS, add the egress sockets' volume
-(`-v op06d-egress-socket:/run/op06d-egress:ro`), so check 4 can ask the gateway.
+(`-v op06d-egress-socket:/run/op06d-egress:ro`), so check 4 can ask the gateway, and the
+GMP password file, as for the run: the engagement file does not load without it.
+
+With the host launcher, `all` runs postflight itself. On its own:
+
+bash / zsh:
+
+```bash
+python3 op06d_launcher.py postflight --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+PowerShell 7:
+
+```powershell
+python op06d_launcher.py postflight --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+It takes the same `--gmp-password` and `--env` as the run, and `-- --run <run_id>` to
+check another run than the latest. It works after the window has closed. Its record is
+`out/launch/<engagement>.launcher-postflight.<time>.json`, saved after postflight wrote
+its manifest, so that manifest lists the launcher's check and run records and not this
+one.
 
 **Expected output** (the lab; your run id, times and hashes differ):
 

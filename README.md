@@ -497,8 +497,47 @@ docker run --rm \
   postflight --engagement engagement.yaml --out /out
 ```
 
-With OpenVAS, preflight needs the run's three extra mounts and postflight the egress
-sockets' volume ([docs/container.md](docs/container.md#openvas-greenbone)).
+With OpenVAS, preflight needs the run's three extra mounts, and postflight the egress
+sockets' volume and the GMP password file
+([docs/container.md](docs/container.md#the-launch-checks)).
+
+**The host launcher.** `op06d launcher` prints one Python file (3.9 or later, standard
+library only) that does the whole sequence from the Docker host: the Docker-side checks
+(the image, the Greenbone stack and OpenVAS's isolation when the engagement enables it),
+`op06d preflight`, the run and `op06d postflight`. It stops at the first check that is not
+PASS. You answer EXIT / RUN NOW as always. Save it from the image:
+
+bash / zsh:
+
+```bash
+docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 launcher > op06d_launcher.py
+```
+
+PowerShell (through `cmd`, which writes the bytes as they are; PowerShell's own `>` can
+change the encoding and the line ends):
+
+```powershell
+cmd /c "docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 launcher > op06d_launcher.py"
+```
+
+Then check, run and check again:
+
+bash / zsh:
+
+```bash
+python3 op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+PowerShell 7:
+
+```powershell
+python op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+`check`, `run` and `postflight` run one stage each. It never pulls an image or touches the
+Greenbone stack, and saves a record of each stage under `out/launch/`. Its isolation check
+does not try the internet or the Docker host. Options and exit statuses are in the
+[operator runbook](docs/operator-runbook.md#the-host-launcher-check).
 
 `--out` (required for `run`) is the directory for the HTML report, the evidence store and the
 audit log; in the container it must be the mounted `/out`, so the files land in your
@@ -888,17 +927,19 @@ src/op06d/
   approval.py            interactive operator approval prompt (default deny, timeout)
   audit.py               append-only, hash-chained per-engagement audit log; segments, verification and recovery
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
-  cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
+  cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   engagement.py          engagement-file schema and loader (the authorization boundary)
   evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups
   finding_merge.json     bundled finding merge rules: same product by CPE (OpenVAS by NVT OID), version checks per product
   finding_merge.py       loads and checks the merge rules (fail closed) and merges duplicate findings for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
+  host_launcher.py       the host launcher op06d launcher prints: Docker-side checks, preflight, the run and postflight, from the Docker host; standard library only, never imported by OP-06D
   health_probe.py        the target health probes: one TCP connect, or the watchdog's one HTTP HEAD, sent only after the gate allowed it
   interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
   launch.py              the launch checks' core: a fixed sequence of checks, PASS / FAIL / INCONCLUSIVE, events and records
   launch_checks.py       the checks of op06d preflight and op06d postflight, and postflight's manifest
+  launch_info.py         op06d launch-info: the facts about an engagement file the host launcher asks for
   limits.py              time-window and rate-cap primitives used by the gate
   llm.py                 LLM planner adapters: hosted Anthropic, local Ollama / llama.cpp / OpenAI-compatible
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)
@@ -936,7 +977,7 @@ examples/
   engagement.yaml        example engagement file
   engagement-openvas.yaml  example engagement file with OpenVAS enabled
 scripts/
-  check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only, tini entrypoint
+  check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only, tini entrypoint, the host launcher
   check_repo_hygiene.py  repository hygiene guard (ticket keys, history and status wording in Markdown)
   generate_nuclei_write_method_exclusions.py   regenerates the write-method list on a template re-pin
   update_docker_requirements.py  regenerates the hash-pinned docker/ requirements from uv.lock

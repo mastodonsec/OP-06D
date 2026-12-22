@@ -28,6 +28,12 @@ core in ``op06d.launch``), each stopping at the first one that is not PASS.
 This module only renders their events (text, or JSON lines with ``--json``);
 bad arguments exit 3, not argparse's 2.
 
+``op06d launcher`` prints the host launcher (``op06d.host_launcher``), a file
+that runs on the host without OP-06D and drives those commands through
+Docker, stamped with this version; ``op06d launch-info`` prints the facts
+about an engagement file it asks for (``op06d.launch_info``). This module
+never imports the launcher: it reads the file.
+
 The console entry point (``pyproject.toml``: ``op06d = "op06d.cli:main"``)
 is ``main()`` below.
 
@@ -54,7 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from op06d import children, remote, writer_lock
+from op06d import __version__, children, remote, writer_lock
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
 from op06d.approval import Asked, ConsoleApprover, ask, enable_line_editing
 from op06d.audit import (
@@ -1270,6 +1276,44 @@ def _cmd_postflight(args: argparse.Namespace) -> int:
     return outcome.exit_code
 
 
+def _cmd_launch_info(args: argparse.Namespace) -> int:
+    """``op06d launch-info``: the facts the host launcher needs (``op06d.launch_info``)."""
+    from op06d.launch_info import info_lines, launch_info
+
+    try:
+        info = launch_info(args.engagement, egress_status=args.egress_status)
+    except EngagementError as exc:
+        print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(info, sort_keys=True, separators=(",", ":")))
+    else:
+        print("\n".join(info_lines(info)))
+    return 0
+
+
+LAUNCHER_FILE = Path(__file__).with_name("host_launcher.py")
+LAUNCHER_STAMP = b'\nSTAMP = "unstamped"\n'
+
+
+def stamped_launcher() -> bytes:
+    """The host launcher's source, stamped with this OP-06D's version, with LF line ends."""
+    source = LAUNCHER_FILE.read_bytes().replace(b"\r\n", b"\n")
+    if source.count(LAUNCHER_STAMP) != 1:
+        raise RuntimeError(f"{LAUNCHER_FILE.name} holds no single version stamp")
+    source = source.replace(LAUNCHER_STAMP, f'\nSTAMP = "{__version__}"\n'.encode("ascii"))
+    source.decode("ascii")  # it is redirected through shells: ASCII only
+    return source
+
+
+def _cmd_launcher(args: argparse.Namespace) -> int:
+    """``op06d launcher``: print the host launcher, byte for byte (no line-end conversion)."""
+    sys.stdout.flush()
+    sys.stdout.buffer.write(stamped_launcher())
+    sys.stdout.buffer.flush()
+    return 0
+
+
 _LLM_ONLY_ARGS = (
     "llm_provider", "model", "llm_endpoint", "llm_runtime", "llm_allow_private", "context_tokens",
     "max_output_tokens", "llm_timeout", "max_iterations", "max_actions", "max_wall_clock",
@@ -1914,6 +1958,30 @@ def build_parser() -> argparse.ArgumentParser:
     postflight_p.add_argument("--json", action="store_true",
                               help="one JSON object per event on stdout, and nothing else")
     postflight_p.set_defaults(func=_cmd_postflight)
+
+    info_p = sub.add_parser(
+        "launch-info", help="the facts about an engagement file that the host launcher asks for; reads only",
+        description="Print, for an engagement file: its id and SHA-256, the window and its state now, whether it "
+                    "enables openvas, openvas's socket paths and the source of its credential (never the "
+                    "credential), and the literal IPs and CIDRs in and out of scope. No name is resolved, nothing "
+                    "is sent to a target, no model is called and no file is written. Exit 0, or 2 for a file that "
+                    "cannot be read or does not validate.",
+    )
+    info_p.add_argument("--engagement", required=True, help="path to the engagement YAML file")
+    info_p.add_argument("--egress-status", action="store_true",
+                        help="with openvas enabled, also ask the egress gateway for its status, on its socket")
+    info_p.add_argument("--json", action="store_true", help="one JSON object on stdout, and nothing else")
+    info_p.set_defaults(func=_cmd_launch_info)
+
+    launcher_p = sub.add_parser(
+        "launcher", help="print the host launcher: one file that runs the Docker-side checks, preflight, the run "
+                         "and postflight from the host",
+        description="Print the host launcher to stdout, stamped with this version: a Python file (3.9 or later, "
+                    "standard library only) to save on the Docker host. It runs the Docker-side checks, op06d "
+                    "preflight, the run and op06d postflight, and stops at the first check that is not PASS "
+                    "(docs/operator-runbook.md).",
+    )
+    launcher_p.set_defaults(func=_cmd_launcher)
 
     report_p = sub.add_parser(
         "report", help="render an already-stored run to a report (reuses op06d.report_render)",

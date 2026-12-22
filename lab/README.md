@@ -349,6 +349,47 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/quickstart --run-now
 ```
 
+### With the host launcher
+
+The [host launcher](../docs/operator-runbook.md#the-host-launcher-check) runs step 4's
+isolation check, `op06d preflight`, the run and `op06d postflight` in one sequence. In the
+lab it runs from the repository root with `--lab`: op06d runs in the lab's scanner, and
+the engagement file and the output folder must be under `lab/captures`. Save the launcher
+from the scanner.
+
+bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d launcher > lab/captures/op06d_launcher.py
+```
+
+PowerShell 7:
+
+```powershell
+cmd /c "docker compose -f lab/docker-compose.yml exec -T scanner op06d launcher > lab/captures/op06d_launcher.py"
+```
+
+Create an output folder of its own:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+mkdir lab/captures/launcher
+```
+
+Run the sequence:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+uv run python lab/captures/op06d_launcher.py all --lab --engagement lab/captures/engagement.now.yaml --out lab/captures/launcher
+```
+
+**Expected output:** `[3/4] isolation` PASS with the isolation check's own lines,
+`[4/4] preflight` PASS, the run brief with its EXIT / RUN NOW prompt, and after the run
+`op06d postflight: PASS` and `result: PASS (exit 0)`. When the isolation check is not
+PASS, the sequence stops there and nothing scans.
+
 ## 7. Read the report and the audit log
 
 `/captures` in the scanner is `lab/captures/` on your machine, so the run's files are in
@@ -535,7 +576,7 @@ This puts Greenbone's OpenVAS scanner behind the OP-06D egress gateway, with the
 as the gateway's outside network, and runs an OpenVAS scan of DVWA through the gate.
 Greenbone is its own stack, Greenbone's Community Edition, run from Greenbone's
 unmodified compose file with three small OP-06D overlays in [`greenbone/`](greenbone/)
-and one written on your host:
+and one written on your host (9k uses a fourth, `openvas-egress-standin.yaml`):
 
 | Overlay | Applies to | Does |
 |---|---|---|
@@ -943,6 +984,16 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d postflight --enga
 **Expected output:** `[4/6] egress:` PASS with `the run's record: cleared` and `the
 egress gateway holds no list`, the manifest line, and `result: PASS (exit 0)`.
 
+With the host launcher, 9e's isolation check, preflight, the run and postflight are one
+command (step 6 shows how to save it). It passes `--greenbone` to the isolation check
+because the engagement enables openvas. Create `lab/captures/openvas-launcher` first.
+
+bash (Kali):
+
+```bash
+uv run python lab/captures/op06d_launcher.py all --lab --engagement lab/captures/engagement-openvas.now.yaml --out lab/captures/openvas-launcher
+```
+
 ### 9j. Tear down
 
 Take Greenbone down first: the egress gateway is attached to the lab network.
@@ -955,6 +1006,74 @@ docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yam
 
 Then the lab (step 11). Greenbone's volumes, with the loaded feed data, stay for the next
 session; add `-v` to the command above to remove them too.
+
+### 9k. Optional: a stand-in for an engagement
+
+This exercises the host launcher as an engagement uses it, without `--lab`: the product
+image, the product overlay `docker/openvas-egress.yaml`, and the lab in place of the
+client's network. [`greenbone/openvas-egress-standin.yaml`](greenbone/openvas-egress-standin.yaml)
+changes one thing: the gateway's outside leg is `rc-lab_labnet`, at 172.31.77.30. It
+needs Docker Compose 2.24.4 or later. Take the Greenbone of 9b down first (9j), and
+keep the lab up.
+
+Build the product image:
+
+bash (Kali):
+
+```bash
+docker build -t op06d:standin .
+```
+
+Start Greenbone with the product overlay and the stand-in on top:
+
+bash (Kali):
+
+```bash
+OP06D_IMAGE=op06d:standin docker compose -p greenbone-community-edition -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f docker/openvas-egress.yaml -f lab/greenbone/openvas-egress-standin.yaml up -d
+```
+
+Save the launcher from that image:
+
+bash (Kali):
+
+```bash
+docker run --rm op06d:standin launcher > lab/captures/op06d_launcher.py
+```
+
+Create the output folder:
+
+bash (Kali):
+
+```bash
+mkdir lab/captures/standin
+```
+
+When OpenVAS is ready (9f), run the sequence. `--network rc-lab_labnet` puts the OP-06D
+container on the lab network, and the password file is the one from 9c:
+
+bash (Kali):
+
+```bash
+python3 lab/captures/op06d_launcher.py all --image op06d:standin --engagement lab/captures/engagement-openvas.now.yaml --out lab/captures/standin --network rc-lab_labnet --gmp-password lab/captures/gmp-password
+```
+
+**Expected output:** `[3/4] isolation` names `rc-lab_labnet` as the outside network and
+is PASS on a host with `net.bridge.bridge-nf-call-iptables = 1`: the gateway's address and
+the stand-ins are `rejected by the gateway`, and each documentation address behind the
+forced route is `blocked before the gateway (it counted no packet for it, in or out)`
+([openvas-tool.md](../docs/openvas-tool.md#the-launchers-isolation-check)). With the value
+0 it is INCONCLUSIVE at the forced route, and the sequence stops there: `rc-lab_labnet` is
+internal, so the gateway has no default route and answers "network unreachable" instead of
+its own rejection. This check
+does not try the internet or the Docker host; 9e does.
+
+Take this Greenbone down before the lab:
+
+bash (Kali):
+
+```bash
+OP06D_IMAGE=op06d:standin docker compose -p greenbone-community-edition -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f docker/openvas-egress.yaml -f lab/greenbone/openvas-egress-standin.yaml down
+```
 
 ## 10. Optional: a target that degrades during a run
 

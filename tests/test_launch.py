@@ -659,6 +659,20 @@ def test_postflight_checks_the_copied_folder_it_is_given_not_the_original(tmp_pa
     assert _every_file(out) == original  # the original folder is unchanged
 
 
+def test_the_manifest_lists_the_host_launchers_records(tmp_path):
+    path, out, _ = _closed_run(tmp_path)
+    eng = load_engagement(path).engagement
+    names = []
+    for kind in launch.LAUNCHER_KINDS:
+        names.append(launch.save_record(out, kind, eng, {"kind": kind}, at="2026-01-01T00:00:00.000000Z").name)
+    outcome, events = _postflight(tmp_path, path, out=out)
+    assert outcome.result.verdict == PASS, events
+    manifest = json.loads(Path(events.verdict("record")["data"]["manifest"]).read_text(encoding="utf-8"))
+    listed = {f["path"]: f["sha256"] for f in manifest["files"]}
+    for name in names:
+        assert listed[f"launch/{name}"] == hashlib.sha256((out / "launch" / name).read_bytes()).hexdigest()
+
+
 def _spanning_run(tmp_path, monkeypatch):
     """A run whose entries span a recovery of the audit log: segments 1 and 2."""
     from test_audit_integrity import _damage, _recover, _seg

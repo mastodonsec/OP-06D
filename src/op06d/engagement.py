@@ -24,6 +24,7 @@ from pydantic import (
     PrivateAttr,
     StringConstraints,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -432,7 +433,9 @@ class Engagement(_Frozen):
         return v
 
     @model_validator(mode="after")
-    def _read_tool_credentials(self) -> Engagement:
+    def _read_tool_credentials(self, info: ValidationInfo) -> Engagement:
+        if (info.context or {}).get("read_credentials", True) is False:
+            return self  # parse_engagement(read_credentials=False): facts about the file, no secret
         values: dict[str, Credential] = {}
         for name, entry in (self.tool_credentials or {}).items():
             try:
@@ -494,8 +497,10 @@ class Engagement(_Frozen):
         return self
 
 
-def parse_engagement(text: str) -> Engagement:
-    """Parse and validate engagement YAML text."""
+def parse_engagement(text: str, *, read_credentials: bool = True) -> Engagement:
+    """Parse and validate engagement YAML text. With ``read_credentials``
+    False the tool credentials' sources are validated but never read, so the
+    result holds no credential value (``op06d launch-info``)."""
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -503,7 +508,7 @@ def parse_engagement(text: str) -> Engagement:
     if not isinstance(data, dict):
         raise EngagementError("engagement file must be a YAML mapping")
     try:
-        return Engagement.model_validate(data)
+        return Engagement.model_validate(data, context={"read_credentials": read_credentials})
     except ValidationError as exc:
         raise EngagementError(_format_errors(exc)) from None
 
