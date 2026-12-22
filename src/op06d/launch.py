@@ -47,7 +47,7 @@ __all__ = [
     "PASS", "FAIL", "INCONCLUSIVE", "VERDICTS",
     "EXIT_PASS", "EXIT_FAIL", "EXIT_INCONCLUSIVE", "EXIT_NOT_STARTED", "EXIT_CODES",
     "EVENT_SEQUENCE_STARTED", "EVENT_STARTED", "EVENT_VERDICT", "EVENT_NOT_APPLICABLE", "EVENT_NOT_RUN",
-    "EVENT_SEQUENCE_ENDED", "LAUNCH_DIR",
+    "EVENT_SEQUENCE_ENDED", "LAUNCH_DIR", "LAUNCHER_KINDS",
     "Verdict", "Check", "SequenceResult", "run_sequence", "sanitize", "save_record", "record_paths",
 ]
 
@@ -70,6 +70,8 @@ EVENT_NOT_RUN = "not_run"
 EVENT_SEQUENCE_ENDED = "sequence_ended"
 
 LAUNCH_DIR = "launch"
+# The records the host launcher (op06d.host_launcher) saves beside preflight's and postflight's.
+LAUNCHER_KINDS = ("launcher-check", "launcher-run", "launcher-postflight")
 
 _LINE_CHARS = 2_000
 

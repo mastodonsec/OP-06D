@@ -88,9 +88,20 @@ SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     # The OpenVAS egress gateway (op06d egress-gateway) runs nft in its own
     # container, never in an OP-06D run, and reaches no target.
     "egress_service.py": {"_run_command": frozenset({"run", "TimeoutExpired"})},
+    # The host launcher runs on the Docker host, never in an OP-06D run (no
+    # module imports it: tests/test_host_launcher.py). It starts docker and
+    # lab/check_isolation.py, with argument lists, in three methods.
+    "host_launcher.py": {
+        "": frozenset({"CompletedProcess"}),  # a type alias
+        "Host.run": frozenset({"run", "PIPE", "DEVNULL", "TimeoutExpired"}),
+        "Host.stream": frozenset({"Popen", "PIPE", "DEVNULL"}),
+        "Host.attach": frozenset({"Popen", "TimeoutExpired"}),
+    },
 }
 # Modules outside the tool layer in SUBPROCESS_USE_ALLOWLIST: the egress services.
 EGRESS_SERVICE_MODULES = frozenset({"egress_service.py"})
+# The file op06d launcher prints for the Docker host.
+HOST_MODULES = frozenset({"host_launcher.py"})
 # What a plugin module may use from subprocess, anywhere in the module: it
 # starts processes through tools.run_subprocess and only catches its timeout.
 PLUGIN_SUBPROCESS_ATTRIBUTES = frozenset({"TimeoutExpired"})
@@ -1270,7 +1281,7 @@ def test_only_the_wrapper_layer_can_start_a_process():
 
 def test_process_allowlists_are_not_stale():
     modules = src_modules()
-    assert set(SUBPROCESS_USE_ALLOWLIST) == WRAPPER_LAYER | EGRESS_SERVICE_MODULES
+    assert set(SUBPROCESS_USE_ALLOWLIST) == WRAPPER_LAYER | EGRESS_SERVICE_MODULES | HOST_MODULES
     for filename, scopes in SUBPROCESS_USE_ALLOWLIST.items():
         attrs = {
             (n._scope, n.attr) for n in ast.walk(modules[filename])

@@ -370,6 +370,10 @@ PowerShell 7 or bash / zsh:
 uv run python lab/check_isolation.py --with-internet-control
 ```
 
+The host launcher with `--lab`
+([lab/README.md, step 6](README.md#with-the-host-launcher)) runs this check itself,
+before preflight, and stops when it is not PASS.
+
 `pwsh -File lab\check_isolation.ps1 -WithInternetControl` is a thin wrapper
 around it (same exit code). The expected services are
 read from `lab/docker-compose.yml` (`docker compose config --services`).
@@ -1029,8 +1033,10 @@ password (9b pulls with the upstream tags and freezes the feed on this host the
 first time, then every Greenbone command uses `feed-pin.local.yaml`); 9e is the isolation gate (`--greenbone`, PASS only); 9f waits for
 readiness; 9g shows the out-of-scope refusal and the refusal without
 `allow_uncapped`; 9h runs `op06d preflight` and then
-`lab/engagement-openvas.yaml`; 9i reads the report and runs `op06d postflight`; 9j
-tears Greenbone down.
+`lab/engagement-openvas.yaml`; 9i reads the report and runs `op06d postflight`, and
+shows the host launcher's one command for 9e, 9h and 9i; 9j
+tears Greenbone down. 9k, optional, runs the host launcher in engagement mode against a
+stand-in: the product image and overlay, with the lab as the outside network.
 
 **How to read it.** 9e ends with `RESULT: PASS`; 9f ends with
 `READY - OpenVAS can scan`; 9g ends with `RESULT: PASS` and shows four scope

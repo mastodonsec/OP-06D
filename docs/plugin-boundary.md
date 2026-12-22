@@ -295,7 +295,7 @@ the probe's one TCP connect per request
 | Check | What fails |
 |---|---|
 | `check_layout` | a subpackage of `src/op06d` other than `plugins/` |
-| `check_process` | process creation outside `tools.run_subprocess` and the egress gateway's `nft` call (`egress_service._run_command`), by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
+| `check_process` | process creation outside `tools.run_subprocess` and the egress gateway's `nft` call (`egress_service._run_command`) and the host launcher's Docker calls (`host_launcher.Host`, which runs on the Docker host and which no module imports), by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
 | `check_network` | a network import or use outside a tool's `run` scopes, a long-running plugin's remote handle and recovery stop, and the `llm.py`, `resolve.py`, `egress.py`, `egress_service.py` and `health_probe.py` functions |
 | `check_data_only` | a file, process, network, environment, output or reflection use, or an import, in a plugin's `health_signals` hook, a function it reaches, or an `op06d.target_health` helper a plugin imports |
 | `check_remote_references` | a remote handle class or recovery stop named in a tool module outside the remote scopes, the `run` scopes and the `LongRunning(...)` declaration (a hook or normalizer that would reach the service) |

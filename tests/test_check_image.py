@@ -165,3 +165,19 @@ def test_the_image_script_reports_the_file_and_kind(keys, tmp_path):
         "OPENSSH PRIVATE KEY: BEGIN line followed by base64 key material",
         f"key-shaped content in {tmp_path / 'config.py'}: Anthropic API key (sk-ant-)",
     ])
+
+
+# --- op06d launcher ------------------------------------------------------------------
+
+@pytest.mark.parametrize("source, version, problem", [
+    (b'print("op06d launcher 1.2.3")\n', "op06d 1.2.3\nnmap 7.93", None),
+    (b'print("op06d launcher 1.2.2")\n', "op06d 1.2.3", "expected 'op06d launcher 1.2.3'"),
+    (b'print("op06d launcher unstamped")\n', "op06d 1.2.3", "expected"),
+    (b"import no_such_module\n", "op06d 1.2.3", "exit 1"),
+    ("print('\u2014')\n".encode(), "op06d 1.2.3", "not ASCII"),
+    (b"print(1)\r\n", "op06d 1.2.3", "not ASCII"),
+    (b"", "", "no version"),
+])
+def test_the_launcher_must_run_and_carry_the_images_version(source, version, problem):
+    found = check_image.launcher_problems(source, version)
+    assert found == [] if problem is None else problem in found[0]

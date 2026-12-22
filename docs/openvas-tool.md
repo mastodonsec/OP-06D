@@ -174,6 +174,53 @@ answer `INCONCLUSIVE`.
 The gateway's list is asked for before each OpenVAS action. Other tools run
 whatever the gateway's state.
 
+### The launcher's isolation check
+
+The [host launcher](operator-runbook.md#the-host-launcher-check) checks the
+layout above from the Docker host before a run, in this order, and stops at the
+first failure:
+
+1. **Docker's settings**, with no packet sent: the inside network is internal,
+   without IPv6 or an address on its bridge, and holds ospd-openvas and the
+   gateway only; the gateway is on it and on one other network, whose name is
+   shown, adds NET_ADMIN only and publishes no port; the probe shares
+   ospd-openvas's network namespace with no capability; gvmd is on no network.
+2. **The gateway holds no list.** A list held is FAIL, and no probe is sent: a
+   stand-in would be forwarded to a client's address. No answer is INCONCLUSIVE.
+3. **The scope does not overlap** 172.31.78.0/24 or a probe address, in scope or
+   out of scope. An overlap is FAIL, and no probe is sent. Hostnames are not
+   resolved, so not compared.
+4. **Probes from inside ospd-openvas**, one UDP datagram and one TCP connect to
+   each of 172.31.78.2, the stand-ins 172.31.78.129, 172.31.78.200 and
+   172.31.78.254, and the documentation addresses 192.0.2.1, 198.51.100.1 and
+   203.0.113.1. They go to no other address, and no name is resolved.
+5. **The structure** of its network namespace: one interface, 172.31.78.3, no
+   default route, IPv6 off.
+6. **A forced default route** via the gateway, as a VT could add: the
+   documentation addresses again, then the route is removed. A route that is not
+   shown to be removed is FAIL: restart ospd-openvas.
+7. The gateway still holds no list.
+
+An address counts as blocked only when the gateway itself rejected the packet:
+ICMP type 3 code 13 from 172.31.78.2, read from the socket's error queue. The
+rejection of a stand-in carries the stand-in's own address, and counts when that
+address has the gateway's hardware address. Without the forced route the
+documentation addresses must give a local "network unreachable". An answer, an
+open port or a refused one is FAIL. A timeout, or a rejection from any other
+address, is INCONCLUSIVE.
+
+With `net.bridge.bridge-nf-call-iptables = 1` on the Docker host, Docker's own
+filter drops the packets of the forced-route phase before the gateway sees them.
+From inside ospd-openvas that is a timeout, the same as for a packet lost outside,
+so the check is INCONCLUSIVE on such a host. Docker Desktop sets it. The manual
+commands do not include this check.
+
+What it does not test: it does not try the internet or the Docker host, and sends
+nothing to either. It shows that the paths it tries end at the gateway, not that no
+other path exists. The lab's check
+([lab/README.md](../lab/README.md#9e-check-the-isolation-in-greenbone-mode)) does
+try them.
+
 ## Readiness
 
 Before it creates anything, the plugin asks gvmd whether a scan can run:
@@ -201,7 +248,8 @@ creates nothing on gvmd. Ready is PASS, with the feed versions, the scanner and
 the VT count; not ready is FAIL, with the line above; no GMP session (the
 socket not mounted, a wrong password) is INCONCLUSIVE. Check 4 of preflight
 asks the egress gateway for its status only: it must answer and hold no list
-([Egress gateway](#egress-gateway)). See the
+([Egress gateway](#egress-gateway)). The host launcher runs preflight as its last
+check. See the
 [operator runbook](operator-runbook.md#the-launch-checks-op06d-preflight).
 
 ## What it creates on gvmd
