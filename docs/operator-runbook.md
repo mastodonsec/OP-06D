@@ -362,10 +362,13 @@ public interactsh servers, IP addresses, wildcards, URLs and paths are refused
 
 ## 4. Preflight
 
-The `op06d` command has five subcommands: `version`, `plan`, `run`, `report` and
-`runs`. `op06d plan` is the preflight: it shows what `run` would do with the same
-engagement file and options, and does none of it. `run` shows the same preview again
-as its run brief and sends nothing until you answer RUN NOW (step 5).
+The `op06d` commands this runbook uses are `plan`, `preflight`, `run`, `postflight`,
+`runs`, `report` and `audit`. `op06d plan` shows what `run` would do with the same
+engagement file and options, and does none of it. `op06d preflight` runs every check
+before a run in a fixed order, the plan among them, and stops at the first one that is
+not PASS ([The launch checks](#the-launch-checks-op06d-preflight)). `run` shows the
+same preview again as its run brief and sends nothing until you answer RUN NOW
+(step 5).
 
 First check the engagement file by eye, against the signed authorization:
 
@@ -481,6 +484,119 @@ options, as `run` does.
 When you start the run (step 5), it resolves the names again and prints the same
 preview as its run brief, from the addresses it pinned. Check the brief against this
 preflight before you answer RUN NOW; if anything differs or is wrong, answer EXIT.
+
+### The launch checks: op06d preflight
+
+`op06d preflight` runs the checks before a run in this order, every time, and stops at
+the first one that is not PASS; the checks after it are shown `not run`:
+
+1. `engagement`: the file loads and validates, and the window is open now. It shows
+   `client`, `signed_scope_ref`, `authorized_by`, the window and the file's SHA-256.
+   An invalid file, or a window not open yet, closed or unusable, is FAIL, with the
+   times.
+2. `output`: `--out` is usable by the run's own rules (writable, and in the image on a
+   mounted volume), its writer lock is free
+   ([One run per output folder](#one-run-per-output-folder)), and an existing audit log
+   verifies. A damaged log is FAIL, with the `op06d audit recover` command
+   ([Recover a damaged audit log](#recover-a-damaged-audit-log)). Preflight holds the
+   writer lock while it runs.
+3. `openvas`, only when the plan includes openvas: the plugin's own readiness check
+   ([openvas-tool.md](openvas-tool.md#readiness)): no feed loading, the scanner
+   answering, VTs loaded. Not ready is FAIL; gvmd not answering is INCONCLUSIVE. It
+   creates nothing on gvmd.
+4. `egress`, only when a tool in the plan uses the egress gateway: both sockets set in
+   `tool_options.openvas`, the gateway answers its status, and it holds no list. A
+   list still held is FAIL, naming the run that holds it and how to close that run;
+   a gateway that does not answer is INCONCLUSIVE. Only the gateway's status is asked:
+   nothing is loaded or cleared, and the egress probe is not used.
+5. `plan`: the preview `op06d plan` prints, with the plan's SHA-256, computed as the
+   run brief computes it: when the plan is the same, the brief's `plan sha256` is the
+   same value. With the fixed planner it is PASS when every action is allowed or needs
+   approval (the approvals are listed), FAIL when no action could run, and
+   INCONCLUSIVE when some are refused or denied, listed. `--accept-refused` accepts
+   those: the check is then PASS, and the record says so. With the LLM planner it is
+   PASS when the planner settings validate; the actions are chosen at run time.
+
+Preflight sends nothing to a target, calls no model and starts no tool. Inside the
+window it resolves names as `op06d plan` does, so give it the same network options as
+the run. It exits 0 when every check is PASS (or does not apply), 1 on a FAIL, 2 on an
+INCONCLUSIVE, and 3 when it could not start (bad arguments or options); an invalid
+engagement file is a FAIL of check 1. Each invocation saves its events as a new file,
+`out/launch/<engagement>.preflight.<time>.json`, also when it stops early; when the
+output folder itself is unusable it says that no record was saved. `--json` prints one
+JSON object per event and nothing else on stdout. It takes the same template and
+planner options as `op06d plan`.
+
+It needs the engagement file and `out` (read-write). bash (Linux):
+
+```bash
+docker run --rm \
+  --network host \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  preflight --engagement engagement.yaml --out /out
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
+  -v "${PWD}/out:/out" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  preflight --engagement engagement.yaml --out /out
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  preflight --engagement engagement.yaml --out /out
+```
+
+With OpenVAS, add the three mounts the run has: gvmd's socket volume, the egress
+sockets' volume and the GMP password file
+([container.md](container.md#openvas-greenbone)).
+
+**Expected output** (the lab; your times and hashes differ):
+
+```
+preflight: 5 checks, in order; the first that is not PASS stops the sequence
+[1/5] engagement: the engagement file validates and its window is open
+  PASS
+  engagement: rc-lab-2026-11 (engagement.yaml)
+  client: OP-06D lab (self-owned, isolated)
+  signed_scope_ref: LAB-INTERNAL-NOT-A-CLIENT
+  authorized_by: operator@example.com
+  window: 2026-12-13T07:15:23+00:00 to 2026-12-13T11:15:23+00:00
+  sha256: 380415da5b8def1f66223e8eebbb0f82ffd9ae2e7b429e17d45cc39425896ab2
+  window now: open, closes in 3h59m (at 2026-12-13T11:15:23+00:00)
+[2/5] output: the output folder is usable, its writer lock is free and its audit log verifies
+  PASS
+  output folder: /out is writable and on a mounted volume
+  writer lock: free; held by this preflight until it ends (/out/op06d.lock)
+  audit log: none yet for rc-lab-2026-11; the run starts one at /out/audit/rc-lab-2026-11.audit.jsonl
+[3/5] openvas: not applicable: the plan includes no openvas action
+[4/5] egress: not applicable: no tool in the plan uses the egress gateway
+[5/5] plan: the plan: what the run would do
+  PASS
+  preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets, and the only file written is preflight's own record in the output folder's launch/
+  ...
+  8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
+  op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
+  plan sha256: 163be2ea6e26300f78f49fc4453c48805166adfc575a244507f34eb3e11fa1d7 (the run brief shows the same value when the plan is the same)
+  approvals the run will ask for: none
+result: PASS (exit 0)
+record: /out/launch/rc-lab-2026-11.preflight.20261213T071523825710Z.json
+```
+
+A check that is not PASS is followed by `next:` lines saying what to do. The checks by
+eye above, and `op06d plan`, stay the way to see each piece on its own.
 
 ## 5. Run and monitor
 
@@ -1698,6 +1814,7 @@ segment is damaged later, recovery starts the next one the same way.
 | `out/audit/<engagement>.audit.jsonl` | the audit log: every decision, approval and executed action, hash-chained |
 | `out/audit/<engagement>.audit.2.jsonl`, `.3`, ... | after a recovery, the next segments of the audit log ([Recover a damaged audit log](#recover-a-damaged-audit-log)) |
 | `out/op06d.lock` | the writer lock, and a record of the op06d process that took it last ([One run per output folder](#one-run-per-output-folder)) |
+| `out/launch/` | the records of `op06d preflight` and `op06d postflight`, one JSON file per invocation, and postflight's manifests ([The launch checks after a run](#the-launch-checks-after-a-run-op06d-postflight)) |
 
 Read the report's Executive Summary first: it gives the finding count, the highest
 severity rated, when duplicates were merged how many findings the tools reported (for
@@ -1730,6 +1847,127 @@ leaves the name out. nmap's script output (the HTTP title and the rest) is shown
 lines on the port's finding, not as findings of its own; host-level script output is
 one `Host details (nmap)` finding per host. Details are in
 [nmap-tool.md](nmap-tool.md#output).
+
+### The launch checks after a run: op06d postflight
+
+`op06d postflight` runs the checks after a run in this order and stops at the first one
+that is not PASS. It checks the latest run of the engagement in `out/evidence.db`, or
+the one `--run <run_id>` names:
+
+1. `run`: the run exists, belongs to the engagement file's engagement and is closed.
+   It shows the run's status; an `exited`, `interrupted` or `failed` run goes through
+   the checks too. A run still recorded as `running` is FAIL, with the
+   `op06d runs --close` command ([Closing a run left running](#closing-a-run-left-running)).
+2. `audit_chain`: every segment of the audit log verifies, as `op06d audit verify`
+   checks it.
+3. `audit_hash`: each segment's SHA-256 equals the one stored for the run, and the
+   report shows the same value. The run takes that hash when it is closed, after its
+   last audit entry, and writes nothing to the log after it. A later run, or a later
+   `op06d runs --close`, on the same `out` appends to the same segment: when the
+   stored hash is that of the segment's start, up to an entry's end, the check lists
+   the entries after it (their runs and events) and is INCONCLUSIVE. Any other
+   difference is FAIL.
+4. `egress`, only when the run loaded an egress allowlist: the run's record says the
+   list was cleared, and the gateway's status does not hold this run's list. A
+   gateway that does not answer is INCONCLUSIVE.
+5. `report`: the run's HTML report exists and is not empty, and so is the PDF when
+   there is one.
+6. `record`: it writes a manifest, `out/launch/<engagement>.manifest.<time>.json`,
+   listing every file of the engagement record with its size and SHA-256: the
+   reports of the engagement's runs, the evidence store (its `-wal` too while it holds
+   rows not yet written into the database), the audit log's segments and the launch
+   records. The engagement file is listed by its hash; it is not copied. The lock
+   file and temporary files are left out, and the manifest does not list itself.
+   When a preflight record of this engagement from before the run exists and its
+   engagement file's hash differs from the file's now, the check is FAIL. Without a
+   preflight record it says so, and that is not a failure.
+
+Postflight never changes the audit log, the evidence store or a report: it reads the
+store through a private copy. It holds the writer lock while it runs, and saves its
+events as `out/launch/<engagement>.postflight.<time>.json`. The exit codes and
+`--json` are those of `op06d preflight`. It sends nothing over the network: the only
+thing it may ask is the egress gateway's status, on its socket.
+
+Postflight checks the folder it is given and nothing else. It reads every audit
+segment from that folder's `audit/`, by the file name the evidence store records,
+never from the path the store records, and a segment missing there is FAIL naming
+the path it expected. So it can also be run on the copy of `out` handed to the
+client, to show that the copy is the record the run left; the original folder is not
+read.
+
+It needs the engagement file and `out` (read-write, for the manifest and the record).
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network none \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  postflight --engagement engagement.yaml --out /out
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  --network none `
+  -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
+  -v "${PWD}/out:/out" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  postflight --engagement engagement.yaml --out /out
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  --network none \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  postflight --engagement engagement.yaml --out /out
+```
+
+For a run with OpenVAS, add the egress sockets' volume
+(`-v op06d-egress-socket:/run/op06d-egress:ro`), so check 4 can ask the gateway.
+
+**Expected output** (the lab; your run id, times and hashes differ):
+
+```
+postflight: 6 checks, in order; the first that is not PASS stops the sequence
+[1/6] run: the run exists, belongs to the engagement and is closed
+  PASS
+  ...
+  run: bd51af29-941a-41d9-b826-0abf4c4e99c8
+  started: 2026-12-13T07:15:25.008810+00:00
+  ended: 2026-12-13T07:22:17.329687+00:00
+  status: completed
+[2/6] audit_chain: every segment of the audit log verifies
+  PASS
+  audit log: /out/audit/rc-lab-2026-11.audit.jsonl
+  segment 1: rc-lab-2026-11.audit.jsonl 214 entries (seq 1-214) 168211 bytes sha256 bba9a09b0bcd31a02f04098ee410af23e88d5654d69c43d02c863660bed4bcc2
+  verified: 214 entries in 1 segment(s)
+[3/6] audit_hash: the audit log's SHA-256 equals the one stored for the run and shown in the report
+  PASS
+  rc-lab-2026-11.audit.jsonl: sha256 bba9a09b0bcd31a02f04098ee410af23e88d5654d69c43d02c863660bed4bcc2 equals the one stored for the run
+  the report rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html shows the same value
+[4/6] egress: not applicable: the run loaded no egress allowlist
+[5/6] report: the run's report exists and is not empty
+  PASS
+  HTML report: /out/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html (211972 bytes)
+  PDF report: none (none was asked for, or no PDF backend was available)
+[6/6] record: the manifest of the engagement record
+  PASS
+  manifest: /out/launch/rc-lab-2026-11.manifest.20261213T072352431939Z.json (5 files, each with its size and sha256; the engagement file by its hash only)
+  evidence store: evidence.db (no pending -wal)
+  preflight record: rc-lab-2026-11.preflight.20261213T071523825710Z.json (PASS) checked the same engagement file
+result: PASS (exit 0)
+record: /out/launch/rc-lab-2026-11.postflight.20261213T072352395590Z.json
+```
+
+The two sections below are the same checks by hand.
 
 ### Check the audit log against the report
 
@@ -1861,10 +2099,10 @@ shasum -a 256 "out/audit/$AUDIT"
 ```
 
 Both checks hold only when the run had its own `out` directory. A second run with the
-same `out` appends to the same audit log, so the hash in the earlier run's report no
-longer matches the file. A segment a recovery sealed is never written again, so its
-hash stays as the report shows it. A stopped run's report carries no hash; the chain
-check still applies. The chain is tamper-evidence, not tamper-proofing: anyone who can
+same `out` appends to the same audit log, so the hash in the earlier run's report does
+not match the file; `op06d postflight` then shows which later entries explain it. A
+segment a recovery sealed is never written again, so its hash stays as the report
+shows it. The chain is tamper-evidence, not tamper-proofing: anyone who can
 write the files can rewrite all of them, so copy `out` off the scanning host when the
 run ends.
 
@@ -2241,5 +2479,6 @@ add what the Limitations mean for this client, and say so if the run was stopped
 OP-06D does not do that judgment for you.
 
 Keep the whole `out` directory, with the engagement file you ran, as the engagement
-record: the report, the evidence store and the audit log belong together, and the
-audit check above needs all of them.
+record: the report, the evidence store, the audit log and the launch records belong
+together, and the audit check above needs all of them. Postflight's manifest lists
+each file with its SHA-256, and the engagement file's hash: keep it with the copy.

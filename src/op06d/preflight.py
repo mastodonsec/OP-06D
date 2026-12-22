@@ -30,7 +30,9 @@ targets are chosen at run time, so nothing is resolved for it.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Sequence
@@ -55,7 +57,7 @@ from op06d.tools import (
 __all__ = [
     "WINDOW_OPEN", "WINDOW_NOT_OPEN", "WINDOW_CLOSED", "WINDOW_UNUSABLE",
     "Preflight", "compute_preflight", "preflight_for", "llm_summary", "render_preflight",
-    "time_left", "window_state",
+    "time_left", "window_state", "brief_plan", "plan_sha256",
 ]
 
 WINDOW_OPEN = "open"
@@ -135,6 +137,20 @@ class Preflight:
         for a in self.actions:
             out[a.decision] = out.get(a.decision, 0) + 1
         return out
+
+
+def brief_plan(p: Preflight) -> list[dict[str, Any]]:
+    """The fixed planner's previewed actions, in run order, as the run brief's
+    audit entry (``run_brief``) records them."""
+    return [{"tool": a.tool, "target": a.target, "scan_addresses": list(a.scan_addresses),
+             "parameters": a.parameters, "decision": a.decision} for a in p.actions]
+
+
+def plan_sha256(p: Preflight) -> str:
+    """The SHA-256 of ``brief_plan(p)``: the run brief's ``plan_sha256``, and
+    ``op06d preflight``'s, so the two are equal for the same plan."""
+    return hashlib.sha256(json.dumps(brief_plan(p), sort_keys=True, separators=(",", ":"),
+                                     default=str).encode("utf-8")).hexdigest()
 
 
 def time_left(engagement: Engagement, now: datetime) -> float | None:
@@ -299,9 +315,10 @@ def _summary(p: Preflight) -> str:
             f"{c[PREVIEW_DENIED]} denied at the gate")
 
 
-def render_preflight(p: Preflight, *, run: bool = False) -> list[str]:
-    """The preview as console lines: ``op06d plan``'s, or with ``run`` the run
-    brief's (the same lines; only the first and the closing ones differ)."""
+def render_preflight(p: Preflight, *, run: bool = False, launch: bool = False) -> list[str]:
+    """The preview as console lines: ``op06d plan``'s, with ``run`` the run
+    brief's, or with ``launch`` ``op06d preflight``'s plan check (the same
+    lines; only the first and the closing ones differ)."""
     eng = p.engagement
     i = p.intensity
     lines = []
@@ -309,6 +326,11 @@ def render_preflight(p: Preflight, *, run: bool = False) -> list[str]:
     if run:
         lines.append(f"brief: {name}, {p.planner} planner; nothing has been sent to the targets yet"
                      + ("" if p.planner == "fixed" else " and the model has not been called"))
+    elif launch:
+        lines.append(f"preflight: {name}, {p.planner} planner; "
+                     + ("" if p.planner == "fixed" else "the model is not called, ")
+                     + "nothing is sent to the targets, and the only file written is preflight's own "
+                     "record in the output folder's launch/")
     elif p.planner == "fixed":
         lines.append(f"preflight: {name}, fixed planner; nothing is sent to the "
                      "targets and nothing is written")

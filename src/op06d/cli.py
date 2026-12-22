@@ -22,6 +22,12 @@ with the same engagement and planner options, computed by ``preflight_engagement
 (``op06d.preflight``) without running a tool, calling a model, taking a rate
 slot or writing anything.
 
+``op06d preflight`` and ``op06d postflight`` are the launch checks: a fixed
+sequence of checks before and after a run (``op06d.launch_checks``, on the
+core in ``op06d.launch``), each stopping at the first one that is not PASS.
+This module only renders their events (text, or JSON lines with ``--json``);
+bad arguments exit 3, not argparse's 2.
+
 The console entry point (``pyproject.toml``: ``op06d = "op06d.cli:main"``)
 is ``main()`` below.
 
@@ -38,7 +44,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import json
 import os
 import posixpath
@@ -107,7 +112,9 @@ from op06d.llm import (
 )
 from op06d.normalize import SeverityMapping, normalize_execution_result
 from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN, status_for
-from op06d.preflight import Preflight, compute_preflight, llm_summary, preflight_for, render_preflight
+from op06d.preflight import (
+    Preflight, brief_plan, compute_preflight, llm_summary, plan_sha256, preflight_for, render_preflight,
+)
 from op06d.redaction import scrub_text
 from op06d.report import SEVERITY_ORDER
 from op06d.resolve import Resolver, system_resolver
@@ -363,12 +370,6 @@ def ask_run_now(*, timeout: float, input_fn: Callable[..., str] | None = None,
                 timeout=timeout, write=write, input_fn=input_fn, prompt_in_input=prompt_in_input)
     answer = asked.word if asked.outcome == "accepted" else asked.outcome
     return BriefAnswer(answer == RUN_NOW_ANSWER, "prompt", answer, asked.line, asked)
-
-
-def _brief_plan(brief: Preflight) -> list[dict]:
-    """The previewed actions, in run order, as the run_brief audit entry records them."""
-    return [{"tool": a.tool, "target": a.target, "scan_addresses": list(a.scan_addresses),
-             "parameters": a.parameters, "decision": a.decision} for a in brief.actions]
 
 
 def preflight_engagement(
@@ -716,10 +717,8 @@ def run_engagement(
                 if answer.asked is not None:
                     entry.update(answer.asked.audit())
             if preview.planner == "fixed":
-                plan = _brief_plan(preview)
-                digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"),
-                                                   default=str).encode("utf-8")).hexdigest()
-                entry.update(actions=len(plan), plan_sha256=digest, plan=plan)
+                plan = brief_plan(preview)
+                entry.update(actions=len(plan), plan_sha256=plan_sha256(preview), plan=plan)
             else:
                 entry.update(actions=None, llm=preview.llm)
             said = say_answer(answer.read)
@@ -1174,6 +1173,101 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     for line in render_preflight(preflight):
         print(line)
     return 0
+
+
+def _launch_printer(as_json: bool) -> Callable[[dict], None]:
+    """The CLI's rendering of the launch events (``op06d.launch``): text lines,
+    or one JSON object per line (then stdout holds nothing else)."""
+    from op06d import launch
+
+    def text(event: dict) -> None:
+        kind = event.get("event")
+        where = f"[{event.get('n')}/{event.get('total')}] {event.get('id')}"
+        if kind == launch.EVENT_SEQUENCE_STARTED:
+            n = len(event.get("checks") or [])
+            print(f"{event.get('sequence')}: {n} checks, in order; the first that is not PASS stops the sequence")
+        elif kind == launch.EVENT_STARTED:
+            print(f"{where}: {event.get('title')}")
+        elif kind == launch.EVENT_VERDICT:
+            print(f"  {event.get('verdict')}")
+            for line in event.get("detail") or []:
+                print(f"  {line}")
+            for line in event.get("next") or []:
+                print(f"  next: {line}")
+        elif kind == launch.EVENT_NOT_APPLICABLE:
+            print(f"{where}: not applicable: {event.get('why')}")
+        elif kind == launch.EVENT_NOT_RUN:
+            print(f"{where}: not run")
+        elif kind == launch.EVENT_SEQUENCE_ENDED:
+            at = f" at {event.get('stopped_at')}" if event.get("stopped_at") else ""
+            print(f"result: {event.get('verdict')}{at} (exit {event.get('exit_code')})")
+        sys.stdout.flush()
+
+    def as_line(event: dict) -> None:
+        print(json.dumps(event, sort_keys=True, separators=(",", ":")), flush=True)
+
+    return as_line if as_json else text
+
+
+def _say_record(outcome, as_json: bool) -> None:
+    from op06d.launch import sanitize
+
+    if as_json:
+        event = ({"event": "record_saved", "path": str(outcome.record_path)} if outcome.record_path
+                 else {"event": "record_not_saved", "why": outcome.record_error})
+        print(json.dumps(sanitize(event), sort_keys=True, separators=(",", ":")), flush=True)
+    elif outcome.record_path:
+        print(f"record: {outcome.record_path}")
+    else:
+        print(f"no record was saved: {scrub_text(str(outcome.record_error))}")
+
+
+def _not_started(message: str) -> int:
+    from op06d.launch import EXIT_NOT_STARTED
+
+    print(f"error: {scrub_text(message)}; no check was run", file=sys.stderr)
+    return EXIT_NOT_STARTED
+
+
+def _cmd_preflight(args: argparse.Namespace) -> int:
+    """``op06d preflight``: the pre-run checks (``op06d.launch_checks``)."""
+    from op06d.launch_checks import PreflightOptions, run_preflight
+
+    llm_kwargs: dict = {}
+    try:
+        baked = load_toolchain()
+        chain = resolve_run_toolchain(baked, template_dir=args.template_dir, templates_pin=args.templates_pin)
+        if args.planner == "llm":
+            llm_kwargs = _llm_options(args)
+        elif any(getattr(args, a) is not None for a in _LLM_ONLY_ARGS):
+            raise PlannerPolicyError("LLM options need --planner llm")
+    except (PlannerPolicyError, ToolchainError) as exc:
+        return _not_started(str(exc))
+    opts = PreflightOptions(
+        engagement=args.engagement, out=args.out, planner_mode=args.planner, template_dir=chain.template_dir,
+        templates_pin=chain.templates_pin, accept_refused=args.accept_refused, require_volume=baked is not None,
+        **llm_kwargs,
+    )
+    outcome = run_preflight(opts, _launch_printer(args.json))
+    _say_record(outcome, args.json)
+    return outcome.exit_code
+
+
+def _cmd_postflight(args: argparse.Namespace) -> int:
+    """``op06d postflight``: the post-run checks (``op06d.launch_checks``)."""
+    from op06d.launch_checks import PostflightOptions, run_postflight
+
+    try:
+        baked = load_toolchain()
+    except ToolchainError as exc:
+        return _not_started(str(exc))
+    if args.run is not None and not args.run.strip():
+        return _not_started("--run needs a run id")
+    opts = PostflightOptions(engagement=args.engagement, out=args.out, run_id=args.run,
+                             require_volume=baked is not None)
+    outcome = run_postflight(opts, _launch_printer(args.json))
+    _say_record(outcome, args.json)
+    return outcome.exit_code
 
 
 _LLM_ONLY_ARGS = (
@@ -1779,6 +1873,48 @@ def build_parser() -> argparse.ArgumentParser:
     _add_planner_options(plan_p)
     plan_p.set_defaults(func=_cmd_plan)
 
+    preflight_p = sub.add_parser(
+        "preflight", help="the checks before a run, in order; stops at the first that is not PASS",
+        description="Check, in order, before op06d run: the engagement file and its window; the output folder "
+                    "(writable, on a mounted volume in the image, its writer lock free, its audit log verifying); "
+                    "OpenVAS readiness, when the plan includes openvas; the egress gateway, when a planned tool "
+                    "uses it; and the plan, as op06d plan shows it, with its SHA-256. The first check that is not "
+                    "PASS stops the sequence. Nothing is sent to a target, no model is called and no tool is "
+                    "started. The events are saved under <out>/launch/. Exit 0 all PASS, 1 FAIL, 2 INCONCLUSIVE, "
+                    "3 could not start.",
+    )
+    preflight_p.add_argument("--engagement", required=True, help="path to the engagement YAML file")
+    preflight_p.add_argument("--out", required=True, help="the output directory the run will use")
+    preflight_p.add_argument("--template-dir", default=None,
+                             help="pinned nuclei template directory, as for run (the image sets it)")
+    preflight_p.add_argument("--templates-pin", default=None,
+                             help="label of the nuclei template set, as for run (the image sets it)")
+    preflight_p.add_argument("--accept-refused", action="store_true",
+                             help="accept that the run leaves out the planned actions it refuses or denies: the "
+                                  "plan check is then PASS instead of INCONCLUSIVE (recorded)")
+    preflight_p.add_argument("--json", action="store_true",
+                             help="one JSON object per event on stdout, and nothing else")
+    _add_planner_options(preflight_p)
+    preflight_p.set_defaults(func=_cmd_preflight)
+
+    postflight_p = sub.add_parser(
+        "postflight", help="the checks after a run, in order; stops at the first that is not PASS",
+        description="Check, in order, after a run: the run (exists, belongs to the engagement, closed); every "
+                    "segment of the audit log; the log's SHA-256 against the one stored for the run and shown in "
+                    "the report; the egress allowlist cleared, when the run loaded one; the report; then write a "
+                    "manifest of the engagement record (every file with its size and SHA-256) under "
+                    "<out>/launch/. The first check that is not PASS stops the sequence. The audit log, the "
+                    "evidence store and the reports are never changed. Exit 0 all PASS, 1 FAIL, 2 INCONCLUSIVE, "
+                    "3 could not start.",
+    )
+    postflight_p.add_argument("--engagement", required=True, help="path to the engagement YAML file")
+    postflight_p.add_argument("--out", required=True, help="the output directory the run wrote to")
+    postflight_p.add_argument("--run", default=None, metavar="RUN_ID",
+                              help="the run to check (default: the latest run of the engagement in the store)")
+    postflight_p.add_argument("--json", action="store_true",
+                              help="one JSON object per event on stdout, and nothing else")
+    postflight_p.set_defaults(func=_cmd_postflight)
+
     report_p = sub.add_parser(
         "report", help="render an already-stored run to a report (reuses op06d.report_render)",
     )
@@ -1863,9 +1999,20 @@ def _cmd_egress_probe(args: argparse.Namespace) -> int:
     return run_probe(socket_path=args.socket)
 
 
+LAUNCH_COMMANDS = ("preflight", "postflight")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        # preflight and postflight: bad arguments are "could not start" (3), not argparse's 2.
+        if exc.code == 2 and argv and argv[0] in LAUNCH_COMMANDS:
+            from op06d.launch import EXIT_NOT_STARTED
+            return EXIT_NOT_STARTED
+        raise
     return args.func(args)
 
 

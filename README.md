@@ -273,7 +273,8 @@ outbound scanning.
 OP-06D is driven by a single declarative **engagement file** and two commands:
 `op06d plan` shows what the engagement would do and sends nothing, and `op06d run`
 does it. `op06d run` always shows the same preview first and sends nothing until you
-answer RUN NOW. The engagement file *is* the authorization boundary — it names the authorized
+answer RUN NOW. `op06d preflight` and `op06d postflight` run the checks before and
+after a run, in a fixed order, and stop at the first one that is not PASS. The engagement file *is* the authorization boundary — it names the authorized
 targets, the rate cap, and the window, and the gate enforces exactly what it says. For a
 live engagement, follow the [operator runbook](docs/operator-runbook.md) from start to end.
 
@@ -383,7 +384,7 @@ docker run --rm -it \
   run --engagement engagement.yaml --out /out
 ```
 
-`op06d plan` is the preflight. It checks the engagement file as `run` does, then
+`op06d plan` is the preview. It checks the engagement file as `run` does, then
 prints the window (open, not open yet or closed), the time left before it ends (while it is
 open or not open yet), the intensity in force and, for the
 fixed planner, every action in run order: tool, target, the address it would scan,
@@ -411,6 +412,93 @@ plan: 2 nmap + 1 httpx + 1 ffuf + 1 nuclei
 5 actions: 0 allowed, 0 need approval, 0 refused, 5 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
+
+**Launch checks.** `op06d preflight` checks, in order: the engagement file and its
+window; the output folder (writable, on a mounted volume in the image, its writer lock
+free, its audit log verifying); OpenVAS readiness, when the plan includes openvas; the
+egress gateway, when a tool in the plan uses it; and the plan, as `op06d plan` shows it,
+with its SHA-256 (the run brief shows the same value for the same plan). It sends
+nothing to a target, calls no model and starts no tool. `op06d postflight` checks, in
+order: the run (closed, of this engagement), the audit log's chain, its SHA-256 against
+the one stored for the run and shown in the report, the egress allowlist cleared, the
+report, and then writes a manifest of the engagement record (every file with its size
+and SHA-256); it changes no audit log, evidence store or report. Both stop at the first
+check that is not PASS, save their events under `out/launch/`, and exit 0 (all PASS),
+1 (FAIL), 2 (INCONCLUSIVE) or 3 (could not start). Each check is described in the
+[operator runbook](docs/operator-runbook.md#the-launch-checks-op06d-preflight).
+
+Check before the run (the same network as the run, so names resolve as they will):
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network host \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  preflight --engagement engagement.yaml --out /out
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
+  -v "${PWD}/out:/out" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  preflight --engagement engagement.yaml --out /out
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  preflight --engagement engagement.yaml --out /out
+```
+
+Check after the run (no network needed):
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network none \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  postflight --engagement engagement.yaml --out /out
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  --network none `
+  -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
+  -v "${PWD}/out:/out" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  postflight --engagement engagement.yaml --out /out
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  --network none \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  postflight --engagement engagement.yaml --out /out
+```
+
+With OpenVAS, preflight needs the run's three extra mounts and postflight the egress
+sockets' volume ([docs/container.md](docs/container.md#openvas-greenbone)).
 
 `--out` (required for `run`) is the directory for the HTML report, the evidence store and the
 audit log; in the container it must be the mounted `/out`, so the files land in your
@@ -800,7 +888,7 @@ src/op06d/
   approval.py            interactive operator approval prompt (default deny, timeout)
   audit.py               append-only, hash-chained per-engagement audit log; segments, verification and recovery
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
-  cli.py                 the op06d command: run (engagement to report), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
+  cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   engagement.py          engagement-file schema and loader (the authorization boundary)
   evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups
@@ -809,6 +897,8 @@ src/op06d/
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
   health_probe.py        the target health probes: one TCP connect, or the watchdog's one HTTP HEAD, sent only after the gate allowed it
   interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
+  launch.py              the launch checks' core: a fixed sequence of checks, PASS / FAIL / INCONCLUSIVE, events and records
+  launch_checks.py       the checks of op06d preflight and op06d postflight, and postflight's manifest
   limits.py              time-window and rate-cap primitives used by the gate
   llm.py                 LLM planner adapters: hosted Anthropic, local Ollama / llama.cpp / OpenAI-compatible
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)

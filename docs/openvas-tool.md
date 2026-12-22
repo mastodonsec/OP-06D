@@ -130,6 +130,10 @@ The run clears it when it closes, on every exit path, EXIT at the brief
 included. `op06d runs --close <run_id>` clears the list of a run whose process
 died when the gateway still holds it. The gateway holds one run's list at a
 time: another run's load is refused until that list is cleared or expires.
+`op06d preflight` fails when the gateway still holds a list, and names the run
+that holds it; `op06d postflight` fails when the run's record does not say its
+list was cleared, or the gateway still holds it. Restarting the gateway's
+container clears a list at once: it starts with none.
 
 **The check at the brief.** Before the brief, the probe makes one TCP connect
 to port 80 from ospd-openvas's network namespace to each of:
@@ -189,6 +193,16 @@ It does not wait and creates nothing on gvmd. The report lists it under
 `openvas_not_run`. After Greenbone starts, or after ospd-openvas restarts,
 the VTs take several minutes to load (3 to 7 minutes in the lab); a scan
 created meanwhile would only queue.
+
+The same check runs on its own, with no scan, as check 3 of `op06d preflight`
+(when the plan includes openvas): it reads gvmd's socket, user and password as
+the run does, from `tool_options.openvas` and `tool_credentials.openvas`, and
+creates nothing on gvmd. Ready is PASS, with the feed versions, the scanner and
+the VT count; not ready is FAIL, with the line above; no GMP session (the
+socket not mounted, a wrong password) is INCONCLUSIVE. Check 4 of preflight
+asks the egress gateway for its status only: it must answer and hold no list
+([Egress gateway](#egress-gateway)). See the
+[operator runbook](operator-runbook.md#the-launch-checks-op06d-preflight).
 
 ## What it creates on gvmd
 

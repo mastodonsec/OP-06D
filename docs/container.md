@@ -30,7 +30,9 @@ Tags: `<version>` and `<version>-nmap7.93-httpx1.13.1-ffuf2.3.0-nuclei3.11.1-tpl
 
 - **Entrypoint `op06d`, under tini.** `docker run IMAGE version` prints OP-06D's
   version and the tool pins; `docker run IMAGE plan ...` previews an engagement
-  without sending traffic or writing anything; `docker run -it IMAGE run ...` shows the
+  without sending traffic or writing anything; `docker run IMAGE preflight ...` and
+  `docker run IMAGE postflight ...` run the checks before and after a run
+  ([The launch checks](#the-launch-checks)); `docker run -it IMAGE run ...` shows the
   same preview, asks EXIT / RUN NOW and, on RUN NOW, runs it. The
   entrypoint is `/usr/bin/tini -- op06d`: tini is PID 1, passes SIGINT (Ctrl+C on an
   attached `docker run`) and SIGTERM (`docker stop`) on to op06d, and reaps the tool
@@ -43,7 +45,7 @@ Tags: `<version>` and `<version>-nmap7.93-httpx1.13.1-ffuf2.3.0-nuclei3.11.1-tpl
   whole, and dies with SIGKILL if op06d is killed. See
   [Stopping a run](operator-runbook.md#stopping-a-run) and
   [Closing a run left running](operator-runbook.md#closing-a-run-left-running).
-- **Baked toolchain.** `op06d run` (and `op06d plan`) uses the image's template
+- **Baked toolchain.** `op06d run` (and `op06d plan` and `op06d preflight`) uses the image's template
   directory, and `run` records the image's nmap, httpx, ffuf, nuclei and template versions in
   the report, so you pass none of `--template-dir`, `--templates-pin`, `--nmap-version`,
   `--httpx-version`, `--ffuf-version`, `--nuclei-version`. A flag that names something else is refused (the report
@@ -75,6 +77,79 @@ approval. Both prompts need a terminal on both stdin and stdout: add `-it` to
 `exited`, exit status 3), and every action that needs approval is declined without a
 prompt. For an unattended run, add `--run-now` to answer RUN NOW in advance. The full
 commands are in the [operator runbook](operator-runbook.md#5-run-and-monitor).
+
+## The launch checks
+
+`op06d preflight` (before a run) and `op06d postflight` (after it) each run a fixed
+sequence of checks and stop at the first one that is not PASS
+([operator runbook](operator-runbook.md#the-launch-checks-op06d-preflight)). Both take
+the output folder's writer lock and save their events under `/out/launch/`, so both
+mount `out` read-write; in the image `/out` must be on a mounted volume, as for `run`.
+
+| Command | Mounts | Network |
+|---|---|---|
+| `preflight` | the engagement file (read-only), `out` (read-write); with OpenVAS also gvmd's socket volume, the egress sockets' volume and the GMP password file, as for `run` | the run's (`--network host` on Linux), so names resolve as they will for the run |
+| `postflight` | the engagement file (read-only), `out` (read-write); for a run that loaded an egress allowlist also the egress sockets' volume | none (`--network none`) |
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network host \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  preflight --engagement engagement.yaml --out /out
+```
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network none \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  postflight --engagement engagement.yaml --out /out
+```
+
+Preflight with OpenVAS, with the run's mounts:
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network host \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  -v greenbone-community-edition_gvmd_socket_vol:/run/gvmd:ro \
+  -v op06d-egress-socket:/run/op06d-egress:ro \
+  -v "$PWD/gmp-password:/run/secrets/gmp-password:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  preflight --engagement engagement.yaml --out /out
+```
+
+Postflight of a run with OpenVAS:
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network none \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  -v op06d-egress-socket:/run/op06d-egress:ro \
+  ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  postflight --engagement engagement.yaml --out /out
+```
+
+The PowerShell 7 and macOS forms are in the
+[README](../README.md#usage) and the [operator runbook](operator-runbook.md#4-preflight).
+Exit status: 0 every check PASS, 1 FAIL, 2 INCONCLUSIVE, 3 could not start.
 
 ## Linux (engagements)
 

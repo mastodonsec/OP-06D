@@ -81,6 +81,7 @@ from op06d.normalize import (
     tool_issue,
 )
 from op06d.remote import MAX_RESULT_ROWS, RecoveryRequest, RemoteHandle, RemoteRequest, RemoteStatus
+from op06d.remote import CANNOT_ASK, NOT_READY, READY
 from op06d.remote import NotReady as RemoteNotReady
 from op06d.report import NOT_RECORDED
 from op06d.toolplugin import PER_ADDRESS, LongRunning, PlanStep, ToolPlugin
@@ -608,6 +609,40 @@ class OpenvasHandle(RemoteHandle):
         return self.task_id
 
     @staticmethod
+    def readiness(engagement: Any) -> tuple[str, list[str]]:
+        """Is gvmd ready for a scan? ``_readiness`` (no feed loading, the OpenVAS
+        scanner answering, VTs loaded) on its own, with no scan:
+        ``(READY | NOT_READY | CANNOT_ASK, lines)`` (``op06d.remote``). It reads
+        gvmd's socket, user and password as the run does, from the engagement's
+        ``tool_options.openvas`` and ``tool_credentials.openvas``. It only reads:
+        nothing is created on gvmd and nothing is sent to a target. The lines
+        are not scrubbed; the caller scrubs what it shows."""
+        options = engagement.tool_options_for(NAME)
+        if options is None:
+            return CANNOT_ASK, ["CANNOT ASK - the engagement does not enable openvas (tool_options.openvas)"]
+        credential = engagement.credentials_for((options["credential"],)).get(options["credential"])
+        if credential is None:
+            return CANNOT_ASK, [f"CANNOT ASK - tool_credentials.{options['credential']} was not read"]
+        try:
+            gmp = OpenvasHandle._open(options["gmp_socket"], options["gmp_username"], credential.reveal())
+        except Exception as exc:
+            return CANNOT_ASK, [f"CANNOT ASK - no GMP session on {options['gmp_socket']} as "
+                                f"{options['gmp_username']} ({type(exc).__name__}: {exc})"]
+        try:
+            feeds, base = OpenvasHandle._readiness(gmp)
+        except NotReady as exc:
+            return NOT_READY, [f"NOT READY - {exc}"]
+        except Exception as exc:
+            return CANNOT_ASK, [f"CANNOT ASK - {type(exc).__name__}: {exc}"]
+        finally:
+            OpenvasHandle._disconnect(gmp)
+        state = config_state(base)
+        return READY, ["feeds: " + ", ".join(f"{k} {feeds.get(k) or 'not reported'}" for k in FEED_TYPES),
+                       "scanner: OpenVAS Default answers",
+                       f"VTs: {state['nvt_count']} in Full and fast",
+                       "READY - OpenVAS can scan"]
+
+    @staticmethod
     def _readiness(gmp: Any) -> tuple[dict[str, str | None], ET.Element]:
         """The feed versions and Full and fast, once gvmd and its scanner can scan; else ``NotReady``."""
         feeds, why = feed_state(_xml(gmp.get_feeds(), "get_feeds"))
@@ -1023,6 +1058,7 @@ LONG_RUNNING = LongRunning(
     has_packet_rate_cap=False,
     credential_names=(CREDENTIAL,),
     poll_interval_s=30.0,
+    readiness=OpenvasHandle.readiness,
 )
 
 PLUGIN = ToolPlugin(

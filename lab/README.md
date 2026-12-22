@@ -235,6 +235,23 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
 
+Then run the launch checks before the run. `op06d preflight` checks the engagement
+file and its window, the output folder (writable, its writer lock free, its audit log
+verifying) and the plan, the same preview as above with its SHA-256, and stops at the
+first check that is not PASS. It scans nothing; it saves its record under
+`lab/captures/quickstart/launch/`:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d preflight --engagement /captures/engagement.now.yaml --out /captures/quickstart
+```
+
+**Expected output:** the five checks, `[3/5] openvas: not applicable` and
+`[4/5] egress: not applicable` among them, the plan's eight actions `allowed`, a
+`plan sha256:` line, and `result: PASS (exit 0)`. Anything else stops at that check,
+with `next:` lines saying what to do: fix it before the run.
+
 Then run it, attached to your terminal (no `-T`), so it can ask you. Before any action
 it prints which entries share an address, then the run brief: the same preview, built
 from the addresses the run pinned, so its eight actions are the ones the run takes, in
@@ -412,8 +429,26 @@ docker compose -f lab/docker-compose.yml exec -T scanner python3 -c "from op06d.
 **Expected output:** `audit entries verified: <n>` with the number of entries in the
 log; an altered or truncated log raises an error instead.
 
+Then run the launch checks after the run. `op06d postflight` checks that the run is
+closed, that the audit log's chain verifies, that its SHA-256 is the one stored for the
+run and shown in the report, and that the report is there, then writes a manifest of
+every file of the engagement record with its size and SHA-256. It changes no audit log,
+evidence store or report:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d postflight --engagement /captures/engagement.now.yaml --out /captures/quickstart
+```
+
+**Expected output:** the six checks, `[4/6] egress: not applicable`, a `manifest:` line
+naming `lab/captures/quickstart/launch/rc-lab-2026-11.manifest.<time>.json`, a
+`preflight record: ... (PASS) checked the same engagement file` line, and
+`result: PASS (exit 0)`.
+
 `lab/captures/quickstart/` is git-ignored. A later run with the same `--out` adds to
-the same evidence store and audit log.
+the same evidence store and audit log; `op06d postflight` of the earlier run then
+stops INCONCLUSIVE at `audit_hash` and lists the later run's entries.
 
 ## 8. Optional: the LLM planner
 
@@ -738,6 +773,8 @@ VT count and
 READY - OpenVAS can scan
 ```
 
+`op06d preflight` runs the same readiness check as its check 3 (step 9h).
+
 ### 9g. Show that an out-of-scope target, and OpenVAS without pre-approval, are refused
 
 This asks the real toolbox to run OpenVAS against Juice Shop, the OP-06D scanner,
@@ -789,6 +826,20 @@ plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
 The `intensity:` line above it ends with `allow_uncapped=openvas`. `lab/engagement-openvas.yaml`
 lists OpenVAS in `intensity.allow_uncapped`: that is its approval, so the run asks
 nothing about it.
+
+Then the launch checks before the run. With this engagement they include OpenVAS's
+readiness and the egress gateway's status (it must answer and hold no list); nothing
+is loaded on the gateway and nothing is created on gvmd:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d preflight --engagement /captures/engagement-openvas.now.yaml --out /captures/openvas
+```
+
+**Expected output:** `[3/5] openvas:` PASS with the feed versions, the scanner and
+`READY - OpenVAS can scan`; `[4/5] egress:` PASS with `the egress gateway answers: no
+list held (count 0, no run_id)`; `[5/5] plan:` PASS; `result: PASS (exit 0)`.
 
 Run it attached to your terminal (no `-T`) and type `run` at EXIT / RUN NOW. That is the
 only answer the run asks for.
@@ -879,6 +930,18 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   `approval` entry; then `scan_started` (with the feed versions and the config), the
   `scan_progress` entries, `scan_finished` (with the count below QoD 70), `action_executed` and `scan_cleanup`: after
   the run, the task, target and port list are gone from gvmd; the scan config stays.
+
+Then the launch checks after the run. With this run they include the egress
+allowlist: the run's record says it was cleared, and the gateway does not hold it:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d postflight --engagement /captures/engagement-openvas.now.yaml --out /captures/openvas
+```
+
+**Expected output:** `[4/6] egress:` PASS with `the run's record: cleared` and `the
+egress gateway holds no list`, the manifest line, and `result: PASS (exit 0)`.
 
 ### 9j. Tear down
 

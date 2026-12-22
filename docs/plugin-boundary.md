@@ -224,7 +224,8 @@ network in its remote handle and its recovery stop (below).
   stop only after the operator confirms. Nothing else in the module may name
   the handle class or the recovery stop: not a hook, a normalizer, a public
   method or module-level code. The one exception is the `LongRunning(...)`
-  declaration, which names them (`handle_factory=`, `recovery_stop=`). A
+  declaration, which names them (`handle_factory=`, `recovery_stop=`,
+  `readiness=`). A
   handle class or recovery stop outside a plugin module gets no exception.
 - No method or function in a tool module may call the tool's own `run`; only
   the toolbox calls it.
