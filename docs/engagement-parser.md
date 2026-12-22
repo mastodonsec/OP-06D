@@ -2,7 +2,8 @@
 
 Module: [`src/op06d/engagement.py`](../src/op06d/engagement.py) ·
 Tests: [`tests/test_engagement.py`](../tests/test_engagement.py) ·
-Example: [`examples/engagement.yaml`](../examples/engagement.yaml)
+Examples: [`examples/engagement.yaml`](../examples/engagement.yaml),
+[`examples/engagement-openvas.yaml`](../examples/engagement-openvas.yaml)
 
 ## Purpose
 
@@ -19,8 +20,8 @@ run before any tool is invoked.
 **In scope**
 
 - Pydantic schema for the engagement file (authorization, scope, intensity,
-  objective, and the optional `interactsh_server`, `planner` and
-  `tool_credentials` fields).
+  objective, and the optional `interactsh_server`, `planner`,
+  `tool_credentials`, `tool_options` and `target_health` fields).
 - Reading each tool credential from its source and registering it with the
   secret redaction.
 - Loading YAML safely and validating it.
@@ -60,7 +61,9 @@ Engagement  (frozen pydantic model)
   |- objective: str
   |- interactsh_server: str | None  optional self-hosted out-of-band server
   |- planner: PlannerPolicy | None  optional; allowed_providers for the LLM planner
-  `- tool_credentials: dict | None  optional; per plugin, a reference and a source (env:/file:)
+  |- tool_credentials: dict | None  optional; per plugin, a reference and a source (env:/file:)
+  |- tool_options: dict | None    optional; per plugin, its options, checked by the plugin
+  `- target_health: TargetHealthSettings | None  optional; stricter target health thresholds
 ```
 
 Design decisions:

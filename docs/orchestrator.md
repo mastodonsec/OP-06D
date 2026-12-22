@@ -174,7 +174,8 @@ missing from it is a test failure, never a silent `completed`.
 `op06d.interrupt.StopController`. The model call and the rate-limit wait are
 `interruptible()`, so a stop ends them at once; a stop during a tool run terminates
 the tool process, and the toolbox writes `action_interrupted` and discards that
-action's output. Everywhere else the stop is picked up at the next
+action's output (a long-running remote tool's action is recorded with its partial
+results instead: [long-running-tools.md](long-running-tools.md#partial-results)). Everywhere else the stop is picked up at the next
 `interrupt.checkpoint()`, at the top of each iteration, so an audit or store write
 is never cut short. The loop then writes `loop_terminated` with reason
 `interrupted` and re-raises `RunInterrupted` with its `RunResult` attached as

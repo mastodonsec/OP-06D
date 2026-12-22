@@ -1,7 +1,9 @@
 # Example engagement with OpenVAS (Greenbone) enabled. tool_options.openvas
 # turns the openvas plugin on: the fixed plan adds one OpenVAS scan per
-# in-scope address, after nuclei, on the open TCP ports nmap found, and each
-# one asks the operator for approval. docs/openvas-tool.md describes it.
+# in-scope address, after nuclei, on the open TCP ports nmap found.
+# intensity.allow_uncapped below pre-approves those scans: none of them asks the
+# operator. They need the egress gateway of docker/openvas-egress.yaml.
+# docs/openvas-tool.md describes it.
 engagement: acme-saas-external-2026-11
 authorization:
   client: "Acme Corp"
@@ -30,4 +32,8 @@ tool_options:
   openvas:
     gmp_socket: /run/gvmd/gvmd.sock          # gvmd's Unix socket, mounted into the container
     credential: openvas
+    # The egress gateway's and probe's sockets, mounted into the container. Without
+    # both, every OpenVAS action is refused (egress_not_configured).
+    egress_gateway_socket: /run/op06d-egress/gateway.sock
+    egress_probe_socket: /run/op06d-egress/probe.sock
 objective: "External attack surface recon with an OpenVAS vulnerability scan"

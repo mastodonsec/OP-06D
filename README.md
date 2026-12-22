@@ -580,7 +580,7 @@ that. For a real engagement, write your own engagement file.
 
 ```
 04:50:36Z  run      e8914a7f-dedc-4f45-b557-b019fee89f61 engagement=acme-saas-external-2026-11 planner=fixed window-end=2026-11-10T06:00:00+00:00 max_rps=20
-04:50:36Z  plan     2 nmap + 1 httpx + 1 nuclei
+04:50:36Z  plan     2 nmap + 1 httpx + 1 ffuf + 1 nuclei
 brief: acme-saas-external-2026-11, fixed planner; nothing has been sent to the targets yet
 window: closed, ended 21d22h ago (at 2026-11-10T06:00:00+00:00)
 intensity: max_rps=20 approve_ports_over=1000 name_and_ip=once destructive=false
@@ -640,8 +640,9 @@ events as JSON lines for a program to read, the brief included, one object per l
 the EXIT / RUN NOW prompt then goes to stderr. The line types are in the operator runbook's
 [What the console shows](docs/operator-runbook.md#what-the-console-shows).
 
-To stop a run, press Ctrl+C or run `docker stop <container>`. op06d stops the running
-nmap or nuclei process (and anything it started), starts nothing more, closes the run as
+To stop a run, press Ctrl+C or run `docker stop <container>`. op06d stops the tool
+that is running (and anything it started; an OpenVAS scan is stopped through gvmd),
+starts nothing more, closes the run as
 `interrupted` in the evidence store, writes a partial report that says the run was
 stopped, and exits with status 130 (Ctrl+C) or 143 (`docker stop`). Ctrl+C at the EXIT
 / RUN NOW prompt does the same before any action: nothing runs, and the run is closed as
@@ -651,8 +652,8 @@ the evidence store or the audit log cannot be written) closes the run as `failed
 writes the report of what was stored, prints one `error:` line and exits with status 1.
 
 `op06d runs --db /out/evidence.db` lists the runs in an evidence store with their
-status (`completed`, `incomplete`, `interrupted`, `exited`, `refused`, `failed`,
-`crashed` or `running`) and counts, and `op06d report` renders any of them again. A
+status (`completed`, `incomplete`, `targets_degraded`, `interrupted`, `exited`,
+`refused`, `failed`, `crashed` or `running`) and counts, and `op06d report` renders any of them again. A
 run whose process stopped without closing it (a second Ctrl+C, `docker stop`'s
 timeout, a killed process) stays `running`; once no op06d container uses the store,
 `op06d runs --db /out/evidence.db --close <run_id>` closes it as `crashed`, clears its
@@ -789,8 +790,9 @@ Last entry as stored:
 ## For contributors
 
 Working on OP-06D from source needs Python 3.11+, [`uv`](https://github.com/astral-sh/uv)
-and git, plus `nmap` and `nuclei` on `PATH` to run real scans, at the validated
-versions: nmap 7.93, nuclei v3.11.1 and nuclei-templates v10.5.1. The unit tests and
+and git, plus `nmap`, `httpx` (ProjectDiscovery's), `ffuf` and `nuclei` on `PATH` to run
+real scans, at the validated versions: nmap 7.93, httpx v1.13.1, ffuf v2.3.0, nuclei
+v3.11.1 and nuclei-templates v10.5.1. The unit tests and
 the gate demo don't need the tools; they mock or avoid them.
 
 Clone the repository.
@@ -897,7 +899,7 @@ The lab is optional: OP-06D runs against any authorized target without it. It's 
 Docker network with deliberately vulnerable targets (OWASP Juice Shop, DVWA and a small
 nginx redirect service) and a scanner built from the OP-06D image itself (the
 `Dockerfile`'s `lab` stage: the same image plus test tools), so it runs the same pinned
-nmap, httpx, nuclei and templates. Nothing in the lab can reach the internet, your network or
+nmap, httpx, ffuf, nuclei and templates. Nothing in the lab can reach the internet, your network or
 your host, and an isolation check proves that before anything scans. The one exception
 is opt-in: for LLM planner runs, a model relay opens a single path, to Anthropic's API
 or to Ollama on your host, and has its own isolation check.
@@ -929,6 +931,8 @@ src/op06d/
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
   cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
+  egress.py              the OpenVAS egress gateway's client: loads and clears a run's allowlist, and the egress check
+  egress_service.py      the egress gateway and the egress probe (op06d egress-gateway, op06d egress-probe)
   engagement.py          engagement-file schema and loader (the authorization boundary)
   evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups
   finding_merge.json     bundled finding merge rules: same product by CPE (OpenVAS by NVT OID), version checks per product
@@ -951,10 +955,13 @@ src/op06d/
   orchestrator.py        the plan-act-observe loop and its run limits
   plugins/               one module per tool (nmap, httpx, ffuf, nuclei, openvas): what the rest of OP-06D knows about it, and its only constructor
   plugins/httpx.py       the httpx plugin and wrapper (HTTP(S) probe of the open ports nmap found; no redirects)
+  plugins/httpx_identity.py  checks that the httpx binary is ProjectDiscovery's
   plugins/ffuf.py        the ffuf plugin and wrapper (GET path discovery on the HTTP(S) services httpx confirmed; fixed plan only)
+  plugins/ffuf_identity.py  checks that the ffuf binary prints exactly its version line
   plugins/ffuf_wordlists/  ffuf's bundled wordlist: three unedited SecLists files, pinned by commit and sha256
   plugins/openvas.py     the openvas plugin (OpenVAS scans driven over GMP on gvmd's socket; opt-in, fixed plan only)
   plugins/openvas_families.json  the families of the OP-06D active scan config (never brute force, default accounts or DoS)
+  preflight.py           op06d plan and the run brief: every action of the plan and what the run would decide for it
   redaction.py           secret scrubbing for the audit log, evidence store and CLI errors
   remote.py              long-running remote tools: the remote handle, its stop workers, the scan driver and crash recovery
   registry.py            the pinned tuple of shipped tool plugins (frozen) and build_tools, which builds every tool
@@ -982,7 +989,7 @@ scripts/
   generate_nuclei_write_method_exclusions.py   regenerates the write-method list on a template re-pin
   update_docker_requirements.py  regenerates the hash-pinned docker/ requirements from uv.lock
 Dockerfile               the release image (product stage) and the lab scanner (lab stage)
-docker/                  hash-pinned image requirements, generated from uv.lock
+docker/                  hash-pinned image requirements, generated from uv.lock; openvas-egress.yaml, the egress overlay for Greenbone's compose file
 .github/
   workflows/             ci, release (build, sign, attest the image), close-external-prs
   dependabot.yml         dependency update configuration

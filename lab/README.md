@@ -216,8 +216,8 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d plan --engagement
 
 ```
 preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
-window: open, closes in 3h59m (at 2026-12-13T11:15:23+00:00)
-time left: 3h59m (14395s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
+window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
+time left: 3h59m (14394s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
 scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
@@ -271,15 +271,15 @@ durations differ). The run prints its activity stream, one line per event, with 
 brief and the prompt before the first action, then a summary:
 
 ```
-07:15:25Z  run      bd51af29-941a-41d9-b826-0abf4c4e99c8 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-13T11:15:23+00:00 max_rps=50
-07:15:25Z  dns      juice-shop.lab pinned to 172.31.77.10
-07:15:25Z  dns      dvwa.lab pinned to 172.31.77.11
-07:15:25Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-07:15:25Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-07:15:25Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
+23:43:58Z  run      19e0b40c-6e47-405f-b007-997017c6a2d3 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-23T03:43:44+00:00 max_rps=50
+23:43:58Z  dns      juice-shop.lab pinned to 172.31.77.10
+23:43:58Z  dns      dvwa.lab pinned to 172.31.77.11
+23:43:58Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
-window: open, closes in 3h59m (at 2026-12-13T11:15:23+00:00)
-time left: 3h59m (14394s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
+window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
+time left: 3h59m (14382s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
 scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
@@ -296,44 +296,44 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-07:15:28Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
-07:15:25Z  gate     [1/8] allowed nmap juice-shop.lab
-07:15:25Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-07:15:57Z  done     [1/8] nmap ok 32s findings: info=1
-07:15:57Z  gate     [2/8] allowed httpx juice-shop.lab
-07:15:57Z  start    [2/8] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
-07:15:58Z  done     [2/8] httpx ok 1s findings: info=1
-07:15:58Z  gate     [3/8] allowed ffuf juice-shop.lab
-07:15:58Z  start    [3/8] ffuf juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
-07:16:58Z  running  [3/8] ffuf still running (1m)
-07:17:58Z  running  [3/8] ffuf still running (2m)
-07:18:26Z  done     [3/8] ffuf ok 2m29s findings: medium=1, low=3, info=13
-07:18:26Z  gate     [4/8] allowed nuclei juice-shop.lab
-07:18:26Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
-07:18:32Z  done     [4/8] nuclei ok 5s findings: none
-07:18:32Z  gate     [5/8] allowed nmap dvwa.lab
-07:18:32Z  start    [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
-07:18:58Z  done     [5/8] nmap ok 27s findings: info=1
-07:18:58Z  gate     [6/8] allowed httpx dvwa.lab
-07:18:58Z  start    [6/8] httpx dvwa.lab (172.31.77.11) open_tcp_ports=80 risk=ACTIVE_RECON
-07:18:59Z  done     [6/8] httpx ok 1s findings: info=1
-07:18:59Z  gate     [7/8] allowed ffuf dvwa.lab
-07:18:59Z  start    [7/8] ffuf dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
-07:19:59Z  running  [7/8] ffuf still running (1m)
-07:20:59Z  running  [7/8] ffuf still running (2m)
-07:21:28Z  done     [7/8] ffuf ok 2m28s findings: info=15
-07:21:28Z  gate     [8/8] allowed nuclei dvwa.lab
-07:21:28Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
-07:22:16Z  done     [8/8] nuclei ok 48s findings: info=2
-07:22:17Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
-07:22:17Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
-07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
-07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
-run_id: bd51af29-941a-41d9-b826-0abf4c4e99c8
+23:44:01Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
+23:44:01Z  gate     [1/8] allowed nmap juice-shop.lab
+23:44:01Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+23:44:32Z  done     [1/8] nmap ok 32s findings: info=1
+23:44:33Z  gate     [2/8] allowed httpx juice-shop.lab
+23:44:33Z  start    [2/8] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
+23:44:33Z  done     [2/8] httpx ok 1s findings: info=1
+23:44:33Z  gate     [3/8] allowed ffuf juice-shop.lab
+23:44:33Z  start    [3/8] ffuf juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
+23:45:33Z  running  [3/8] ffuf still running (1m)
+23:46:33Z  running  [3/8] ffuf still running (2m)
+23:47:02Z  done     [3/8] ffuf ok 2m28s findings: medium=1, low=3, info=13
+23:47:02Z  gate     [4/8] allowed nuclei juice-shop.lab
+23:47:02Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+23:47:08Z  done     [4/8] nuclei ok 6s findings: none
+23:47:08Z  gate     [5/8] allowed nmap dvwa.lab
+23:47:08Z  start    [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
+23:47:35Z  done     [5/8] nmap ok 27s findings: info=1
+23:47:35Z  gate     [6/8] allowed httpx dvwa.lab
+23:47:35Z  start    [6/8] httpx dvwa.lab (172.31.77.11) open_tcp_ports=80 risk=ACTIVE_RECON
+23:47:36Z  done     [6/8] httpx ok 1s findings: info=1
+23:47:36Z  gate     [7/8] allowed ffuf dvwa.lab
+23:47:36Z  start    [7/8] ffuf dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
+23:48:36Z  running  [7/8] ffuf still running (1m)
+23:49:36Z  running  [7/8] ffuf still running (2m)
+23:50:04Z  done     [7/8] ffuf ok 2m28s findings: info=15
+23:50:04Z  gate     [8/8] allowed nuclei dvwa.lab
+23:50:04Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
+23:50:54Z  done     [8/8] nuclei ok 49s findings: info=2
+23:50:54Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
+23:50:54Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
+23:50:54Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
+23:50:54Z  report   html /captures/quickstart/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
+run_id: 19e0b40c-6e47-405f-b007-997017c6a2d3
 status: completed
 actions: executed=8 denied=0 declined=0 tool_errors=0
 findings by severity: info=31, low=4, medium=2
-report (html): /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
+report (html): /captures/quickstart/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl
 ```

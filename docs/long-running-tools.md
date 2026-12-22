@@ -266,7 +266,7 @@ hash chain as every other entry:
 | `pre_approved` | for a tool without a packets-per-second cap listed in `intensity.allow_uncapped`, after the `gate_decision` that allowed it: `engagement`, `authorized_by`, `signed_scope_ref`, `limits` (the rate mapping's result), `iteration`, `params`; its reason is the `pre-approved by the engagement ...` sentence. The action's coverage keeps the same (`pre_approved`). |
 | `scan_started` | `task_id`, `config`, `endpoint`, `limits` (the rate mapping's result), `deadline`, `deadline_of`, `credentials` (references only), and `facts` when the handle set any |
 | `scan_progress` | `task_id`, `state`, `percent` (null when the service gives none); written at the first poll, on every change of state or percent, and at least every 60 seconds |
-| `scan_stopped` | `task_id`, `by` (`operator`, `deadline` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `endpoint`, `deadline`, `deadline_of`, and `facts` the handle added or changed after `scan_started` |
+| `scan_stopped` | `task_id`, `by` (`operator`, `deadline`, `watchdog` or `error`), `percent`, `results` kept, `partial`, `remote_stop` (`confirmed` or `not confirmed`, with the error), `endpoint`, `deadline`, `deadline_of`, and `facts` the handle added or changed after `scan_started` |
 | `scan_finished` | `task_id`, `percent`, `results` kept, `results_read` when a result cap was reached, and `facts` the handle added or changed after `scan_started` (such as result counts it read with the results) |
 
 `scan_cleanup` comes after the action's `action_executed` entry: `task_id`

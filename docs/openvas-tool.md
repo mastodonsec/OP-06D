@@ -110,6 +110,11 @@ forwards nothing from it to any other network, and ospd-openvas has no default
 route. Docker gives containers addresses only from 172.31.78.0/28. The gateway
 answers for the rest of the upper half, the stand-in pool 172.31.78.128/25.
 
+The egress check's `host` probe goes to the Docker host's address, which the gateway
+takes from its outside network's default gateway. Where that is not the host's address,
+or there is no default gateway, give the address to `op06d egress-gateway` with
+`--host-address <address>` in the overlay's `command`.
+
 **Stand-ins.** While a run's allowlist is loaded, each address its OpenVAS
 actions scan has a stand-in address from the pool. The gateway translates the
 stand-in 1:1 to the real address and sends the packet out of its outside leg,
