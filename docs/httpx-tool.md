@@ -157,6 +157,13 @@ HTTPS a result also carries `tls`: `tls_version`, `cipher`, `subject_cn`,
 `subject_an`, and `self_signed`, `mismatched`, `expired` when httpx reports
 them. Strings are clipped.
 
+A failed httpx record on the pinned address carries no response, so it is never
+off-target: it belongs to the port its `input` names, else to its own port when
+that was probed. httpx 1.13.1 names neither for port 80 (it reports
+`https://<ip>:443`, the scheme's default port), so such a failure goes to every
+probed port that has no record of its own. An answer from a port or host that
+was not probed is still removed as off-target.
+
 Statuses: `ok`, `invalid_input`, `httpx_not_found`, `httpx_not_projectdiscovery`,
 `window_too_short`, `timeout`, `deadline_reached`, `exec_failed`,
 `output_too_large` (over 5 MB), `httpx_failed` (non-zero exit; the message
@@ -186,7 +193,9 @@ Limitations notes from httpx:
 
 | Kind | When |
 |---|---|
-| `httpx_no_http` | a probed port answered neither HTTPS nor HTTP, so it was not assessed as a web service |
+| `httpx_port_unreachable` | a probed port refused or reset httpx's connection, or the connection got no reply (no route to host, connect timeout), so it was not assessed |
+| `httpx_no_answer` | a probed port sent httpx no answer before its timeout (`context deadline exceeded`: the address may be gone, or the service took the connection and never answered), so it was not assessed |
+| `httpx_no_http` | a probed port answered, but neither as HTTPS nor as HTTP, so it was not assessed as a web service |
 | `httpx_not_run` | the action was skipped: no open ports from this run (above) |
 | `redirect_not_followed` | a port's base URL redirects on the same host; the pages behind it were not assessed (listed once per run, also when nmap's http-title saw the same redirect) |
 | `redirect_target_not_assessed` | a redirect to a host outside the scope |

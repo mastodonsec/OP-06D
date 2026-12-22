@@ -55,7 +55,8 @@ class FakeGateway:
         self.fail_apply = fail_apply
         self.gateway = Gateway(inside_if="eth0", outside_if="eth1", inside_net=INSIDE_NET, stand_ins=STAND_INS,
                                inside_address=INSIDE_ADDRESS, outside_address=OUTSIDE_ADDRESS,
-                               host_address=host_address, apply=self._apply, **({"clock": clock} if clock else {}))
+                               host_address=host_address, apply=self._apply,
+                               read_counters=lambda: {"control": 0, "arrived": 0, "left": 0}, **({"clock": clock} if clock else {}))
         self.gateway.deny_all()
 
     def _apply(self, text: str) -> None:

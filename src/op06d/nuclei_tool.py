@@ -333,12 +333,19 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _LOG_LEVEL_RE = re.compile(r"\[(FTL|ERR)\]\s*(.*)")
 
 
+# An [ERR] line nuclei prints on every run from the wrapper's fresh home (it has
+# no .nuclei-ignore, by design): never the cause of a failure.
+_ROUTINE_ERR_RE = re.compile(r"Could not read nuclei-ignore file", re.I)
+
+
 def failure_cause(stderr: str) -> str:
     """Why nuclei exited non-zero, as words: its own fatal ([FTL]) or error
-    ([ERR]) line, cleaned of colour codes and cut to one sentence; else, when
+    ([ERR]) line other than the routine missing-ignore-file one, cleaned of
+    colour codes and cut to one sentence; else, when
     its stats say no template matched the selection, that; else a general
     cause. Never JSON: the stats are parsed only to decide."""
     lines = [_ANSI_RE.sub("", line).strip() for line in stderr.splitlines()]
+    lines = [line for line in lines if not _ROUTINE_ERR_RE.search(line)]
     for level in ("FTL", "ERR"):
         for line in lines:
             m = _LOG_LEVEL_RE.search(line)
@@ -411,6 +418,44 @@ def parse_templates_loaded(stderr: str) -> int | None:
         if m:
             count = int(m.group(1))
     return count
+
+
+# nuclei's max-host-error skip, at any log level: "Skipped <host> from target
+# list as found unresponsive <n> times".
+_UNRESPONSIVE_RE = re.compile(r"Skipped (\S+) from target list as found unresponsive", re.I)
+
+
+def parse_request_stats(stderr: str) -> dict[str, Any]:
+    """From nuclei's ``-stats-json`` stderr lines (the last one wins): the
+    requests it sent and how many failed (``requests``, ``errors``; None when
+    no stats line gave them), and whether it skipped the host as unresponsive
+    (``unresponsive``, from its max-host-error line). nuclei keys that skip by
+    ``host:port``: ``unresponsive_ports`` lists each skipped port with the
+    rest of its line (``cause``), at most 10. Never raises."""
+    out: dict[str, Any] = {"requests": None, "errors": None, "unresponsive": False, "unresponsive_ports": []}
+    for line in stderr.splitlines():
+        line = _ANSI_RE.sub("", line).strip()
+        m = _UNRESPONSIVE_RE.search(line)
+        if m:
+            out["unresponsive"] = True
+            port = m.group(1).rsplit(":", 1)[-1] if ":" in m.group(1) else ""
+            if port.isdigit() and 1 <= int(port) <= 65535 and len(out["unresponsive_ports"]) < 10:
+                out["unresponsive_ports"].append({"port": int(port), "cause": _clip(line[m.end():], 300)})
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        try:
+            requests, errors = int(str(obj["requests"]).strip()), int(str(obj["errors"]).strip())
+        except (KeyError, ValueError, TypeError):
+            continue
+        if requests >= 0 and errors >= 0:
+            out["requests"], out["errors"] = requests, errors
+    return out
 
 
 def _hostname_of(value: str) -> str:
@@ -703,7 +748,10 @@ class NucleiTool:
         argv += [
             "-u", self._target_url(target, parameters),
             "-t", self._template_dir,  # the operator's pinned set: the only -t
-            "-jsonl", "-silent", "-no-color",
+            # No -silent: it hides the max-host-error skip line ("Skipped <host>
+            # from target list as found unresponsive"). Results stay JSONL on
+            # stdout; nuclei's log goes to stderr.
+            "-jsonl", "-no-color",
             "-disable-update-check",
             "-rate-limit", str(self.max_rps),
             "-c", str(concurrency),
@@ -837,6 +885,7 @@ class NucleiTool:
                 f["suppressed"] = {"reason": reason}
         off =sorted({f["matched_at"] or f["host"] for f in findings if not on_target(f, target)})
         templates_loaded = parse_templates_loaded(stderr)
+        stats = parse_request_stats(stderr)
         result: dict[str, Any] = {
             "scanner": "nuclei",
             "templates_pin": self._pin,
@@ -848,7 +897,10 @@ class NucleiTool:
             "out_of_band": "self-hosted" if self._interactsh else "off",
             "findings": kept,
             "summary": {"findings": len(kept), "off_target": len(findings) - len(kept),
-                        "unparsed_lines": bad, "templates_loaded": templates_loaded},
+                        "unparsed_lines": bad, "templates_loaded": templates_loaded,
+                        "requests": stats["requests"], "errors": stats["errors"],
+                        "unresponsive": stats["unresponsive"],
+                        "unresponsive_ports": stats["unresponsive_ports"]},
         }
         if hostname:
             result["target_hostname"] = hostname  # which name this pinned IP was

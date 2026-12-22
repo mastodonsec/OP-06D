@@ -130,13 +130,14 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum, IntEnum
 from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
 
-from op06d import children, interrupt, remote
+from op06d import children, health_probe, interrupt, remote
 from op06d.activity import clip_answer
 from op06d.audit import (
     EVENT_ACTION_INTERRUPTED,
@@ -144,6 +145,10 @@ from op06d.audit import (
     EVENT_DEADLINE_REACHED,
     EVENT_INJECTION_FLAG,
     EVENT_PRE_APPROVED,
+    EVENT_TARGET_DEGRADED,
+    EVENT_TARGET_SUSPECT,
+    EVENT_WATCHDOG_ROUND,
+    EVENT_WATCHDOG_STOP,
     AuditError,
     AuditLog,
 )
@@ -151,7 +156,26 @@ from op06d.egress import EGRESS_ALLOWLIST_MISMATCH, EGRESS_NOT_CONFIGURED, Egres
 from op06d.engagement import Engagement
 from op06d.gate import ALLOWED, DENIED_AUDIT, DENIED_RATE, Gate, GateDecision
 from op06d.redaction import scrub
+from op06d.watchdog import HEAD_TIMEOUT_S, Watchdog, WatchdogRules, round_text, round_verdict
 from op06d.sanitize import SanitizedOutput, sanitize_tool_output, sha256_of
+from op06d.target_health import (
+    DEGRADED,
+    HARD,
+    KIND_WATCHDOG,
+    TARGET_UNRESPONSIVE,
+    PROBE_ANSWERED,
+    PROBE_MAX_PORTS,
+    PROBE_TIMEOUT_S,
+    SUSPECT,
+    TARGET_DEGRADED,
+    HealthRules,
+    assess,
+    by_address,
+    checked_signals,
+    load_target_health,
+    probe_text,
+    signals_text,
+)
 from op06d.toolplugin import RATE_BELOW_FLOOR, UNCAPPED_NOT_AUTHORIZED, LongRunning, active_registry
 
 STAGE_TOOL = "tool"  # denied before the gate: unknown tool, bad parameters, destructive
@@ -168,6 +192,10 @@ DEADLINE_PASSED = "deadline_passed"  # refused: the wall-clock end has passed
 DEADLINE_REACHED = "deadline_reached"  # status: stopped at its deadline
 NO_OPEN_PORTS = "no_open_ports"  # refused: no open TCP ports from this run for the target's address
 NO_HTTP_SERVICES = "no_http_services"  # refused: no HTTP(S) service confirmed in this run on the target's address
+HEALTH_PROBE = "target_health"  # the tool name on the confirmation probe's gate decision
+WATCHDOG_PROBE = "watchdog"  # the tool name on a watchdog round's gate decision
+# How long the end of an action waits for a watchdog round still in flight.
+WATCHDOG_JOIN_S = PROBE_MAX_PORTS * PROBE_TIMEOUT_S + HEAD_TIMEOUT_S + 5.0
 WINDOW_END = "authorization window end"
 WALL_CLOCK_END = "run wall-clock end"
 
@@ -345,6 +373,10 @@ class ExecutionResult:
     # holds the decision above) and of its action_executed entry; None when not written.
     gate_seq: int | None = None
     executed_seq: int | None = None
+    # What target health decided after this action, one entry per address it changed
+    # (op06d.target_health): the address, its new state (suspect or degraded), the
+    # signals, the probe, the thresholds and the target_degraded/target_suspect seq.
+    health: tuple[dict[str, Any], ...] = ()
 
 
 PREVIEW_REFUSED = "refused"  # refused before the gate (validation, destructive, refusal_for)
@@ -534,6 +566,26 @@ def run_subprocess(
     return ProcessResult(proc.returncode, stdout or b"", stderr or b"")
 
 
+def watchdog_wait_for_end(ended: threading.Event, seconds: float) -> bool:
+    """The local watchdog's wait between rounds: True once the action has ended."""
+    return ended.wait(seconds)
+
+
+def watchdog_address(scan_target: object) -> str | None:
+    """The one address a watchdog probes for an action on ``scan_target``: the
+    pinned IP, or None for a range or anything else."""
+    if not isinstance(scan_target, str) or "/" in scan_target:
+        return None
+    try:
+        return str(ipaddress.ip_address(scan_target))
+    except ValueError:
+        return None
+
+
+def _url_host(address: str) -> str:
+    return f"[{address}]" if ":" in address else address
+
+
 def _coverage_detail(findings: object) -> str:
     """`` templates_loaded=N`` (and `` coverage_warning``) for the audit entry of a
     tool that reports its template coverage (nuclei); empty for any other tool."""
@@ -668,6 +720,10 @@ class GatedToolbox:
         activity: Any = None,
         sleep: Callable[[float], None] | None = None,
         egress: EgressGuard | None = None,
+        health: HealthRules | None = None,
+        probe: Callable[[str, int, float], str] | None = None,
+        head: Callable[[str, int, str, str | None, float], str] | None = None,
+        watchdog_wait: Callable[[threading.Event, float], bool] | None = None,
     ) -> None:
         """``activity`` (``op06d.activity.ActivityStream``) is told when an
         approval is requested (and holds its lines while the prompt waits) and
@@ -677,7 +733,14 @@ class GatedToolbox:
         ``egress`` is the run's OpenVAS egress gateway (``op06d.egress``): a
         tool whose plugin sets ``egress_gateway`` is refused without it, and
         with it unless the gateway holds this run's allowlist and the egress
-        check passed."""
+        check passed. ``health`` is the run's target health thresholds
+        (``op06d.target_health``; default: the bundled file, tightened by the
+        engagement's ``target_health``); ``probe`` the confirmation probe's one
+        TCP connect (default ``op06d.health_probe.tcp_connect``; tests pass a
+        fake), also the watchdog's; ``head`` the watchdog's HTTP HEAD (default
+        ``op06d.health_probe.http_head``); ``watchdog_wait(ended, seconds)`` the
+        local watchdog's wait, True once the action has ended (default
+        ``watchdog_wait_for_end``: ``ended.wait``; tests pass one that skips time)."""
         self.__activity = activity
         self.__tools: dict[str, Tool] = {}
         for t in tools:
@@ -714,6 +777,16 @@ class GatedToolbox:
                                 "signed_scope_ref": engagement.authorization.signed_scope_ref}
         self.__credential_refs = engagement.credential_refs()
         self.__sleep = sleep or time.sleep
+        # Target health: the thresholds, the probe, and address -> its latest health
+        # event (state suspect or degraded); an address without one is healthy.
+        overrides = engagement.target_health.values() if engagement.target_health is not None else None
+        self.__health_rules = health if health is not None else load_target_health().tightened(overrides)
+        self.__probe = probe or health_probe.tcp_connect
+        self.__head = head or health_probe.http_head
+        self.__watchdog_wait = watchdog_wait or watchdog_wait_for_end
+        self.__health: dict[str, dict[str, Any]] = {}
+        self.__max_rps = engagement.intensity.max_rps
+        self.__in_scope = tuple(engagement.scope.in_scope)
 
     # -- read-only description for the system prompt (no callables) ----------
     def describe(self) -> list[dict[str, Any]]:
@@ -734,6 +807,36 @@ class GatedToolbox:
         tool = self.__tools.get(action.tool) if isinstance(action.tool, str) else None
         sensitive = getattr(tool, "sensitive_parameters", ()) if tool else ()
         return redact_parameters(action.parameters, sensitive)
+
+    # -- target health: read-only ------------------------------------------------
+    def quarantined(self) -> tuple[str, ...]:
+        """The addresses quarantined as degraded so far, in the order they were."""
+        return tuple(a for a, e in self.__health.items() if e["state"] == DEGRADED)
+
+    def all_quarantined(self) -> bool:
+        """Whether every in-scope address is quarantined: each listed IP, and
+        each address the gate pinned for a listed name. False while nothing is,
+        and always with a listed range (its addresses are not known one by
+        one). Never raises."""
+        try:
+            degraded = set(self.quarantined())
+            if not degraded:
+                return False
+            addresses: set[str] = set()
+            for entry in self.__in_scope:
+                decision = self.__gate.preview_decision(entry)
+                if not decision.allowed:
+                    continue
+                if decision.resolved_ips:
+                    addresses.update(str(ipaddress.ip_address(ip)) for ip in decision.resolved_ips)
+                    continue
+                try:
+                    addresses.add(str(ipaddress.ip_address(entry)))
+                except ValueError:
+                    return False
+            return bool(addresses) and addresses <= degraded
+        except Exception:
+            return False
 
     # -- the only door --------------------------------------------------------
     def execute(self, action: ToolAction, *, iteration: int,
@@ -775,6 +878,8 @@ class GatedToolbox:
         target = action.target if isinstance(action, ToolAction) and isinstance(action.target, str) else ""
         params = self.redact(action) if isinstance(action, ToolAction) else {}
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
+        if tool is not None:
+            refusal = self.__quarantine_refusal(action) or refusal
         # A tool that works on what this run found (open ports, HTTP(S) services): the
         # plan says which, since they are known only when it runs.
         inputs = _inputs_from_run(tool)
@@ -929,7 +1034,7 @@ class GatedToolbox:
             return f"{DEADLINE_PASSED}: the {which} ({deadline.isoformat()}) has passed"
         long_running = self.__remote.get(tool.name)
         if long_running is not None:
-            # The watchdog stops the scan at the deadline less the stop lead: the scan
+            # The deadline stop ends the scan at the deadline less the stop lead: the scan
             # needs its minimum run time before that.
             needed = long_running.min_run_seconds + long_running.stop_lead_seconds
             to_deadline = left + DEADLINE_STOP_LEAD_S
@@ -1074,6 +1179,8 @@ class GatedToolbox:
         sink = self.__sink(action, iteration, seqs=gate_seqs)
 
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
+        if tool is not None:  # a quarantined address: before the run inputs and the egress check
+            refusal = self.__quarantine_refusal(action) or refusal
         if not refusal and tool is not None and _inputs_from_run(tool):
             refusal = self.__run_inputs_refusal(action, tool, not_after)
         if not refusal and tool is not None and tool.name in self.__egress_tools:
@@ -1222,6 +1329,9 @@ class GatedToolbox:
                 except Exception:
                     pass  # the console never stops an action
             started = self.__gate.now()
+            watchdog = self.__watchdog_for(action, iteration, scan_target, hostname, http_services, not_after)
+            if remote_run is not None:
+                remote_run.watchdog = watchdog
             remote_detail = remote_error = ""
             after_store: Callable[[], None] | None = None
             with interrupt.deadline_guard(budget) as guard:  # the hard backstop
@@ -1244,8 +1354,9 @@ class GatedToolbox:
                         remote_error = f"; error: {clip(message, 400)}"
                 else:
                     try:
-                        produced = tool.run(scan_target, dict(action.parameters), hostname=hostname,
-                                            deadline=self.__tool_deadline(budget), **run_kwargs)
+                        with self.__watching(watchdog, guard, started):
+                            produced = tool.run(scan_target, dict(action.parameters), hostname=hostname,
+                                                deadline=self.__tool_deadline(budget), **run_kwargs)
                     except Exception as exc:
                         produced = ToolOutput(
                             {"status": "error", "error": {"code": "tool_exception",
@@ -1258,8 +1369,12 @@ class GatedToolbox:
             self.__record_interrupted(action, iteration, phase, stop)
             raise
 
-        if remote_run is None and (guard.fired or (isinstance(produced, ToolOutput)
-                                                   and produced.status == DEADLINE_REACHED)):
+        if watchdog is not None and watchdog.stopped:
+            self.__record_watchdog_stop(action, iteration, watchdog, started, remote=remote_run is not None)
+        if remote_run is None and watchdog is not None and guard.cause == interrupt.WATCHDOG:
+            produced = self.__watchdog_output(action, produced, watchdog, started)
+        elif remote_run is None and (guard.fired or (isinstance(produced, ToolOutput)
+                                                     and produced.status == DEADLINE_REACHED)):
             produced = self.__deadline_output(action, iteration, produced, deadline, which, started)
         outcome, status = Outcome.EXECUTED, "ok"
         raw: object
@@ -1270,6 +1385,17 @@ class GatedToolbox:
                 outcome = Outcome.TOOL_ERROR
         else:
             raw = findings = produced
+        # Target health reads this result against what the run saw before it.
+        seen = dict(self.__open_ports)
+        signals = self.__health_signals(tool, findings)
+        if watchdog is not None and watchdog.stopped:
+            # The watchdog's rounds were the confirmation: a hard signal, no further probe.
+            signals.append({"kind": KIND_WATCHDOG, "address": watchdog_address(scan_target),
+                            "detail": clip(str(watchdog.stop_reason), 2_000)})
+        try:
+            seconds = max(0.0, (self.__gate.now() - started).total_seconds())
+        except Exception:
+            seconds = 0.0
         if outcome is Outcome.EXECUTED:
             self.__note_open_ports(tool, findings)
 
@@ -1298,8 +1424,309 @@ class GatedToolbox:
             executed_seq = getattr(entry, "seq", None)
         except AuditError:
             recorded = False
+        health = self.__judge_health(action, iteration, signals, seen, scan_target, seconds, executed_seq,
+                                     not_after) if signals else ()
         return ExecutionResult(action, outcome, decision, True, raw, sanitized, status,
-                               recorded, findings, risk, after_store, executed_seq=executed_seq)
+                               recorded, findings, risk, after_store, executed_seq=executed_seq, health=health)
+
+    # -- target health -------------------------------------------------------------
+    @staticmethod
+    def __health_signals(tool: Tool, findings: object) -> list[dict[str, Any]]:
+        """The tool's plugin's ``health_signals`` for this result, checked;
+        none when it has no hook or the hook fails."""
+        plugin = active_registry().get(tool.name)
+        hook = plugin.health_signals if plugin is not None else None
+        if hook is None:
+            return []
+        try:
+            return checked_signals(hook(findings))
+        except Exception:
+            return []
+
+    def __quarantine_refusal(self, action: ToolAction) -> str | None:
+        """``deny: target_degraded: ...`` for an action whose pinned address
+        is quarantined (or whose range holds one); None otherwise, and for a
+        target the gate would deny (the gate decides that)."""
+        degraded = self.quarantined()
+        if not degraded or not isinstance(action, ToolAction) or not isinstance(action.target, str):
+            return None
+        decision = self.__gate.preview_decision(action.target)
+        if not decision.allowed:
+            return None
+        hit = None
+        if decision.resolved_ips:
+            hit = next((a for a in degraded if a == str(decision.resolved_ips[0])), None)
+        else:
+            try:
+                network = ipaddress.ip_network(action.target, strict=False)
+                hit = next((a for a in degraded if ipaddress.ip_address(a) in network), None)
+            except ValueError:
+                hit = None
+        if hit is None:
+            return None
+        e = self.__health[hit]
+        return (f"deny: {TARGET_DEGRADED}: {hit} was found degraded at {e['at']} during {e['tool']} on "
+                f"{e['target']} (step {e['iteration']}) and is quarantined for the rest of this run; re-assess "
+                "it in a new run once the client confirms it has recovered")
+
+    def __judge_health(self, action: ToolAction, iteration: int, signals: list[dict[str, Any]],
+                       seen: dict[str, tuple[tuple[str, ...], frozenset[int]]], scan_target: str,
+                       seconds: float, executed_seq: int | None,
+                       not_after: datetime | None) -> tuple[dict[str, Any], ...]:
+        """Per address the signals name: a hard signal, or a soft one on a
+        suspect address, quarantines it as degraded; a soft one on a healthy
+        address sends the confirmation probe: nothing answers, degraded;
+        something answers (or the probe could not be sent), suspect. Each
+        change is audited (target_degraded, target_suspect) and returned."""
+        events: list[dict[str, Any]] = []
+        default = scan_target if "/" not in scan_target else None
+        for address, items in by_address(signals, default).items():
+            try:
+                key = str(ipaddress.ip_address(address))
+            except ValueError:
+                continue
+            previous = self.__health.get(key)
+            if previous is not None and previous["state"] == DEGRADED:
+                continue
+            _, ports = seen.get(key, ((), frozenset()))
+            found = assess(items, tool=action.tool, seen_open=ports, seen_alive=bool(ports),
+                           max_rps=self.__max_rps, seconds=seconds, rules=self.__health_rules)
+            if not found:
+                continue
+            probe: dict[str, Any] | None = None
+            if any(s.level == HARD for s in found) or previous is not None:
+                state = DEGRADED
+            else:
+                probe = self.__confirm(action, iteration, key, ports, scan_target, not_after)
+                answered = any(r.get("result") == PROBE_ANSWERED for r in probe.get("results") or [])
+                state = SUSPECT if answered or not probe["sent"] else DEGRADED
+            events.append(self.__record_health(action, iteration, key, state, found, probe, previous,
+                                               executed_seq))
+        return tuple(events)
+
+    def __confirm(self, action: ToolAction, iteration: int, address: str, ports: frozenset[int],
+                  scan_target: str, not_after: datetime | None) -> dict[str, Any]:
+        """The confirmation probe, through the gate (scope, window, rate cap,
+        audit): one TCP connect to each port this run saw open on ``address``
+        (at most PROBE_MAX_PORTS), one try each, stopping at the first that
+        answers; nothing after the action's deadline."""
+        chosen = sorted(ports)[:PROBE_MAX_PORTS]
+        target = action.target if address == scan_target else address
+        sink = self.__log.sink(tool=HEALTH_PROBE, parameters={
+            "iteration": iteration, "probe": "tcp_connect", "address": address, "ports": chosen})
+        decision = self.__gate.check(target, audit=sink)
+        if not decision.allowed and decision.stage == DENIED_RATE:
+            # Wait for the rate cap once, then ask again: no extra traffic, only later.
+            with contextlib.suppress(Exception):
+                self.__sleep(max(0.0, min(decision.retry_after or 1.0, 2.0)))
+            decision = self.__gate.check(target, audit=sink)
+        out: dict[str, Any] = {"method": "tcp_connect", "ports": chosen, "timeout_s": PROBE_TIMEOUT_S}
+        if not decision.allowed:
+            return {**out, "sent": False, "why": clip(decision.reason, 300)}
+        pinned = str(decision.resolved_ips[0]) if decision.resolved_ips else target
+        if pinned != address:
+            return {**out, "sent": False, "why": f"the gate pinned {pinned}, not {address}"}
+        deadline, which, _ = self.__deadline(not_after)
+        results: list[dict[str, Any]] = []
+        for port in chosen:
+            try:
+                left = (deadline - self.__gate.now()).total_seconds()
+            except Exception:
+                left = 0.0
+            timeout = min(PROBE_TIMEOUT_S, left)
+            if timeout < 0.5:
+                results.append({"port": port, "result": f"not sent: the {which} is too near"})
+                continue
+            try:
+                result = self.__probe(address, port, timeout)
+            except Exception as exc:
+                result = f"error: {type(exc).__name__}"
+            results.append({"port": port, "result": clip(str(result), 200)})
+            if result == PROBE_ANSWERED:
+                break
+        return {**out, "sent": any(not str(r["result"]).startswith("not sent") for r in results),
+                "results": results}
+
+    # -- the watchdog ----------------------------------------------------------------
+    def __watchdog_for(self, action: ToolAction, iteration: int, scan_target: str, hostname: str | None,
+                       services: Iterable[tuple[str, int]] | None,
+                       not_after: datetime | None) -> Watchdog | None:
+        """The watchdog for one action on one pinned address this run saw open
+        ports on (none for a range or an address with none): its rounds probe
+        those ports and, when httpx confirmed one, a web service there (the
+        action's own first, else the address's first)."""
+        address = watchdog_address(scan_target)
+        if address is None:
+            return None
+        _, ports = self.__open_ports.get(address, ((), frozenset()))
+        if not ports:
+            return None
+        chosen = tuple(sorted(ports)[:PROBE_MAX_PORTS])
+        _, known = self.__http_services.get(address, ((), frozenset()))
+        candidates = sorted(s for s in (services or ()) if s[1] in ports) or sorted(
+            s for s in known if s[1] in ports)
+        service = candidates[0] if candidates else None
+        rules = self.__health_rules
+        return Watchdog(
+            WatchdogRules(float(rules["watchdog_start_seconds"]), float(rules["watchdog_interval_seconds"]),
+                          int(rules["watchdog_silent_rounds"])),
+            functools.partial(self.__watchdog_round, action, iteration, address, chosen, service, hostname,
+                              not_after))
+
+    @contextlib.contextmanager
+    def __watching(self, watchdog: Watchdog | None, guard: interrupt.DeadlineGuard,
+                   started: datetime) -> Iterator[None]:
+        """While a local tool runs: the watchdog's rounds on their own thread,
+        which stops the tool through the deadline guard (cause ``watchdog``).
+        The tool is never slowed or paused; at its end a round in flight is
+        waited for (at most ``WATCHDOG_JOIN_S``)."""
+        if watchdog is None:
+            yield
+            return
+        ended = threading.Event()
+
+        def elapsed() -> float:
+            try:
+                return max(0.0, (self.__gate.now() - started).total_seconds())
+            except Exception:
+                return 0.0
+
+        thread = threading.Thread(
+            target=watchdog.run_local, name="op06d-watchdog", daemon=True,
+            args=(lambda seconds: self.__watchdog_wait(ended, seconds), elapsed,
+                  lambda: guard.stop(interrupt.WATCHDOG)))
+        thread.start()
+        try:
+            yield
+        finally:
+            ended.set()
+            thread.join(WATCHDOG_JOIN_S)
+
+    def __watchdog_round(self, action: ToolAction, iteration: int, address: str, ports: tuple[int, ...],
+                         service: tuple[str, int] | None, hostname: str | None, not_after: datetime | None,
+                         n: int, ran_s: float) -> dict[str, Any]:
+        """One watchdog round, through the gate (scope, window, rate cap, audit):
+        a TCP connect to each of ``ports`` and one HEAD to ``service``. A
+        refused or rate-capped round is not sent and waits for the next one: the
+        watchdog never waits on the tool's behalf. Audited as ``watchdog_round``."""
+        url = f"{service[0]}://{_url_host(address)}:{service[1]}/" if service else None
+        rnd: dict[str, Any] = {"n": n, "ran_s": int(ran_s), "address": address, "ports": list(ports)}
+        sink = self.__log.sink(tool=WATCHDOG_PROBE, parameters={
+            "iteration": iteration, "watchdog": True, "round": n, "address": address, "ports": list(ports),
+            **({"head": url} if url else {})})
+        decision = self.__gate.check(action.target, audit=sink)
+        if not decision.allowed:
+            return {**rnd, "sent": False, "why": clip(decision.reason, 300)}
+        pinned = str(decision.resolved_ips[0]) if decision.resolved_ips else action.target
+        if pinned != address:
+            return {**rnd, "sent": False, "why": f"the gate pinned {pinned}, not {address}"}
+        deadline, which, _ = self.__deadline(not_after)
+
+        def left() -> float:
+            try:
+                return (deadline - self.__gate.now()).total_seconds()
+            except Exception:
+                return 0.0
+
+        results: list[dict[str, Any]] = []
+        for port in ports:
+            timeout = min(PROBE_TIMEOUT_S, left())
+            if timeout < 0.5:
+                results.append({"port": port, "result": f"not sent: the {which} is too near"})
+                continue
+            try:
+                result = self.__probe(address, port, timeout)
+            except Exception as exc:
+                result = f"error: {type(exc).__name__}"
+            results.append({"port": port, "result": clip(str(result), 200)})
+        head: dict[str, Any] | None = None
+        if service is not None:
+            timeout = min(HEAD_TIMEOUT_S, left())
+            if timeout < 0.5:
+                head = {"url": url, "result": f"not sent: the {which} is too near"}
+            else:
+                try:
+                    said = self.__head(address, service[1], service[0], hostname, timeout)
+                except Exception as exc:
+                    said = f"error: {type(exc).__name__}"
+                head = {"url": url, "result": clip(str(said), 200)}
+        rnd.update(sent=True, results=results, **({"head": head} if head else {}))
+        verdict = round_verdict(rnd)
+        try:
+            self.__log.record(EVENT_WATCHDOG_ROUND, target=action.target, tool=action.tool, parameters={
+                "iteration": iteration, "round": n, "ran_s": int(ran_s), "address": address, "results": results,
+                **({"head": head} if head else {}), "verdict": verdict}, reason=clip(round_text(rnd), 600))
+        except AuditError:
+            pass  # the action's own action_executed entry fails the same way and ends the run
+        return rnd
+
+    def __record_watchdog_stop(self, action: ToolAction, iteration: int, watchdog: Watchdog,
+                               started: datetime, *, remote: bool) -> None:
+        try:
+            ran = max(0, int((self.__gate.now() - started).total_seconds()))
+        except Exception:
+            ran = 0
+        kept = "its partial results are kept" if remote else "its partial output is not used"
+        try:
+            self.__log.record(EVENT_WATCHDOG_STOP, target=action.target, tool=action.tool, parameters={
+                "iteration": iteration, "params": self.redact(action), "ran_s": ran, **watchdog.summary()},
+                reason=clip(f"stopped after {ran}s: the target stopped answering ({watchdog.stop_reason}); "
+                            f"{kept}", 2_000))
+        except AuditError:
+            pass  # the action_executed entry below fails the same way and ends the run
+
+    def __watchdog_output(self, action: ToolAction, produced: object, watchdog: Watchdog,
+                          started: datetime) -> ToolOutput:
+        """A local tool the watchdog stopped: status ``target_unresponsive``, and
+        no findings from its partial output (kept as raw evidence only)."""
+        try:
+            ran = max(0, int((self.__gate.now() - started).total_seconds()))
+        except Exception:
+            ran = 0
+        message = (f"{action.tool} on {action.target} was stopped by the watchdog after {ran}s: the target "
+                   f"stopped answering ({watchdog.stop_reason}). Its partial output is not used, so what this "
+                   f"action would have assessed on {action.target} was not covered.")
+        raw = produced.raw if isinstance(produced, ToolOutput) else produced
+        return ToolOutput({"status": "error", "error": {"code": TARGET_UNRESPONSIVE, "message": clip(message, 2_000)}},
+                          raw=raw, status=TARGET_UNRESPONSIVE)
+
+    def __record_health(self, action: ToolAction, iteration: int, address: str, state: str,
+                        found: list[Any], probe: dict[str, Any] | None, previous: dict[str, Any] | None,
+                        executed_seq: int | None) -> dict[str, Any]:
+        """Keep and audit one address's new health state."""
+        try:
+            at = self.__gate.now().astimezone(timezone.utc).isoformat()
+        except Exception:
+            at = datetime.now(timezone.utc).isoformat()
+        named = f"{address} ({action.target})" if action.target != address else address
+        event: dict[str, Any] = {
+            "address": address, "state": state, "at": at, "tool": action.tool, "target": action.target,
+            "iteration": iteration, "executed_seq": executed_seq,
+            "signals": [s.as_dict() for s in found], "probe": probe,
+            "thresholds": self.__health_rules.as_dict(),
+        }
+        if previous is not None:
+            event["previously"] = {k: previous.get(k) for k in ("state", "at", "tool", "target", "iteration",
+                                                                 "audit_seq")}
+        what = signals_text(found)
+        if state == DEGRADED:
+            why = (f"{named} degraded during {action.tool} (step {iteration}): {what}"
+                   + (f"; {probe_text(probe)}, nothing answered" if probe else "")
+                   + ("; it was already suspect" if previous is not None else "")
+                   + "; quarantined: no further action is sent to it in this run")
+        else:
+            why = (f"{named} suspect after {action.tool} (step {iteration}): {what}; {probe_text(probe)}; "
+                   "testing continues, and the next such signal quarantines it")
+        try:
+            entry = self.__log.record(
+                EVENT_TARGET_DEGRADED if state == DEGRADED else EVENT_TARGET_SUSPECT,
+                target=action.target, tool=action.tool, parameters={**event}, reason=clip(why, 2_000))
+            event["audit_seq"] = getattr(entry, "seq", None)
+        except AuditError:
+            event["audit_seq"] = None  # still quarantined: the next audit write ends the run
+        event["reason"] = clip(why, 2_000)
+        self.__health[address] = event
+        return dict(event)
 
     @staticmethod
     def __deny_after_gate(action: ToolAction, sink, decision: GateDecision, reason: str,

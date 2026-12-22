@@ -158,6 +158,9 @@ tool_options:                                     # settings for a plugin that t
     credential: openvas                           # the tool_credentials entry of the GMP password
     egress_gateway_socket: /run/op06d-egress/gateway.sock  # the OpenVAS egress gateway's control socket
     egress_probe_socket: /run/op06d-egress/probe.sock      # the egress probe's socket
+target_health:                                    # stricter target health thresholds; omit for the bundled ones
+  request_error_ratio: 0.02
+  request_errors_min: 10
 ```
 
 - **`interactsh_server`**: the self-hosted interactsh server nuclei
@@ -174,6 +177,8 @@ tool_options:                                     # settings for a plugin that t
 - **`tool_options`**: settings for a plugin that takes them, by plugin name.
   For an opt-in plugin (openvas) this is also what enables it: without its
   entry it is not built and has no step in the plan. See [Tool options](#tool-options).
+- **`target_health`**: stricter thresholds for noticing a target that
+  degrades during the run. See [target_health](#target_health).
 
 Do not put secrets in this file. Use references (e.g. a vault path), and for a
 tool credential, `tool_credentials` with an `env:` or `file:` source.
@@ -198,6 +203,7 @@ tool credential, `tool_credentials` with an `env:` or `file:` source.
 | `allow_uncapped` | Optional list of tool names, default empty. A tool that OP-06D cannot hold to `max_rps` (its plugin declares no packets-per-second cap; today only `openvas`) runs only when it is listed here, which records that the client's written authorization allows it. A listed tool is pre-approved: the plan, the run brief and the activity stream say `pre-approved by the engagement (authorized_by <authorized_by>, <signed_scope_ref>): <tool> has no packets-per-second cap; max_rps=<n> sets its limits to <limits>`, a `pre_approved` audit entry records it, and the operator is not asked for that reason (any other approval reason on the same action is still asked). A tool without a cap that is not listed is refused before anything reaches its service, as `uncapped_not_authorized`. Listing a tool that has a cap (`nmap`, `httpx`, `ffuf`, `nuclei`), a name no plugin has, or the same tool twice is rejected on load |
 | `interactsh_server` | Optional. A plain hostname: public interactsh servers (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com` and their subdomains), IP addresses, wildcards, URLs and paths are rejected. Lowercased, trailing dot removed |
 | `planner.allowed_providers` | Optional block; if present, a non-empty list of `local` and/or `anthropic` (duplicates removed) |
+| `target_health` | Optional block of target health thresholds, each only stricter than the bundled value. See [target_health](#target_health) |
 | `tool_credentials` | Optional. Each key must be a name a registered plugin declares in its `credential_names`. The openvas plugin declares `openvas`: `tool_credentials.openvas` holds the reference to its GMP password, and `tool_options.openvas.credential: openvas` points at it (see docs/openvas-tool.md). Any other name is refused with `no plugin accepts a credential named '<name>' (accepted: openvas)`. Each entry has exactly `ref` (1-64 chars of `[A-Za-z0-9._-]`, starting with a letter or digit) and `source` (`env:NAME` or `file:/absolute/path`); any other key or source, such as a literal value, is refused. The value is read at load: an unset variable, an unreadable file, a file with any group or other permission bits on POSIX (it must be 0600), a value shorter than 8 characters or one with a line break is refused. Error messages never contain the value |
 
 ## How the fixed planner uses `name_and_ip`
@@ -224,7 +230,7 @@ its own nmap, httpx, ffuf and nuclei actions and the gate refuses them.
   Two hostnames on one address are two named virtual hosts and each gets its
   own nuclei scan.
 
-`op06d plan` (the preflight) prints the same group lines, the action totals and
+`op06d plan` (the preview) prints the same group lines, the action totals and
 each action without running anything. Before any action, `op06d run` shows one
 line per group and the action totals in its activity stream, for example:
 
@@ -297,6 +303,49 @@ OP-06D egress gateway ([openvas-tool.md](openvas-tool.md#egress-gateway)).
 Without `tool_options.openvas`, the plan, its `plan_sha256` and its counts
 are the same as they would be without the plugin.
 [openvas-tool.md](openvas-tool.md) describes the plugin.
+
+## target_health
+
+OP-06D notices a target that degrades during a run and quarantines it
+([orchestrator.md](orchestrator.md#target-health)), and its watchdog stops a
+long action whose target stops answering
+([orchestrator.md](orchestrator.md#the-watchdog)). The thresholds come from the
+bundled `src/op06d/target_health.json`. The optional `target_health` block sets
+any of them stricter for this engagement, for a fragile client system:
+
+```yaml
+target_health:
+  request_error_ratio: 0.02            # default 0.05: share of requests that failed
+  request_errors_min: 10               # default 25: failed requests needed before the share counts
+  time_limit_sent_ratio: 0.9           # default 0.8: share of ffuf's requests sent before its time limit
+  request_rate_ratio: 0.75             # default 0.5: share of max_rps ffuf must achieve
+  request_rate_min_seconds: 10         # default 30: shortest action whose rate is judged
+  connection_failures_min_requests: 3  # default 5: requests sent before "every request failed" counts
+  watchdog_start_seconds: 30           # default 60: how long an action runs before the watchdog's first round
+  watchdog_interval_seconds: 15        # default 30: seconds between the watchdog's rounds
+  watchdog_silent_rounds: 1            # default 2: rounds in a row without an answer that stop the tool
+```
+
+| Key | Type | Stricter is | Allowed values |
+|---|---|---|---|
+| `request_error_ratio` | number | lower | more than 0, at most 1 |
+| `request_errors_min` | whole number | lower | 1 to 1,000,000 |
+| `time_limit_sent_ratio` | number | higher | more than 0, at most 1 |
+| `request_rate_ratio` | number | higher | more than 0, at most 1 |
+| `request_rate_min_seconds` | whole number | lower | 1 to 86,400 |
+| `connection_failures_min_requests` | whole number | lower | 1 to 1,000,000 |
+| `watchdog_start_seconds` | whole number | lower | 10 to 3,600 |
+| `watchdog_interval_seconds` | whole number | lower | 5 to 600 |
+| `watchdog_silent_rounds` | whole number | lower | 1 to 10 |
+
+Every key is optional; a key left out keeps the bundled value. A value that
+would loosen a threshold is refused at load, for example under `target_health`:
+`request_errors_min: 50 would loosen the target_health.json value 25; an
+engagement may only make a threshold stricter (for request_errors_min, lower)`.
+So are an unknown key, an empty value, a boolean, a
+string and a fraction for a whole-number key. The audit log's
+`target_degraded` and `target_suspect` entries record the thresholds in force,
+with the engagement's values listed separately.
 
 ## How the parser connects to the gate
 

@@ -112,10 +112,11 @@ def test_pinned_snapshot_reflects_resolved_hosts_only():
 # --- structure: resolve.py is the only place DNS happens --------------------
 
 # Modules that import socket for something other than DNS: the OpenVAS egress
-# gateway's Unix-socket client (egress.py) and the gateway and probe services
-# (egress_service.py), whose one TCP connect goes to an IP literal.
+# gateway's Unix-socket client (egress.py), the gateway and probe services
+# (egress_service.py) and the target health confirmation probe (health_probe.py),
+# whose TCP connects go to an IP literal.
 # test_socket_importers_other_than_resolve_py_never_resolve_a_name holds them to it.
-SOCKET_WITHOUT_DNS = frozenset({"egress.py", "egress_service.py"})
+SOCKET_WITHOUT_DNS = frozenset({"egress.py", "egress_service.py", "health_probe.py"})
 NAME_RESOLUTION = frozenset({"getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo",
                              "getfqdn", "create_connection"})
 

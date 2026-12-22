@@ -67,6 +67,7 @@ from op06d.egress_service import (
     legs,
     local_route_message,
     route_ack,
+    parse_counters,
     ruleset,
     serve,
 )
@@ -106,11 +107,15 @@ class Clock:
         return self.now
 
 
+COUNTED = {"control": 4, "arrived": 0, "left": 0}
+LAYOUT = {"inside_address": "172.31.78.2", "stand_ins": POOL}
+
+
 def _gateway(clock=None, **kw) -> tuple[Gateway, list[str]]:
     applied: list[str] = []
     g = Gateway(inside_if="eth0", outside_if="eth1", inside_net="172.31.78.0/24", stand_ins=POOL,
                 inside_address="172.31.78.2", outside_address="172.31.77.30", host_address="172.31.77.1",
-                apply=applied.append, clock=clock or Clock(), **kw)
+                apply=applied.append, clock=clock or Clock(), **{"read_counters": lambda: COUNTED, **kw})
     g.deny_all()
     return g, applied
 
@@ -168,7 +173,8 @@ def test_the_gateway_denies_all_at_start():
     g, applied = _gateway()
     assert g.status() == {"ok": True, "run_id": None, "sha256": None, "expires": None, "count": 0,
                           "inside_net": "172.31.78.0/24", "stand_ins": POOL, "inside_address": "172.31.78.2",
-                          "outside_address": "172.31.77.30", "host_address": "172.31.77.1"}
+                          "outside_address": "172.31.77.30", "host_address": "172.31.77.1",
+                          "generation": g.generation, "counters": COUNTED}
     assert len(applied) == 1 and "elements" not in applied[0]
 
 
@@ -224,7 +230,7 @@ def test_a_ruleset_that_cannot_be_applied_leaves_deny_all():
 
     g = Gateway(inside_if="eth0", outside_if="eth1", inside_net="172.31.78.0/24", stand_ins=POOL,
                 inside_address="172.31.78.2", outside_address="172.31.77.30", host_address=None, apply=apply,
-                clock=Clock())
+                read_counters=lambda: COUNTED, clock=Clock())
     answer = _load(g)
     assert answer["ok"] is False and "could not be applied" in answer["error"] and "denies all" in answer["error"]
     assert g.status()["sha256"] is None and "elements" not in applied[-1]
@@ -287,7 +293,7 @@ def test_any_error_inside_the_gateway_denies_all():
 # --- the ruleset ------------------------------------------------------------------------------
 
 def test_the_ruleset_translates_only_the_listed_stand_ins_and_rejects_everything_else():
-    text = ruleset("eth0", "eth1", "172.31.78.0/24", {SI: IP})
+    text = ruleset("eth0", "eth1", "172.31.78.0/24", {SI: IP}, **LAYOUT)
     # one transaction: the tables are created if missing, deleted, and defined again
     assert text.startswith("table ip op06d_egress\ndelete table ip op06d_egress\n"
                            "table ip6 op06d_egress6\ndelete table ip6 op06d_egress6\n")
@@ -310,14 +316,93 @@ def test_the_ruleset_translates_only_the_listed_stand_ins_and_rejects_everything
 
 
 def test_the_deny_all_ruleset_has_no_stand_in():
-    text = ruleset("eth0", "eth1", "172.31.78.0/24", {})
+    text = ruleset("eth0", "eth1", "172.31.78.0/24", {}, **LAYOUT)
     assert "elements" not in text and "type ipv4_addr : ipv4_addr\n" in text and "type ipv4_addr\n" in text
 
 
 @pytest.mark.parametrize("name", ["", "eth0; flush ruleset", 'eth"0', "a" * 16])
 def test_interface_names_are_checked(name):
     with pytest.raises(ValueError):
-        ruleset(name, "eth1", "172.31.78.0/24", {})
+        ruleset(name, "eth1", "172.31.78.0/24", {}, **LAYOUT)
+
+
+# The rules that decide, chain by chain and in order, for a list of one address (None: no list).
+DECISIONS = {
+    "prerouting": ["type nat hook prerouting priority dstnat; policy accept;",
+                   'iifname "eth0" ip saddr 172.31.78.0/24 dnat to ip daddr map @stand_ins'],
+    "input": ["type filter hook input priority filter; policy drop;", 'iif "lo" accept',
+              'iifname "eth0" reject with icmp type admin-prohibited', "ct state established,related accept"],
+    "forward": ["type filter hook forward priority filter; policy drop;",
+                'iifname "eth0" oifname "eth1" ip saddr 172.31.78.0/24 ct status dnat ip daddr @allowed accept',
+                'iifname "eth1" oifname "eth0" ct state established,related accept',
+                'iifname "eth0" reject with icmp type admin-prohibited'],
+    "postrouting": ["type nat hook postrouting priority srcnat; policy accept;",
+                    'oifname "eth1" ip saddr 172.31.78.0/24 ct status dnat masquerade'],
+}
+COUNTING = {
+    "count_in": ["type filter hook prerouting priority raw; policy accept;",
+                 'iifname "eth0" ip daddr { 172.31.78.2, 172.31.78.128/25 } counter name "control"',
+                 'iifname "eth0" ip daddr { 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 } counter name "arrived"'],
+    "count_out": ["type filter hook postrouting priority filter; policy accept;",
+                  'oifname "eth1" ip daddr { 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 } counter name "left"'],
+}
+
+
+@pytest.mark.parametrize("mapping", [{}, {SI: IP}])
+def test_the_counters_only_count_and_every_deciding_rule_is_as_it_was(mapping):
+    text = ruleset("eth0", "eth1", "172.31.78.0/24", mapping, **LAYOUT)
+    four = text[text.index("table ip op06d_egress {"):text.index("table ip6 op06d_egress6 {")]
+    chains = {}
+    for part in four.split("\tchain ")[1:]:
+        name, _, body = part.partition(" {\n")
+        chains[name] = [ln.strip() for ln in body.split("\t}")[0].splitlines()]
+    assert chains == {**COUNTING, **DECISIONS}
+    for name in ("control", "arrived", "left"):
+        assert four.count(f"\tcounter {name} {{") == 1
+
+
+def test_the_generation_changes_whenever_a_ruleset_is_applied():
+    clock = Clock()
+    g, applied = _gateway(clock)
+    seen = [_ask(g, {"op": "status"})["generation"]]
+    assert _ask(g, {"op": "status"})["generation"] == seen[0]  # reading changes nothing
+    seen.append(_load(g)["generation"])
+    seen.append(_ask(g, {"op": "clear", "run_id": "run-1"})["generation"])
+    seen.append(_load(g, expires=NOW + timedelta(minutes=5))["generation"])
+    clock.now = NOW + timedelta(minutes=5)
+    assert g.expire() is True
+    seen.append(_ask(g, {"op": "status"})["generation"])
+    seen.append(_gateway()[0].generation)  # another start of the gateway
+    assert len(set(seen)) == len(seen) and all(type(n) is int for n in seen)
+    assert len(applied) == 5
+
+
+@pytest.mark.parametrize("boom", [RuntimeError("nft timed out"), {"control": 1}, None])
+def test_counters_that_cannot_be_read_leave_the_status_and_the_list_alone(boom):
+    def read():
+        if isinstance(boom, Exception):
+            raise boom
+        return boom
+
+    g, applied = _gateway(read_counters=read)
+    assert _load(g)["ok"] is True
+    before = len(applied)
+    status = _ask(g, {"op": "status"})
+    assert status["ok"] is True and status["counters"] is None and status["counters_error"]
+    assert (status["run_id"], status["count"], len(applied)) == ("run-1", 1, before)
+
+
+def _listed(**packets):
+    return json.dumps({"nftables": [{"metainfo": {"version": "1.0.6"}}, *(
+        {"counter": {"family": "ip", "name": k, "table": "op06d_egress", "handle": 1, "packets": v, "bytes": 9}}
+        for k, v in packets.items())]})
+
+
+def test_the_counters_are_read_from_nfts_json():
+    assert parse_counters(_listed(control=8, arrived=2, left=0, other=5)) == {"control": 8, "arrived": 2, "left": 0}
+    for bad in ("", "{}", _listed(control=8, arrived=2), _listed(control=8, arrived=2, left="0")):
+        with pytest.raises((ValueError, KeyError)):
+            parse_counters(bad)
 
 
 ROUTES = ("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"

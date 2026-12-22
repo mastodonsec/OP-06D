@@ -172,7 +172,7 @@ RESULT: PASS - lab isolation confirmed (host-side and from inside). You may proc
 
 If it prints anything else, stop. `INCONCLUSIVE` usually means the stack is still
 starting: wait and run it again. `FAIL ... REACHABLE` means the lab is not sealed: run
-step 10 and don't scan. The runbook's
+step 11 and don't scan. The runbook's
 [Step 4](RUNBOOK.md#step-4-isolation-gate-blocking) explains every result.
 
 ## 5. Generate this session's engagement
@@ -234,6 +234,23 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
+
+Then run the launch checks before the run. `op06d preflight` checks the engagement
+file and its window, the output folder (writable, its writer lock free, its audit log
+verifying) and the plan, the same preview as above with its SHA-256, and stops at the
+first check that is not PASS. It scans nothing; it saves its record under
+`lab/captures/quickstart/launch/`:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d preflight --engagement /captures/engagement.now.yaml --out /captures/quickstart
+```
+
+**Expected output:** the five checks, `[3/5] openvas: not applicable` and
+`[4/5] egress: not applicable` among them, the plan's eight actions `allowed`, a
+`plan sha256:` line, and `result: PASS (exit 0)`. Anything else stops at that check,
+with `next:` lines saying what to do: fix it before the run.
 
 Then run it, attached to your terminal (no `-T`), so it can ask you. Before any action
 it prints which entries share an address, then the run brief: the same preview, built
@@ -332,6 +349,47 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml exec -T scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/quickstart --run-now
 ```
 
+### With the host launcher
+
+The [host launcher](../docs/operator-runbook.md#the-host-launcher-check) runs step 4's
+isolation check, `op06d preflight`, the run and `op06d postflight` in one sequence. In the
+lab it runs from the repository root with `--lab`: op06d runs in the lab's scanner, and
+the engagement file and the output folder must be under `lab/captures`. Save the launcher
+from the scanner.
+
+bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d launcher > lab/captures/op06d_launcher.py
+```
+
+PowerShell 7:
+
+```powershell
+cmd /c "docker compose -f lab/docker-compose.yml exec -T scanner op06d launcher > lab/captures/op06d_launcher.py"
+```
+
+Create an output folder of its own:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+mkdir lab/captures/launcher
+```
+
+Run the sequence:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+uv run python lab/captures/op06d_launcher.py all --lab --engagement lab/captures/engagement.now.yaml --out lab/captures/launcher
+```
+
+**Expected output:** `[3/4] isolation` PASS with the isolation check's own lines,
+`[4/4] preflight` PASS, the run brief with its EXIT / RUN NOW prompt, and after the run
+`op06d postflight: PASS` and `result: PASS (exit 0)`. When the isolation check is not
+PASS, the sequence stops there and nothing scans.
+
 ## 7. Read the report and the audit log
 
 `/captures` in the scanner is `lab/captures/` on your machine, so the run's files are in
@@ -412,8 +470,26 @@ docker compose -f lab/docker-compose.yml exec -T scanner python3 -c "from op06d.
 **Expected output:** `audit entries verified: <n>` with the number of entries in the
 log; an altered or truncated log raises an error instead.
 
+Then run the launch checks after the run. `op06d postflight` checks that the run is
+closed, that the audit log's chain verifies, that its SHA-256 is the one stored for the
+run and shown in the report, and that the report is there, then writes a manifest of
+every file of the engagement record with its size and SHA-256. It changes no audit log,
+evidence store or report:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d postflight --engagement /captures/engagement.now.yaml --out /captures/quickstart
+```
+
+**Expected output:** the six checks, `[4/6] egress: not applicable`, a `manifest:` line
+naming `lab/captures/quickstart/launch/rc-lab-2026-11.manifest.<time>.json`, a
+`preflight record: ... (PASS) checked the same engagement file` line, and
+`result: PASS (exit 0)`.
+
 `lab/captures/quickstart/` is git-ignored. A later run with the same `--out` adds to
-the same evidence store and audit log.
+the same evidence store and audit log; `op06d postflight` of the earlier run then
+stops INCONCLUSIVE at `audit_hash` and lists the later run's entries.
 
 ## 8. Optional: the LLM planner
 
@@ -421,7 +497,7 @@ To let a model plan the actions, the model relay overlay opens one path to one u
 This uses Ollama running on your host; its setup per platform is in
 [model-relay.md](model-relay.md).
 
-Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 10 first.
+Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 11 first.
 The relay brings up its own copy of the lab.
 
 Build the overlay images (internet needed).
@@ -449,7 +525,7 @@ targets to answer. If it prints `failed: ...` instead, run `down` (below) and st
 again.
 
 `up` asks Docker what is running and starts nothing over a running lab. If the lab from
-steps 3 to 7 is still up, it prints this and exits; run step 10, then `up` again:
+steps 3 to 7 is still up, it prints this and exits; run step 11, then `up` again:
 
 ```
 refused: the base lab is already running (dvwa, juice-shop, redirect, scanner). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
@@ -500,7 +576,7 @@ This puts Greenbone's OpenVAS scanner behind the OP-06D egress gateway, with the
 as the gateway's outside network, and runs an OpenVAS scan of DVWA through the gate.
 Greenbone is its own stack, Greenbone's Community Edition, run from Greenbone's
 unmodified compose file with three small OP-06D overlays in [`greenbone/`](greenbone/)
-and one written on your host:
+and one written on your host (9k uses a fourth, `openvas-egress-standin.yaml`):
 
 | Overlay | Applies to | Does |
 |---|---|---|
@@ -738,6 +814,8 @@ VT count and
 READY - OpenVAS can scan
 ```
 
+`op06d preflight` runs the same readiness check as its check 3 (step 9h).
+
 ### 9g. Show that an out-of-scope target, and OpenVAS without pre-approval, are refused
 
 This asks the real toolbox to run OpenVAS against Juice Shop, the OP-06D scanner,
@@ -789,6 +867,20 @@ plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
 The `intensity:` line above it ends with `allow_uncapped=openvas`. `lab/engagement-openvas.yaml`
 lists OpenVAS in `intensity.allow_uncapped`: that is its approval, so the run asks
 nothing about it.
+
+Then the launch checks before the run. With this engagement they include OpenVAS's
+readiness and the egress gateway's status (it must answer and hold no list); nothing
+is loaded on the gateway and nothing is created on gvmd:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d preflight --engagement /captures/engagement-openvas.now.yaml --out /captures/openvas
+```
+
+**Expected output:** `[3/5] openvas:` PASS with the feed versions, the scanner and
+`READY - OpenVAS can scan`; `[4/5] egress:` PASS with `the egress gateway answers: no
+list held (count 0, no run_id)`; `[5/5] plan:` PASS; `result: PASS (exit 0)`.
 
 Run it attached to your terminal (no `-T`) and type `run` at EXIT / RUN NOW. That is the
 only answer the run asks for.
@@ -880,6 +972,28 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   `scan_progress` entries, `scan_finished` (with the count below QoD 70), `action_executed` and `scan_cleanup`: after
   the run, the task, target and port list are gone from gvmd; the scan config stays.
 
+Then the launch checks after the run. With this run they include the egress
+allowlist: the run's record says it was cleared, and the gateway does not hold it:
+
+bash (Kali):
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner op06d postflight --engagement /captures/engagement-openvas.now.yaml --out /captures/openvas
+```
+
+**Expected output:** `[4/6] egress:` PASS with `the run's record: cleared` and `the
+egress gateway holds no list`, the manifest line, and `result: PASS (exit 0)`.
+
+With the host launcher, 9e's isolation check, preflight, the run and postflight are one
+command (step 6 shows how to save it). It passes `--greenbone` to the isolation check
+because the engagement enables openvas. Create `lab/captures/openvas-launcher` first.
+
+bash (Kali):
+
+```bash
+uv run python lab/captures/op06d_launcher.py all --lab --engagement lab/captures/engagement-openvas.now.yaml --out lab/captures/openvas-launcher
+```
+
 ### 9j. Tear down
 
 Take Greenbone down first: the egress gateway is attached to the lab network.
@@ -890,10 +1004,201 @@ bash (Kali):
 docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml down
 ```
 
-Then the lab (step 10). Greenbone's volumes, with the loaded feed data, stay for the next
+Then the lab (step 11). Greenbone's volumes, with the loaded feed data, stay for the next
 session; add `-v` to the command above to remove them too.
 
-## 10. Tear down
+### 9k. Optional: a stand-in for an engagement
+
+This exercises the host launcher as an engagement uses it, without `--lab`: the product
+image, the product overlay `docker/openvas-egress.yaml`, and the lab in place of the
+client's network. [`greenbone/openvas-egress-standin.yaml`](greenbone/openvas-egress-standin.yaml)
+changes one thing: the gateway's outside leg is `rc-lab_labnet`, at 172.31.77.30. It
+needs Docker Compose 2.24.4 or later. Take the Greenbone of 9b down first (9j), and
+keep the lab up.
+
+Build the product image:
+
+bash (Kali):
+
+```bash
+docker build -t op06d:standin .
+```
+
+Start Greenbone with the product overlay and the stand-in on top:
+
+bash (Kali):
+
+```bash
+OP06D_IMAGE=op06d:standin docker compose -p greenbone-community-edition -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f docker/openvas-egress.yaml -f lab/greenbone/openvas-egress-standin.yaml up -d
+```
+
+Save the launcher from that image:
+
+bash (Kali):
+
+```bash
+docker run --rm op06d:standin launcher > lab/captures/op06d_launcher.py
+```
+
+Create the output folder:
+
+bash (Kali):
+
+```bash
+mkdir lab/captures/standin
+```
+
+When OpenVAS is ready (9f), run the sequence. `--network rc-lab_labnet` puts the OP-06D
+container on the lab network, and the password file is the one from 9c:
+
+bash (Kali):
+
+```bash
+python3 lab/captures/op06d_launcher.py all --image op06d:standin --engagement lab/captures/engagement-openvas.now.yaml --out lab/captures/standin --network rc-lab_labnet --gmp-password lab/captures/gmp-password
+```
+
+**Expected output:** `[3/4] isolation` names `rc-lab_labnet` as the outside network and
+is PASS on a host with `net.bridge.bridge-nf-call-iptables = 1`: the gateway's address and
+the stand-ins are `rejected by the gateway`, and each documentation address behind the
+forced route is `blocked before the gateway (it counted no packet for it, in or out)`
+([openvas-tool.md](../docs/openvas-tool.md#the-launchers-isolation-check)). With the value
+0 it is INCONCLUSIVE at the forced route, and the sequence stops there: `rc-lab_labnet` is
+internal, so the gateway has no default route and answers "network unreachable" instead of
+its own rejection. This check
+does not try the internet or the Docker host; 9e does.
+
+Take this Greenbone down before the lab:
+
+bash (Kali):
+
+```bash
+OP06D_IMAGE=op06d:standin docker compose -p greenbone-community-edition -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f docker/openvas-egress.yaml -f lab/greenbone/openvas-egress-standin.yaml down
+```
+
+## 10. Optional: a target that degrades during a run
+
+This checks that OP-06D notices a target that stops answering during a run: it
+quarantines it, says so at once, carries on with the other target and leads the
+report with it ([A target degrades during the
+run](../docs/operator-runbook.md#a-target-degrades-during-the-run)). A host-side
+script stops DVWA right after the run's nmap scan of it; OP-06D itself has no
+Docker access. Start from the lab of steps 3 to 5, with DVWA running.
+
+`lab/engagement-degraded.yaml` is the lab engagement with `dvwa.lab` listed first,
+so the plan scans DVWA (steps 1 to 4) before Juice Shop (steps 5 to 8). Generate
+this session's copy:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-degraded.now.yaml --template /lab/engagement-degraded.yaml
+```
+
+In a second terminal, from the repository root, start the script that stops DVWA
+once the run's nmap scan of `dvwa.lab` is in the audit log:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+uv run python lab/stop_target_after.py --audit-dir lab/captures/degraded/audit --target dvwa.lab --service dvwa
+```
+
+It prints `waiting for nmap on dvwa.lab in lab/captures/degraded/audit ...`. In the
+first terminal, run OP-06D into a new folder and answer `run`:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-degraded.now.yaml --out /captures/degraded
+```
+
+**Expected:**
+
+- the second terminal prints `nmap on dvwa.lab done; stopped dvwa at <time>` right
+  after `done     [1/8] nmap`;
+- a red `health` line, `TARGET DEGRADED 172.31.77.11 (dvwa.lab) during [2/8] httpx:
+  ...` (or `during [3/8] ffuf`, when httpx finished before DVWA stopped), naming
+  the signals, then `Quarantined: OP-06D sends it nothing more in this run. Call the
+  client's stop contact now.`;
+- DVWA's remaining steps refused: `gate     [n/8] DENIED ... target_degraded: 172.31.77.11
+  was found degraded at ...`;
+- Juice Shop's four steps (5 to 8) run as in the quick start;
+- `status: completed`;
+- in the report (`lab/captures/degraded/`), the Executive Summary opens with
+  **Target disruption** for 172.31.77.11 (dvwa.lab), naming the tool and DVWA's
+  steps that were not assessed; Limitations lists `target_degraded` first; the audit
+  log has a `target_degraded` entry.
+
+Start DVWA again before the next check:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml start dvwa
+```
+
+### A target that stops answering while a tool runs
+
+This checks the watchdog: when a target stops answering while a long action runs,
+OP-06D notices within about a minute, stops the tool, quarantines the target and
+carries on with the other one ([The
+watchdog](../docs/orchestrator.md#the-watchdog)). A host-side script stops Juice
+Shop 45 seconds after the run's ffuf of it starts. Start from the lab of steps 3 to
+5, with Juice Shop running. The engagement of step 5 scans Juice Shop first (steps
+1 to 4).
+
+In a second terminal, from the repository root, start the script that stops Juice
+Shop once the run's ffuf of `juice-shop.lab` has started:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+uv run python lab/stop_target_after.py --audit-dir lab/captures/watchdog/audit --target juice-shop.lab --service juice-shop --tool ffuf --when started --delay 45
+```
+
+It prints `waiting for ffuf on juice-shop.lab to have started in
+lab/captures/watchdog/audit ...`. In the first terminal, run OP-06D into a new folder
+and answer `run`:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/watchdog
+```
+
+**Expected:**
+
+- the second terminal prints `ffuf on juice-shop.lab started; stopping juice-shop in
+  45s ...`, then `ffuf on juice-shop.lab started; stopped juice-shop at <time>`;
+- two red `probe` lines within about a minute of that: `[3/8] watchdog round 1 of
+  172.31.77.10 (ffuf running 1m): 3000/tcp silent, HEAD http://172.31.77.10:3000/
+  silent`, and round 2 at `ffuf running 1m30s` (`silent` or `unreachable`);
+- a red `health` line, `TARGET DEGRADED 172.31.77.10 (juice-shop.lab) during [3/8]
+  ffuf: the watchdog stopped ffuf (2 round(s) in a row without an answer: ...)`,
+  then `Quarantined: OP-06D sends it nothing more in this run. Call the client's stop
+  contact now.`;
+- `error    [3/8] ffuf target_unresponsive`, and nuclei on Juice Shop refused:
+  `gate     [4/8] DENIED nuclei juice-shop.lab: target_degraded: 172.31.77.10 was
+  found degraded at ...`;
+- DVWA's four steps (5 to 8) run as in the quick start;
+- `status: completed` and `actions: executed=6 denied=1 declined=0 tool_errors=1`;
+- in the report (`lab/captures/watchdog/`), the Executive Summary opens with
+  **Target disruption** for 172.31.77.10 (juice-shop.lab), naming the watchdog; the
+  audit log has `watchdog_round`, `watchdog_stop` and `target_degraded` entries.
+
+Start Juice Shop again before the next check:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml start juice-shop
+```
+
+A healthy quick start (step 6) shows no `health` or `probe` line, the same eight
+actions and the same plan SHA-256 in its `brief` line as before this check, and
+`merge    38 findings from the tools, reported as 37`.
+
+## 11. Tear down
 
 PowerShell 7 or bash / zsh:
 

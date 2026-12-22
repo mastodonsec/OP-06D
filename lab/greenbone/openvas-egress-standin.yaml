@@ -1,0 +1,29 @@
+# OP-06D lab overlay: a stand-in for an engagement, to exercise the host
+# launcher's engagement mode (docs/operator-runbook.md) against the lab. Use it
+# on top of docker/openvas-egress.yaml, never with openvas-egress-lab.yaml:
+#
+#   docker compose -p greenbone-community-edition -f compose.yaml \
+#     -f docker/openvas-egress.yaml -f lab/greenbone/openvas-egress-standin.yaml up -d
+#
+# The product image (OP06D_IMAGE) and the engagement layout stay as they are.
+# Only the gateway's outside leg changes: rc-lab_labnet, at 172.31.77.30,
+# instead of a network with a way out. That network's bridge holds no address,
+# so the host's address as seen from the inside network is 172.31.77.1, which
+# nothing owns (--host-address). The OP-06D container joins the lab network
+# with the launcher's --network rc-lab_labnet. Bring the rc-lab stack up first.
+
+services:
+  op06d-egress-gateway:
+    command: ["egress-gateway", "--socket", "/run/op06d-egress/gateway.sock", "--inside", "172.31.78.0/24",
+              "--stand-ins", "172.31.78.128/25",
+              "--host-address", "172.31.77.1"]
+    networks: !override
+      op06d-egress-inside:
+        ipv4_address: 172.31.78.2
+      op06d-egress-outside:
+        ipv4_address: 172.31.77.30
+
+networks:
+  op06d-egress-outside: !override
+    name: rc-lab_labnet
+    external: true

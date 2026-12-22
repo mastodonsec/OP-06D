@@ -18,7 +18,9 @@ Checks, each in a throwaway container with no network:
   * the entrypoint is tini running op06d (`op06d version` runs through it);
   * the OpenVAS egress gateway and probe can run from it: nft is installed,
     and `op06d egress-gateway --help` and `op06d egress-probe --help` run
-    through the entrypoint.
+    through the entrypoint;
+  * `op06d launcher` prints the host launcher, stamped with the version
+    `op06d version` prints, and that file runs (`--version`) with this python.
 Exit 0 when every check passes, 1 otherwise.
 """
 
@@ -30,6 +32,8 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 EXPECTED_PINS = ("nmap 7.93", "httpx 1.13.1 (ProjectDiscovery)", "ffuf 2.3.0", "nuclei 3.11.1",
                  "nuclei-templates v10.5.1")
@@ -132,6 +136,25 @@ def run(image: str, platform: str | None, entrypoint: str | None, *args: str) ->
                           encoding="utf-8", errors="replace", timeout=600)
 
 
+def launcher_problems(source: bytes, version_output: str) -> list[str]:
+    """What is wrong with the host launcher the image prints; empty when nothing is."""
+    match = re.match(r"op06d (\S+)", version_output)
+    if not match:
+        return ["op06d version prints no version to compare with"]
+    if any(byte > 127 for byte in source) or b"\r" in source:
+        return ["the launcher is not ASCII with LF line ends"]
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "op06d_launcher.py"
+        path.write_bytes(source)
+        ran = subprocess.run([sys.executable, "-I", str(path), "--version"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL)
+    wanted = f"op06d launcher {match.group(1)}"
+    if ran.returncode != 0 or ran.stdout.strip() != wanted:
+        return [f"--version printed {ran.stdout.strip()[:200]!r} (exit {ran.returncode}), expected {wanted!r} "
+                f"{ran.stderr.strip()[-200:]}".strip()]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Check a built OP-06D image.")
     p.add_argument("image")
@@ -183,6 +206,18 @@ def main(argv: list[str] | None = None) -> int:
         failed = True
     else:
         print("PASS  egress gateway and probe: nft installed, op06d egress-gateway and egress-probe run")
+
+    # bytes, not text: the file must come out of the container as it is in the image
+    printed = subprocess.run(["docker", "run", "--rm", "--network", "none",
+                              *(["--platform", args.platform] if args.platform else []), args.image, "launcher"],
+                             capture_output=True, timeout=600)
+    problems = (launcher_problems(printed.stdout, v.stdout) if printed.returncode == 0
+                else [f"exit {printed.returncode} {printed.stderr.decode('utf-8', 'replace').strip()[:200]}"])
+    if problems:
+        print(f"FAIL  op06d launcher: {'; '.join(problems)}")
+        failed = True
+    else:
+        print("PASS  op06d launcher prints the host launcher, stamped with the image's version, and it runs")
     return 1 if failed else 0
 
 

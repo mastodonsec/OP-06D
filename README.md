@@ -273,7 +273,8 @@ outbound scanning.
 OP-06D is driven by a single declarative **engagement file** and two commands:
 `op06d plan` shows what the engagement would do and sends nothing, and `op06d run`
 does it. `op06d run` always shows the same preview first and sends nothing until you
-answer RUN NOW. The engagement file *is* the authorization boundary — it names the authorized
+answer RUN NOW. `op06d preflight` and `op06d postflight` run the checks before and
+after a run, in a fixed order, and stop at the first one that is not PASS. The engagement file *is* the authorization boundary — it names the authorized
 targets, the rate cap, and the window, and the gate enforces exactly what it says. For a
 live engagement, follow the [operator runbook](docs/operator-runbook.md) from start to end.
 
@@ -383,7 +384,7 @@ docker run --rm -it \
   run --engagement engagement.yaml --out /out
 ```
 
-`op06d plan` is the preflight. It checks the engagement file as `run` does, then
+`op06d plan` is the preview. It checks the engagement file as `run` does, then
 prints the window (open, not open yet or closed), the time left before it ends (while it is
 open or not open yet), the intensity in force and, for the
 fixed planner, every action in run order: tool, target, the address it would scan,
@@ -411,6 +412,132 @@ plan: 2 nmap + 1 httpx + 1 ffuf + 1 nuclei
 5 actions: 0 allowed, 0 need approval, 0 refused, 5 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
+
+**Launch checks.** `op06d preflight` checks, in order: the engagement file and its
+window; the output folder (writable, on a mounted volume in the image, its writer lock
+free, its audit log verifying); OpenVAS readiness, when the plan includes openvas; the
+egress gateway, when a tool in the plan uses it; and the plan, as `op06d plan` shows it,
+with its SHA-256 (the run brief shows the same value for the same plan). It sends
+nothing to a target, calls no model and starts no tool. `op06d postflight` checks, in
+order: the run (closed, of this engagement), the audit log's chain, its SHA-256 against
+the one stored for the run and shown in the report, the egress allowlist cleared, the
+report, and then writes a manifest of the engagement record (every file with its size
+and SHA-256); it changes no audit log, evidence store or report. Both stop at the first
+check that is not PASS, save their events under `out/launch/`, and exit 0 (all PASS),
+1 (FAIL), 2 (INCONCLUSIVE) or 3 (could not start). Each check is described in the
+[operator runbook](docs/operator-runbook.md#the-launch-checks-op06d-preflight).
+
+Check before the run (the same network as the run, so names resolve as they will):
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network host \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  preflight --engagement engagement.yaml --out /out
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
+  -v "${PWD}/out:/out" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  preflight --engagement engagement.yaml --out /out
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  preflight --engagement engagement.yaml --out /out
+```
+
+Check after the run (no network needed):
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --network none \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  postflight --engagement engagement.yaml --out /out
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  --network none `
+  -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
+  -v "${PWD}/out:/out" `
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  postflight --engagement engagement.yaml --out /out
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  --network none \
+  -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
+  -v "$PWD/out:/out" \
+  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  postflight --engagement engagement.yaml --out /out
+```
+
+With OpenVAS, preflight needs the run's three extra mounts, and postflight the egress
+sockets' volume and the GMP password file
+([docs/container.md](docs/container.md#the-launch-checks)).
+
+**The host launcher.** `op06d launcher` prints one Python file (3.9 or later, standard
+library only) that does the whole sequence from the Docker host: the Docker-side checks
+(the image, the Greenbone stack and OpenVAS's isolation when the engagement enables it),
+`op06d preflight`, the run and `op06d postflight`. It stops at the first check that is not
+PASS. You answer EXIT / RUN NOW as always. Save it from the image:
+
+bash / zsh:
+
+```bash
+docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 launcher > op06d_launcher.py
+```
+
+PowerShell (through `cmd`, which writes the bytes as they are; PowerShell's own `>` can
+change the encoding and the line ends):
+
+```powershell
+cmd /c "docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 launcher > op06d_launcher.py"
+```
+
+Then check, run and check again:
+
+bash / zsh:
+
+```bash
+python3 op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+PowerShell 7:
+
+```powershell
+python op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+```
+
+`check`, `run` and `postflight` run one stage each. It never pulls an image or touches the
+Greenbone stack, and saves a record of each stage under `out/launch/`. Its isolation check
+does not try the internet or the Docker host. Options and exit statuses are in the
+[operator runbook](docs/operator-runbook.md#the-host-launcher-check).
 
 `--out` (required for `run`) is the directory for the HTML report, the evidence store and the
 audit log; in the container it must be the mounted `/out`, so the files land in your
@@ -493,6 +620,14 @@ once, says how many findings the tools reported, shows the version each tool rep
 and lists each merged finding's members, while the evidence store keeps every tool
 finding unchanged. See [Merged findings](docs/operator-runbook.md#merged-findings).
 
+A target that stops answering normally during a run (ports it had open refuse or go
+silent, requests fail in numbers, it slows to a crawl) is quarantined: a red `TARGET
+DEGRADED` line tells you to call the client's stop contact, every later action
+against it is refused as `target_degraded`, the other targets carry on, and the run
+ends with status `targets_degraded` when every in-scope address is quarantined. The
+report's Executive Summary opens with **Target disruption**. See [A target degrades
+during the run](docs/operator-runbook.md#a-target-degrades-during-the-run).
+
 For an unattended run (a script, CI, or `docker run` without `-it`), add `--run-now`:
 it answers RUN NOW in advance, and the brief is still printed. Without a terminal and
 without `--run-now`, the run prints the brief, says that nothing was run and that an
@@ -572,9 +707,11 @@ intensity:
 objective: "External attack surface recon"
 planner:                  # optional; without it only the local LLM provider may plan
   allowed_providers: [local]   # local and/or anthropic (hosted: findings leave the host)
+target_health:            # optional; stricter thresholds for a target that degrades during the run
+  request_errors_min: 10
 ```
 
-The `planner:` block, `name_and_ip`, `approve_ports_over` and `allow_uncapped` are not in `examples/engagement.yaml`;
+The `planner:` block, `name_and_ip`, `approve_ports_over`, `allow_uncapped` and `target_health` are not in `examples/engagement.yaml`;
 `--planner fixed` ignores the `planner:` block. All fields are documented in
 [docs/engagement-parser.md](docs/engagement-parser.md).
 
@@ -790,14 +927,19 @@ src/op06d/
   approval.py            interactive operator approval prompt (default deny, timeout)
   audit.py               append-only, hash-chained per-engagement audit log; segments, verification and recovery
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
-  cli.py                 the op06d command: run (engagement to report), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
+  cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   engagement.py          engagement-file schema and loader (the authorization boundary)
   evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups
   finding_merge.json     bundled finding merge rules: same product by CPE (OpenVAS by NVT OID), version checks per product
   finding_merge.py       loads and checks the merge rules (fail closed) and merges duplicate findings for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
+  host_launcher.py       the host launcher op06d launcher prints: Docker-side checks, preflight, the run and postflight, from the Docker host; standard library only, never imported by OP-06D
+  health_probe.py        the target health probes: one TCP connect, or the watchdog's one HTTP HEAD, sent only after the gate allowed it
   interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
+  launch.py              the launch checks' core: a fixed sequence of checks, PASS / FAIL / INCONCLUSIVE, events and records
+  launch_checks.py       the checks of op06d preflight and op06d postflight, and postflight's manifest
+  launch_info.py         op06d launch-info: the facts about an engagement file the host launcher asks for
   limits.py              time-window and rate-cap primitives used by the gate
   llm.py                 LLM planner adapters: hosted Anthropic, local Ollama / llama.cpp / OpenAI-compatible
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)
@@ -823,16 +965,19 @@ src/op06d/
   scope.py               scope decision logic (deny wins, fail closed)
   severity_mapping.json  bundled severity mapping: raise-only rules for common hardening findings and for web services served over HTTP without TLS, nuclei tag categories
   severity_mapping.py    loads and checks the severity mapping (fail closed: op06d run refuses to start without it)
+  target_health.json     bundled target health thresholds: when a target that degrades during a run is quarantined, and the watchdog's cadence
+  target_health.py       loads and checks the thresholds (fail closed) and reads the tools' health signals
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools
+  watchdog.py            the target health watchdog: when its rounds during a long action stop the tool
   writer_lock.py         one writer per output folder: the OS file lock on out/op06d.lock
 examples/
   demo_gate.py           the scope-check demo above
   engagement.yaml        example engagement file
   engagement-openvas.yaml  example engagement file with OpenVAS enabled
 scripts/
-  check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only, tini entrypoint
+  check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only, tini entrypoint, the host launcher
   check_repo_hygiene.py  repository hygiene guard (ticket keys, history and status wording in Markdown)
   generate_nuclei_write_method_exclusions.py   regenerates the write-method list on a template re-pin
   update_docker_requirements.py  regenerates the hash-pinned docker/ requirements from uv.lock

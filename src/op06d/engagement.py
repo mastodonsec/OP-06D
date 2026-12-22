@@ -24,6 +24,7 @@ from pydantic import (
     PrivateAttr,
     StringConstraints,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -298,6 +299,51 @@ class ToolCredential(_Frozen):
         return _check_source(v)
 
 
+class TargetHealthSettings(_Frozen):
+    """The engagement's ``target_health`` block: thresholds from
+    ``op06d/target_health.json`` (``op06d.target_health.THRESHOLDS``) set
+    stricter for this engagement. A value that would loosen one is refused."""
+
+    request_error_ratio: Any = None
+    request_errors_min: Any = None
+    time_limit_sent_ratio: Any = None
+    request_rate_ratio: Any = None
+    request_rate_min_seconds: Any = None
+    connection_failures_min_requests: Any = None
+    watchdog_start_seconds: Any = None
+    watchdog_interval_seconds: Any = None
+    watchdog_silent_rounds: Any = None
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _check_value(cls, v: object, info: Any) -> object:
+        from op06d.target_health import threshold_problem
+
+        if v is None:
+            raise ValueError("give a value or leave the key out")
+        problem = threshold_problem(info.field_name, v)
+        if problem:
+            raise ValueError(problem)
+        return v
+
+    @model_validator(mode="after")
+    def _stricter_only(self) -> TargetHealthSettings:
+        from op06d.target_health import TargetHealthError, load_target_health, loosening_text, looser
+
+        try:
+            base = load_target_health()
+        except TargetHealthError as exc:
+            raise ValueError(str(exc)) from None
+        for name, value in self.values().items():
+            if looser(name, value, base[name]):
+                raise ValueError(f"{name}: {loosening_text(name, value, base[name], base.file)}")
+        return self
+
+    def values(self) -> dict[str, float]:
+        """The thresholds this block sets."""
+        return {k: v for k, v in self.model_dump().items() if v is not None}
+
+
 def declared_credential_names() -> dict[str, str]:
     """The ``tool_credentials`` names the registered plugins accept, with the plugin that declares each."""
     from op06d.toolplugin import active_registry
@@ -321,6 +367,8 @@ class Engagement(_Frozen):
     # Settings for a plugin that takes them (ToolPlugin.check_options), by plugin
     # name. An opt-in plugin is built and planned only when it is named here.
     tool_options: dict[str, dict[str, Any]] | None = None
+    # Target health thresholds made stricter for this engagement (op06d.target_health).
+    target_health: TargetHealthSettings | None = None
     # The values, read at load (never in model_dump, repr or the audit log).
     _credentials: dict[str, Credential] = PrivateAttr(default_factory=dict)
     # tool_options as each plugin's check_options returned them.
@@ -385,7 +433,9 @@ class Engagement(_Frozen):
         return v
 
     @model_validator(mode="after")
-    def _read_tool_credentials(self) -> Engagement:
+    def _read_tool_credentials(self, info: ValidationInfo) -> Engagement:
+        if (info.context or {}).get("read_credentials", True) is False:
+            return self  # parse_engagement(read_credentials=False): facts about the file, no secret
         values: dict[str, Credential] = {}
         for name, entry in (self.tool_credentials or {}).items():
             try:
@@ -447,8 +497,10 @@ class Engagement(_Frozen):
         return self
 
 
-def parse_engagement(text: str) -> Engagement:
-    """Parse and validate engagement YAML text."""
+def parse_engagement(text: str, *, read_credentials: bool = True) -> Engagement:
+    """Parse and validate engagement YAML text. With ``read_credentials``
+    False the tool credentials' sources are validated but never read, so the
+    result holds no credential value (``op06d launch-info``)."""
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -456,7 +508,7 @@ def parse_engagement(text: str) -> Engagement:
     if not isinstance(data, dict):
         raise EngagementError("engagement file must be a YAML mapping")
     try:
-        return Engagement.model_validate(data)
+        return Engagement.model_validate(data, context={"read_credentials": read_credentials})
     except ValidationError as exc:
         raise EngagementError(_format_errors(exc)) from None
 

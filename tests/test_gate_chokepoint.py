@@ -88,9 +88,20 @@ SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     # The OpenVAS egress gateway (op06d egress-gateway) runs nft in its own
     # container, never in an OP-06D run, and reaches no target.
     "egress_service.py": {"_run_command": frozenset({"run", "TimeoutExpired"})},
+    # The host launcher runs on the Docker host, never in an OP-06D run (no
+    # module imports it: tests/test_host_launcher.py). It starts docker and
+    # lab/check_isolation.py, with argument lists, in three methods.
+    "host_launcher.py": {
+        "": frozenset({"CompletedProcess"}),  # a type alias
+        "Host.run": frozenset({"run", "PIPE", "DEVNULL", "TimeoutExpired"}),
+        "Host.stream": frozenset({"Popen", "PIPE", "DEVNULL"}),
+        "Host.attach": frozenset({"Popen", "TimeoutExpired"}),
+    },
 }
 # Modules outside the tool layer in SUBPROCESS_USE_ALLOWLIST: the egress services.
 EGRESS_SERVICE_MODULES = frozenset({"egress_service.py"})
+# The file op06d launcher prints for the Docker host.
+HOST_MODULES = frozenset({"host_launcher.py"})
 # What a plugin module may use from subprocess, anywhere in the module: it
 # starts processes through tools.run_subprocess and only catches its timeout.
 PLUGIN_SUBPROCESS_ATTRIBUTES = frozenset({"TimeoutExpired"})
@@ -153,6 +164,15 @@ NETWORK_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
         "interfaces": frozenset({"socket"}),         # the gateway's own addresses (SIOCGIFADDR)
         "add_local_route": frozenset({"socket"}),    # the gateway's stand-in pool route (rtnetlink)
     },
+    # health_probe.py is the target health probes: the confirmation probe's and
+    # the watchdog's TCP connect to a port the run saw open on a pinned address,
+    # and the watchdog's one HTTP HEAD there, sent only after the gate allowed
+    # them (GatedToolbox, scope, rate cap, audit).
+    "health_probe.py": {
+        "": frozenset({"socket", "ssl"}),             # the module-level imports
+        "tcp_connect": frozenset({"socket"}),         # one TCP connect to an IP literal
+        "http_head": frozenset({"socket", "ssl"}),    # one HEAD / to an IP literal, SNI from the action
+    },
 }
 
 # GatedToolbox methods that may read the tool registry without being
@@ -172,6 +192,8 @@ TOOLBOX_READ_ONLY = frozenset({
     "describe",  # read-only: builds the planner's tool list
     "redact",    # read-only: parameters as safe to log
     "preview",   # read-only: what execute would decide; no audit, rate slot, prompt or run
+    "quarantined",      # read-only: the addresses found degraded in this run
+    "all_quarantined",  # read-only: whether every in-scope address is quarantined
 })
 TOOLBOX_SURFACE = frozenset({TOOLBOX_EXECUTE}) | TOOLBOX_READ_ONLY
 TOOLBOX_DUNDERS = frozenset({"__init__"})
@@ -251,6 +273,7 @@ NETWORK_ANY_RECEIVER = frozenset({
 TOOL_HOOKS = frozenset({
     "parameter_schema", "validate_parameters", "risk_for", "destructive_for", "approval_reason",
     "refusal_for", "window_refusal", "describe", "check_available", "target_problem",
+    "health_signals",
 })
 ARGV_BUILDER_WORD = "argv"
 TOOL_RUN = "run"
@@ -1258,7 +1281,7 @@ def test_only_the_wrapper_layer_can_start_a_process():
 
 def test_process_allowlists_are_not_stale():
     modules = src_modules()
-    assert set(SUBPROCESS_USE_ALLOWLIST) == WRAPPER_LAYER | EGRESS_SERVICE_MODULES
+    assert set(SUBPROCESS_USE_ALLOWLIST) == WRAPPER_LAYER | EGRESS_SERVICE_MODULES | HOST_MODULES
     for filename, scopes in SUBPROCESS_USE_ALLOWLIST.items():
         attrs = {
             (n._scope, n.attr) for n in ast.walk(modules[filename])
@@ -1288,7 +1311,8 @@ def test_only_allowed_places_use_the_network():
 
 def test_network_allowlist_is_not_stale():
     modules = src_modules()
-    assert set(NETWORK_USE_ALLOWLIST) == {"llm.py", "resolve.py", "egress.py", "egress_service.py"}
+    assert set(NETWORK_USE_ALLOWLIST) == {"llm.py", "resolve.py", "egress.py", "egress_service.py",
+                                          "health_probe.py"}
     for filename, scopes in NETWORK_USE_ALLOWLIST.items():
         uses = network_uses(modules[filename])
         for scope, allowed in scopes.items():
@@ -1445,6 +1469,113 @@ def test_orchestrator_uses_the_toolbox_only_through_execute():
 def test_new_modules_are_where_the_chokepoint_scan_covers_them():
     assert (SRC / "llm.py").exists() and (SRC / "redaction.py").exists()
     assert not check_layout(SRC)
+
+
+# --- health_signals hooks are data only ----------------------------------------------
+
+DATA_ONLY = "data-only"
+HEALTH_HOOK = "health_signals"
+HEALTH_HELPERS_MODULE = "target_health.py"
+# Names a health_signals hook, and every function it reaches, may not use: files,
+# processes, the network, the environment, output, reflection and dynamic code.
+# The hook reads the result it is given and returns data.
+SIDE_EFFECT_NAMES = frozenset({
+    "open", "print", "input", "Path", "PurePath", "pathlib", "os", "sys", "io", "shutil", "tempfile",
+    "glob", "subprocess", "socket", "run_subprocess", "tool_environment", "getattr", "setattr", "delattr",
+    "vars", "exec", "eval", "compile", "__import__", "importlib", "globals",
+})
+SIDE_EFFECT_ATTRIBUTES = frozenset({
+    "read_text", "read_bytes", "write_text", "write_bytes", "open", "unlink", "mkdir", "rmdir", "touch",
+    "_runner", TOOL_RUN,
+})
+# Shipped plugins that read target health from their results.
+HEALTH_PLUGINS = frozenset({"nmap", "httpx", "ffuf", "nuclei"})
+
+
+def _health_roots(tree: ast.Module) -> set[str]:
+    """Functions a module offers as its health_signals hook: any function of that
+    name, and a name passed as ``health_signals=`` (the ToolPlugin field)."""
+    roots = {n.name for n in ast.walk(tree) if isinstance(n, _FUNCS) and n.name == HEALTH_HOOK}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg == HEALTH_HOOK and isinstance(node.value, ast.Name):
+            roots.add(node.value.id)
+    return roots
+
+
+def _reached_functions(tree: ast.Module, roots: set[str]) -> list[ast.AST]:
+    """The functions named in ``roots`` and every function of the module they
+    call by name (module functions) or through ``self`` (methods of their class)."""
+    functions = [n for n in ast.walk(tree) if isinstance(n, _FUNCS)]
+    module_level = {n.name: n for n in tree.body if isinstance(n, _FUNCS)}
+    seen: dict[int, ast.AST] = {}
+    todo = [n for n in functions if n.name in roots]
+    while todo:
+        fn = todo.pop()
+        if id(fn) in seen:
+            continue
+        seen[id(fn)] = fn
+        cls = fn._scope.split(".")[0] if fn._scope else ""  # type: ignore[attr-defined]
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Name) and node.id in module_level:
+                todo.append(module_level[node.id])
+            elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                  and node.value.id == "self"):
+                todo += [m for m in functions if m.name == node.attr and m._scope == cls]  # type: ignore[attr-defined]
+    return list(seen.values())
+
+
+def check_data_only(tree: ast.Module, filename: str, roots: set[str] | None = None) -> list[Violation]:
+    """A health_signals hook, and every function it reaches in its module, uses
+    no file, process, network, environment, output or reflection."""
+    found: list[Violation] = []
+    why = "a health_signals hook reads the result it is given and returns data"
+    for fn in _reached_functions(tree, _health_roots(tree) if roots is None else roots):
+        where = f"{fn._scope}.{fn.name}" if fn._scope else fn.name  # type: ignore[attr-defined]
+        for node in ast.walk(fn):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                found.append(Violation(filename, _line(node), DATA_ONLY, f"import in {where}: {why}"))
+            elif isinstance(node, ast.Name) and node.id in SIDE_EFFECT_NAMES:
+                found.append(Violation(filename, _line(node), DATA_ONLY, f"{node.id} in {where}: {why}"))
+            elif isinstance(node, ast.Attribute) and node.attr in SIDE_EFFECT_ATTRIBUTES:
+                found.append(Violation(filename, _line(node), DATA_ONLY, f".{node.attr} in {where}: {why}"))
+    return found
+
+
+def _health_helpers(tree: ast.Module) -> set[str]:
+    """Names a module imports from op06d.target_health."""
+    return {a.asname or a.name for n in tree.body if isinstance(n, ast.ImportFrom)
+            and n.module == f"op06d.{HEALTH_HELPERS_MODULE[:-3]}" for a in n.names}
+
+
+def test_health_signals_hooks_and_their_helpers_are_data_only():
+    modules = src_modules()
+    found: list[Violation] = []
+    hooked: set[str] = set()
+    helpers: set[str] = set()
+    for name, tree in modules.items():
+        if not is_plugin_module(name):
+            continue
+        if _health_roots(tree):
+            hooked.add(name.split("/")[-1][:-3])
+            helpers |= _health_helpers(tree)
+        found += check_data_only(tree, name)
+    found += check_data_only(modules[HEALTH_HELPERS_MODULE], HEALTH_HELPERS_MODULE, helpers)
+    assert not found, _report(found)
+    assert HEALTH_PLUGINS <= hooked, hooked
+    assert {"connection_state", "failed_connection"} <= helpers, helpers
+
+
+def test_fixture_plugin_health_signals_reading_a_file_is_caught():
+    tree = _fixture("plugin_health_signals_file.py")
+    details = _details(check_data_only(tree, _as_plugin("plugin_health_signals_file.py")), DATA_ONLY)
+    why = "a health_signals hook reads the result it is given and returns data"
+    assert sorted(details) == sorted([
+        f"Path in health_signals: {why}",
+        f".read_text in health_signals: {why}",
+        f"open in _last_status: {why}",
+        f"import in _last_status: {why}",
+        f"socket in _last_status: {why}",
+    ]), details
 
 
 # --- negative fixtures: each must make its check fail ---------------------------------
@@ -1772,7 +1903,7 @@ def _all_checks(tree: ast.Module, name: str) -> list[Violation]:
     found = check_process(tree, name) + check_wrapper_references(tree, name) + check_raw_tool_use(tree, name)
     found += check_network(tree, name) + check_tool_runner(tree, name)
     found += check_toolbox_use(tree, name)[0] + check_registry_binding(tree, name)
-    found += check_remote_references(tree, name)
+    found += check_remote_references(tree, name) + check_data_only(tree, name)
     if any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "REGISTRY_LOADER_SLOT"
                                              for t in n.targets) for n in tree.body):
         found += check_registry_loader_slot(_literal(tree, "REGISTRY_LOADER_SLOT"), name)

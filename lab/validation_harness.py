@@ -211,7 +211,7 @@ def classify_pytest(exit_code: int, output_tail: str) -> StepResult:
 # somewhere across the 7a set (the profile / option-specific ones).
 NMAP_EVERY = ("-oX", "--no-stylesheet", "-n", "--max-rate", "--host-timeout", "--")
 NMAP_SOMEWHERE = ("-sn", "-F", "-sV", "-p-", "-A", "-p", "--script=")
-NUCLEI_EVERY = ("-config", "-u", "-t", "-jsonl", "-silent", "-no-color", "-disable-update-check",
+NUCLEI_EVERY = ("-config", "-u", "-t", "-jsonl", "-no-color", "-disable-update-check",
                 "-rate-limit", "-c", "-bs", "-timeout", "-retries", "-disable-redirects",
                 "-stats", "-eid", "-no-interactsh", "-severity", "-tags", "-exclude-tags")
 HTTPX_EVERY = ("-config", "-u", "-p", "-allow", "-json", "-silent", "-no-color", "-no-stdin",

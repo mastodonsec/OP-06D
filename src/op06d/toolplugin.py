@@ -102,7 +102,10 @@ class LongRunning:
     run left behind (``op06d runs --close``) and says how it ended.
     ``poll_interval_s``: seconds between status polls. ``max_result_rows`` and
     ``max_result_bytes``: the results kept per action, at most (and by
-    default) ``op06d.remote.MAX_RESULT_ROWS`` and ``MAX_RESULT_BYTES``."""
+    default) ``op06d.remote.MAX_RESULT_ROWS`` and ``MAX_RESULT_BYTES``.
+    ``readiness(engagement)``: the service's own readiness check, run on its
+    own with no scan (``op06d preflight``): ``(op06d.remote.READY | NOT_READY |
+    CANNOT_ASK, lines)``; it only reads, and creates nothing on the service."""
 
     handle_factory: Callable[[Any, "RemoteRequest"], "RemoteHandle"]
     min_run_seconds: int
@@ -115,6 +118,7 @@ class LongRunning:
     poll_interval_s: float = 30.0
     max_result_rows: int | None = None
     max_result_bytes: int | None = None
+    readiness: Callable[[Any], tuple[str, list[str]]] | None = None
 
     def __post_init__(self) -> None:
         from op06d.remote import MAX_RESULT_BYTES, MAX_RESULT_ROWS, MIN_STOP_LEAD_S
@@ -217,7 +221,12 @@ class ToolPlugin:
     (the tool's packets leave only through the OpenVAS egress gateway,
     ``op06d.egress``: the toolbox refuses each action unless the gateway holds
     this run's allowlist and the egress check passed, and its refusals are
-    listed under ``<name>_not_run``; needs a long-running, opt-in plugin)."""
+    listed under ``<name>_not_run``; needs a long-running, opt-in plugin);
+    ``health_signals`` (``findings -> signals``: what one result of the tool
+    says about the target's health, as data, ``op06d.target_health``; the
+    toolbox calls it after every action that ran, ok or not, and decides from
+    the signals whether the address is suspect or degraded. Pure: no process,
+    network or file use)."""
 
     name: str
     plan_order: int
@@ -253,6 +262,7 @@ class ToolPlugin:
     opt_in: bool = False
     methodology: Callable[[list[Mapping[str, Any]], list[Any]], list[str]] | None = None
     egress_gateway: bool = False
+    health_signals: Callable[[Any], Sequence[Mapping[str, Any]]] | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.isidentifier():
