@@ -292,6 +292,9 @@ def test_preflight_passes_with_every_action_runnable_and_records_it(tmp_path):
                      f"sha256: {hashlib.sha256(path.read_bytes()).hexdigest()}", "window now: open"):
         assert expected in text
     assert "approvals the run will ask for: none" in events.text("plan")
+    assert events.text("plan").splitlines()[0] == (
+        "preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets, and the only file written is "
+        "preflight's own record in the output folder's launch/")
     record = json.loads(outcome.record_path.read_text(encoding="utf-8"))
     assert outcome.record_path.parent == tmp_path / "out" / "launch"
     assert record["verdict"] == PASS and record["engagement_file"]["sha256"] == hashlib.sha256(
@@ -612,6 +615,94 @@ def test_postflight_is_inconclusive_when_the_gateway_does_not_answer(tmp_path):
     fake.down = True
     outcome, events = _postflight(tmp_path, path, gateway=gateway)
     assert outcome.exit_code == 2 and outcome.result.stopped_at == "egress"
+
+
+def _every_file(root: Path) -> dict[str, str]:
+    return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob("*") if p.is_file()}
+
+
+def _drop_last_entry(log: Path) -> None:
+    log.write_bytes(b"".join(log.read_bytes().splitlines(keepends=True)[:-1]))
+
+
+COPY_CASES = {
+    "garbage": (lambda log: log.write_bytes(b"this is not an audit log\n"), FAIL, "audit_chain"),
+    "last entry removed": (_drop_last_entry, FAIL, "audit_hash"),
+    "missing": (lambda log: log.unlink(), FAIL, "audit_chain"),
+    "intact": (lambda log: None, PASS, None),
+}
+
+
+@pytest.mark.parametrize("case", list(COPY_CASES))
+def test_postflight_checks_the_copied_folder_it_is_given_not_the_original(tmp_path, case):
+    import shutil
+
+    path, out, summary = _closed_run(tmp_path)
+    copy = tmp_path / "client-copy"
+    shutil.copytree(out, copy)
+    original = _every_file(out)
+    change, verdict, stopped_at = COPY_CASES[case]
+    copied_log = copy / "audit" / summary.audit_log_path.name
+    change(copied_log)
+    outcome, events = _postflight(tmp_path, path, out=copy)
+    assert outcome.result.verdict == verdict and outcome.result.stopped_at == stopped_at, events
+    if case == "missing":
+        assert f"{copied_log} does not exist in this folder" in events.text("audit_chain")
+    if case == "intact":
+        assert str(copy / "audit") in events.text("audit_chain")
+        manifest = json.loads(Path(events.verdict("record")["data"]["manifest"]).read_text(encoding="utf-8"))
+        listed = {f["path"]: f["sha256"] for f in manifest["files"]}
+        assert listed[f"audit/{copied_log.name}"] == hashlib.sha256(copied_log.read_bytes()).hexdigest()
+    assert str(out) not in "\n".join(events.text(c) for c in ("audit_chain", "audit_hash")
+                                     if any(e.get("id") == c and e["event"] == "verdict" for e in events))
+    assert _every_file(out) == original  # the original folder is unchanged
+
+
+def _spanning_run(tmp_path, monkeypatch):
+    """A run whose entries span a recovery of the audit log: segments 1 and 2."""
+    from test_audit_integrity import _damage, _recover, _seg
+    from test_close_runs import _crashed_run, _db, _engagement
+
+    run_id = _crashed_run(tmp_path, monkeypatch)
+    _damage(_seg(tmp_path), "torn_last_line")
+    assert _recover(tmp_path) == 0
+    assert main(["runs", "--db", str(_db(tmp_path)), "--close", run_id, "--yes"]) == 0
+    with EvidenceStore.read_snapshot(_db(tmp_path)) as store:
+        assert len(store.get_run(run_id).audit_segments) == 2
+    return _engagement(tmp_path), tmp_path / "out", run_id, [_seg(tmp_path).name, _seg(tmp_path, 2).name]
+
+
+SPAN_CASES = {
+    "garbage in segment 1": (0, COPY_CASES["garbage"][0], FAIL, "audit_chain"),
+    "garbage in segment 2": (1, COPY_CASES["garbage"][0], FAIL, "audit_chain"),
+    "last entry removed from segment 2": (1, _drop_last_entry, FAIL, "audit_hash"),
+    "segment 1 missing": (0, COPY_CASES["missing"][0], FAIL, "audit_chain"),
+    "segment 2 missing": (1, COPY_CASES["missing"][0], FAIL, "audit_chain"),
+    "intact": (1, COPY_CASES["intact"][0], PASS, None),
+}
+
+
+@pytest.mark.parametrize("case", list(SPAN_CASES))
+def test_postflight_checks_every_segment_of_a_spanning_run_in_the_copy(tmp_path, monkeypatch, case, capsys):
+    import shutil
+
+    path, out, run_id, names = _spanning_run(tmp_path, monkeypatch)
+    capsys.readouterr()
+    assert _postflight(tmp_path, path, run_id=run_id)[0].exit_code == 0  # the original passes
+    copy = tmp_path / "client-copy"
+    shutil.copytree(out, copy)
+    original = _every_file(out)
+    which, change, verdict, stopped_at = SPAN_CASES[case]
+    target = copy / "audit" / names[which]
+    change(target)
+    outcome, events = _postflight(tmp_path, path, out=copy, run_id=run_id)
+    assert outcome.result.verdict == verdict and outcome.result.stopped_at == stopped_at, events
+    if "missing" in case:
+        assert f"{target} does not exist in this folder" in events.text("audit_chain")
+    if case == "intact":
+        assert all(f"{n}: sha256" in events.text("audit_hash") for n in names)
+    assert _every_file(out) == original  # the original folder is unchanged
 
 
 def test_postflight_without_an_output_folder_saves_no_record(tmp_path):

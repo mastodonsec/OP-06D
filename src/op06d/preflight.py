@@ -315,9 +315,10 @@ def _summary(p: Preflight) -> str:
             f"{c[PREVIEW_DENIED]} denied at the gate")
 
 
-def render_preflight(p: Preflight, *, run: bool = False) -> list[str]:
-    """The preview as console lines: ``op06d plan``'s, or with ``run`` the run
-    brief's (the same lines; only the first and the closing ones differ)."""
+def render_preflight(p: Preflight, *, run: bool = False, launch: bool = False) -> list[str]:
+    """The preview as console lines: ``op06d plan``'s, with ``run`` the run
+    brief's, or with ``launch`` ``op06d preflight``'s plan check (the same
+    lines; only the first and the closing ones differ)."""
     eng = p.engagement
     i = p.intensity
     lines = []
@@ -325,6 +326,11 @@ def render_preflight(p: Preflight, *, run: bool = False) -> list[str]:
     if run:
         lines.append(f"brief: {name}, {p.planner} planner; nothing has been sent to the targets yet"
                      + ("" if p.planner == "fixed" else " and the model has not been called"))
+    elif launch:
+        lines.append(f"preflight: {name}, {p.planner} planner; "
+                     + ("" if p.planner == "fixed" else "the model is not called, ")
+                     + "nothing is sent to the targets, and the only file written is preflight's own "
+                     "record in the output folder's launch/")
     elif p.planner == "fixed":
         lines.append(f"preflight: {name}, fixed planner; nothing is sent to the "
                      "targets and nothing is written")

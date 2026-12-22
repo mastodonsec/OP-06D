@@ -585,7 +585,7 @@ preflight: 5 checks, in order; the first that is not PASS stops the sequence
 [4/5] egress: not applicable: no tool in the plan uses the egress gateway
 [5/5] plan: the plan: what the run would do
   PASS
-  preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
+  preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets, and the only file written is preflight's own record in the output folder's launch/
   ...
   8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
   op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
@@ -1887,6 +1887,13 @@ store through a private copy. It holds the writer lock while it runs, and saves 
 events as `out/launch/<engagement>.postflight.<time>.json`. The exit codes and
 `--json` are those of `op06d preflight`. It sends nothing over the network: the only
 thing it may ask is the egress gateway's status, on its socket.
+
+Postflight checks the folder it is given and nothing else. It reads every audit
+segment from that folder's `audit/`, by the file name the evidence store records,
+never from the path the store records, and a segment missing there is FAIL naming
+the path it expected. So it can also be run on the copy of `out` handed to the
+client, to show that the copy is the record the run left; the original folder is not
+read.
 
 It needs the engagement file and `out` (read-write, for the manifest and the record).
 bash (Linux):

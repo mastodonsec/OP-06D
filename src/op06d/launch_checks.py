@@ -55,7 +55,6 @@ from op06d.cli import (
     DEFAULT_LLM_LIMITS,
     OutputDirectoryError,
     PlannerPolicyError,
-    _audit_log_of,
     _close_command,
     _egress_tools,
     _segment_lines,
@@ -435,7 +434,7 @@ def preflight_checks(opts: PreflightOptions, state: dict[str, Any]) -> list[Chec
         if not same:
             return Verdict.failed(["the engagement file changed while preflight ran"],
                                   ["run preflight again on the engagement file the run will use"])
-        lines = list(render_preflight(p))
+        lines = list(render_preflight(p, launch=True))
         if p.planner != "fixed":
             lines.append("the planner settings validate; the actions are chosen by the model at run time, "
                          "and each is decided when it is proposed")
@@ -616,6 +615,15 @@ def postflight_checks(opts: PostflightOptions, state: dict[str, Any]) -> list[Ch
     def run() -> RunRow:
         return state["run"]
 
+    def _in_out(recorded: str | None) -> Path | None:
+        """The audit segment ``recorded`` names, in this --out's audit folder:
+        by its file name only, never the path the store recorded (which may be
+        another copy of the folder)."""
+        if not recorded:
+            return None
+        name = Path(recorded.replace("\\", "/")).name
+        return out / "audit" / name if name else None
+
     # 1 ---------------------------------------------------------------------------------
     def check_run() -> Verdict:
         failed = _load_engagement_check(path, state)
@@ -669,10 +677,18 @@ def postflight_checks(opts: PostflightOptions, state: dict[str, Any]) -> list[Ch
     # 2 ---------------------------------------------------------------------------------
     def check_chain() -> Verdict:
         r = run()
-        log_path = _audit_log_of(r.audit_log_path, db)
+        log_path = _in_out(r.audit_log_path)
         if log_path is None:
             return Verdict.failed([f"run {r.run_id} records no audit log"],
                                   ["keep this folder as evidence: the run's liability record is missing"])
+        recorded = [log_path, *(p for p in (_in_out(str(s.get("path") or "")) for s in r.audit_segments)
+                                if p is not None)]
+        missing = [p for p in dict.fromkeys(recorded) if not p.is_file()]
+        if missing:
+            return Verdict.failed([f"the run's audit log segment {p} does not exist in this folder" for p in missing],
+                                  ["postflight checks only the folder it is given: copy the run's whole audit "
+                                   "folder into it, or give the --out the run wrote to"],
+                                  missing=[str(p) for p in missing])
         try:
             log = inspect_log(log_path)
         except AuditError as exc:
@@ -701,10 +717,11 @@ def postflight_checks(opts: PostflightOptions, state: dict[str, Any]) -> list[Ch
         checked = []
         for i, (recorded, sha) in enumerate(stored):
             last = i == len(stored) - 1
-            local = _audit_log_of(recorded, db) or Path(recorded)
-            seg = by_name.get(local.name)
-            if seg is None or not local.is_file():
-                failed.append(f"{local.name}: the segment the run's hash names does not exist")
+            local = _in_out(recorded)
+            seg = by_name.get(local.name) if local is not None else None
+            if local is None or seg is None or seg.path != local or not local.is_file():
+                failed.append(f"{local or recorded}: the segment the run's hash names does not exist in this "
+                              "folder")
                 continue
             checked.append({"segment": seg.path.name, "stored": sha, "now": seg.sha256})
             if seg.sha256 == sha:
