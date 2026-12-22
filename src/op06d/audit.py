@@ -137,6 +137,19 @@ EVENT_FINDING_ADJUSTED = "finding_adjusted"
 EVENT_FINDING_RERECORDED = "finding_rerecorded"
 # ``op06d audit recover``: the first entry of a new segment, started beside a damaged one.
 EVENT_LOG_RECOVERED = "log_recovered"
+# Target health (op06d.target_health), after the action whose results showed it: an
+# address quarantined as degraded for the rest of the run, or suspect after a soft signal
+# a confirmation probe found answered. The address, the signals, the thresholds file
+# (name, version, SHA-256, values), the probe and its results, and the action (tool,
+# target, iteration, action_executed seq).
+EVENT_TARGET_DEGRADED = "target_degraded"
+EVENT_TARGET_SUSPECT = "target_suspect"
+# The watchdog (op06d.watchdog), while an action runs: one round of probes of its
+# pinned address (after the round's gate_decision), with each result and the
+# round's verdict; and, when its rounds called for it, the stop of the action
+# (before its action_executed), with the rounds that led to it.
+EVENT_WATCHDOG_ROUND = "watchdog_round"
+EVENT_WATCHDOG_STOP = "watchdog_stop"
 
 # Kinds of damage, as a refusal and log_recovered name them.
 DAMAGE_TORN = "torn_last_line"

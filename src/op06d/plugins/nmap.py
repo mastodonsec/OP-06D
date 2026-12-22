@@ -23,6 +23,7 @@ from op06d.normalize import (
 )
 from op06d.report import CLEARTEXT_HTTP_TITLE, NOT_RECORDED
 from op06d.severity_mapping import SeverityMappingError, port_list
+from op06d.target_health import KIND_HOST, KIND_PORT
 from op06d.toolplugin import PER_ADDRESS, PlanStep, ToolPlugin
 
 NAME = "nmap"
@@ -151,6 +152,40 @@ def severity_rule(entry: dict, where: str, common: dict) -> SeverityRule:
     return SeverityRule(**common, condition=condition, ports=ports, excluded_ports=excluded,
                         severity=Severity(entry["severity"]))
 
+# An nmap port state, as the TCP state target health compares with what this run saw before.
+_PORT_STATES = {"open": "open", "closed": "refused", "filtered": "silent"}
+
+
+def health_signals(findings: object) -> list[dict[str, Any]]:
+    """What one nmap result says about each scanned host (``ToolPlugin.health_signals``):
+    a host that did not answer is unresponsive; each TCP port nmap reported
+    open, closed (refused) or filtered (silent). A host skipped at
+    --host-timeout says nothing. Pure: reads the parsed result only."""
+    if not isinstance(findings, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    hosts = findings.get("hosts") if isinstance(findings.get("hosts"), list) else []
+    for host in hosts:
+        if not isinstance(host, dict) or host.get("timed_out"):
+            continue
+        addresses = [a.get("address") for a in host.get("addresses") or []
+                     if isinstance(a, dict) and a.get("type") in ("ipv4", "ipv6") and a.get("address")]
+        if not addresses:
+            continue
+        address = str(addresses[0])
+        if host.get("status") != "up":
+            out.append({"kind": KIND_HOST, "address": address, "detail": f"nmap: host {host.get('status')}"})
+            continue
+        for p in host.get("ports") or []:
+            state = _PORT_STATES.get(p.get("state")) if isinstance(p, dict) and p.get("protocol") == "tcp" else None
+            if state is not None and isinstance(p.get("port"), int):
+                out.append({"kind": KIND_PORT, "address": address, "port": p["port"], "state": state,
+                            "detail": f"nmap: {p.get('state')} ({p.get('reason') or 'no reason given'})"})
+    error = findings.get("error")
+    if not hosts and isinstance(error, dict) and error.get("code") == "host_unreachable":
+        out.append({"kind": KIND_HOST, "detail": f"nmap: {error.get('message') or 'no host responded'}"})
+    return out
+
 
 PLUGIN = ToolPlugin(
     name=NAME,
@@ -173,4 +208,5 @@ PLUGIN = ToolPlugin(
     severity_rule_keys=RULE_KEYS,
     severity_rule=severity_rule,
     decline_examples="more ports, the aggressive profile, intrusive scripts",
+    health_signals=health_signals,
 )

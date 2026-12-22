@@ -33,6 +33,9 @@ process registered with ``tracking`` inside it, through the same
 terminate-then-kill path as an operator stop, and a process started after that
 is stopped at once. It works with or without a stop controller. Unlike a
 stop, it raises nothing: ``fired`` tells the toolbox the action was cut off.
+The toolbox's watchdog (``op06d.watchdog``) stops a local tool the same way,
+through ``DeadlineGuard.stop("watchdog")``; ``cause`` says which stop came
+first.
 """
 
 from __future__ import annotations
@@ -58,6 +61,9 @@ TERMINATE_GRACE_S = 3.0
 # A tool's time budget ends this long before its deadline, so the
 # terminate-then-kill stop finishes by it (op06d.tools).
 DEADLINE_STOP_LEAD_S = TERMINATE_GRACE_S
+# DeadlineGuard.cause: the action's deadline, or the watchdog (op06d.watchdog).
+DEADLINE = "deadline"
+WATCHDOG = "watchdog"
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
@@ -236,11 +242,14 @@ class DeadlineGuard:
     def __init__(self, seconds: float, *, grace: float = TERMINATE_GRACE_S) -> None:
         self.grace = grace
         self.fired = False
+        # What stopped the action: "deadline", or another cause ``stop`` named (the watchdog).
+        self.cause: str | None = None
         self._lock = threading.Lock()
         self._procs: set[Process] = set()
         self._timer: threading.Timer | None = None
         if seconds <= 0:
             self.fired = True
+            self.cause = DEADLINE
         else:
             self._timer = threading.Timer(seconds, self.fire)
             self._timer.daemon = True
@@ -248,7 +257,14 @@ class DeadlineGuard:
 
     def fire(self) -> None:
         """The time is up: stop every tracked process."""
+        self.stop(DEADLINE)
+
+    def stop(self, cause: str) -> None:
+        """Stop every tracked process now, as the deadline does, for ``cause``
+        (the first cause wins). A process started after it is stopped at once."""
         with self._lock:
+            if self.cause is None:
+                self.cause = cause
             self.fired = True
             procs = list(self._procs)
         for proc in procs:

@@ -370,6 +370,10 @@ PowerShell 7 or bash / zsh:
 uv run python lab/check_isolation.py --with-internet-control
 ```
 
+The host launcher with `--lab`
+([lab/README.md, step 6](README.md#with-the-host-launcher)) runs this check itself,
+before preflight, and stops when it is not PASS.
+
 `pwsh -File lab\check_isolation.ps1 -WithInternetControl` is a thin wrapper
 around it (same exit code). The expected services are
 read from `lab/docker-compose.yml` (`docker compose config --services`).
@@ -1028,18 +1032,24 @@ in order: 9a to 9d bring Greenbone up with the overlays and set gvmd's
 password (9b pulls with the upstream tags and freezes the feed on this host the
 first time, then every Greenbone command uses `feed-pin.local.yaml`); 9e is the isolation gate (`--greenbone`, PASS only); 9f waits for
 readiness; 9g shows the out-of-scope refusal and the refusal without
-`allow_uncapped`; 9h runs
-`lab/engagement-openvas.yaml`; 9i reads the report; 9j tears Greenbone down.
+`allow_uncapped`; 9h runs `op06d preflight` and then
+`lab/engagement-openvas.yaml`; 9i reads the report and runs `op06d postflight`, and
+shows the host launcher's one command for 9e, 9h and 9i; 9j
+tears Greenbone down. 9k, optional, runs the host launcher in engagement mode against a
+stand-in: the product image and overlay, with the lab as the outside network.
 
 **How to read it.** 9e ends with `RESULT: PASS`; 9f ends with
 `READY - OpenVAS can scan`; 9g ends with `RESULT: PASS` and shows four scope
 refusals and one `uncapped_not_authorized` refusal, with no GMP session opened;
+9h's preflight ends with `result: PASS (exit 0)`, its `openvas` check READY and its
+`egress` check showing no list held;
 9h's plan shows the OpenVAS action `allowed; pre-approved by the engagement ...`,
 the run asks only EXIT / RUN NOW, it completes with the OpenVAS action executed
 (a `pre_approved` audit entry, no `approval` entry), the brief's
 `egress check: PASS` and the action's in-scope egress check `PASS`, and its report and audit log
 hold what 9i lists, including the scan
-config's full name (`OP-06D active v2 <short hash>`) and id. If the OpenVAS
+config's full name (`OP-06D active v2 <short hash>`) and id; 9i's postflight ends
+with `result: PASS (exit 0)`, its `egress` check showing the list cleared. If the OpenVAS
 action fails, the report's `openvas_not_run` entry and the `action_executed`
 audit entry carry gvmd's answer. What OpenVAS should
 find on DVWA: [PLANTED_VULNS.md, 3c](PLANTED_VULNS.md#3c-openvas-opt-in).

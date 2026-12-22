@@ -26,6 +26,15 @@ pool, the gateway's inside and outside addresses and the host's address
 (the outside leg's default gateway, or ``--host-address``). A list is
 replaced only by the run that loaded it, or after it expired.
 
+Three named counters (``COUNTERS``) count packets and decide nothing, with and
+without a list: ``control``, from the inside network to the gateway's inside
+address or the stand-in pool; ``arrived``, from the inside network to a
+documentation range (``DOCUMENTATION_NETS``); ``left``, to such a range out of
+the outside leg. ``status`` reports them with the ruleset's ``generation``, a
+number that changes each time a ruleset is applied, because that sets the
+counters back to 0. Counters that cannot be read are ``null``, with
+``counters_error``; the rest of the status stands.
+
 **Probe** (``op06d egress-probe``). Shares ospd-openvas's network namespace,
 with no capability. On ``probe`` it makes one TCP connect and answers
 ``connected``, ``reset``, ``rejected`` (ICMP prohibited or unreachable, no
@@ -41,7 +50,9 @@ from __future__ import annotations
 
 import errno
 import ipaddress
+import json
 import os
+import secrets
 import socket
 import struct
 import subprocess
@@ -70,7 +81,10 @@ TABLE6 = "op06d_egress6"
 SOCKET_MODE = 0o666  # the volume is mounted only by the gateway, the probe and the OP-06D container
 COMMAND_TIMEOUT_S = 10.0
 MAX_EXPIRY_DAYS = 31
+COUNTER_TIMEOUT_S = 3.0  # well within a client's wait for the answer (egress.SOCKET_TIMEOUT_S)
 NFT = "/usr/sbin/nft"
+COUNTERS = ("control", "arrived", "left")
+DOCUMENTATION_NETS = ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")  # RFC 5737
 PROC_NET_ROUTE = "/proc/net/route"
 SIOCGIFADDR = 0x8915
 RTF_GATEWAY = 0x2
@@ -100,12 +114,18 @@ def _ifname(name: str) -> str:
     return name
 
 
-def ruleset(inside_if: str, outside_if: str, inside_net: str, mapping: Mapping[str, str]) -> str:
+def ruleset(inside_if: str, outside_if: str, inside_net: str, mapping: Mapping[str, str], *,
+            inside_address: str, stand_ins: str) -> str:
     """The whole nftables ruleset for a mapping of stand-in: real address
     (empty: deny all), as ``nft -f`` input. It replaces the gateway's tables
-    in one transaction."""
+    in one transaction. The ``count_in`` and ``count_out`` chains only count:
+    ``count_in`` runs before the DNAT, and ``count_out`` is a filter chain
+    because a nat chain sees only a flow's first packet."""
     inside_if, outside_if = _ifname(inside_if), _ifname(outside_if)
     net = str(ipaddress.IPv4Network(inside_net))
+    own = f"{ipaddress.IPv4Address(inside_address)}, {ipaddress.IPv4Network(stand_ins)}"
+    documentation = ", ".join(DOCUMENTATION_NETS)
+    counters = "".join(f"\tcounter {name} {{\n\t}}\n" for name in COUNTERS)
     pairs = canonical_mapping(mapping)
     map_elements = (f"\n\t\telements = {{ {', '.join(f'{s} : {r}' for s, r in pairs)} }}" if pairs else "")
     reals = sorted((r for _, r in pairs), key=lambda a: int(ipaddress.IPv4Address(a)))
@@ -115,11 +135,20 @@ delete table ip {TABLE}
 table ip6 {TABLE6}
 delete table ip6 {TABLE6}
 table ip {TABLE} {{
-	map stand_ins {{
+{counters}	map stand_ins {{
 		type ipv4_addr : ipv4_addr{map_elements}
 	}}
 	set allowed {{
 		type ipv4_addr{set_elements}
+	}}
+	chain count_in {{
+		type filter hook prerouting priority raw; policy accept;
+		iifname "{inside_if}" ip daddr {{ {own} }} counter name "control"
+		iifname "{inside_if}" ip daddr {{ {documentation} }} counter name "arrived"
+	}}
+	chain count_out {{
+		type filter hook postrouting priority filter; policy accept;
+		oifname "{outside_if}" ip daddr {{ {documentation} }} counter name "left"
 	}}
 	chain prerouting {{
 		type nat hook prerouting priority dstnat; policy accept;
@@ -194,28 +223,47 @@ def check_layout(inside_net: str, stand_ins: str, inside_address: str, outside_a
 
 class Gateway:
     """The gateway's list and ruleset. ``apply(text)`` loads a ruleset and
-    raises on failure; ``handle`` answers one request. Not thread-safe on its
+    raises on failure; ``read_counters()`` returns the packets of each of
+    ``COUNTERS`` or raises; ``handle`` answers one request. Not thread-safe on its
     own: ``serve`` handles one request at a time and ``expire`` takes the
     same lock."""
 
     def __init__(self, *, inside_if: str, outside_if: str, inside_net: str, stand_ins: str,
                  inside_address: str, outside_address: str, host_address: str | None,
-                 apply: Callable[[str], None], clock: Callable[[], datetime] = _utcnow) -> None:
+                 apply: Callable[[str], None], read_counters: Callable[[], Mapping[str, int]],
+                 clock: Callable[[], datetime] = _utcnow) -> None:
         check_layout(inside_net, stand_ins, inside_address, outside_address)
         self.inside_if, self.outside_if, self.inside_net = inside_if, outside_if, inside_net
         self.stand_ins = str(ipaddress.IPv4Network(stand_ins))
         self.inside_address, self.outside_address = inside_address, outside_address
         self.host_address = host_address
-        self._apply, self._clock = apply, clock
+        self._apply, self._read_counters, self._clock = apply, read_counters, clock
+        self.generation = 0
         self.lock = threading.Lock()
         self.run_id: str | None = None
         self.mapping: dict[str, str] = {}
         self.expires: datetime | None = None
 
+    def _apply_ruleset(self, mapping: Mapping[str, str]) -> None:
+        # Random, not a count: a restarted gateway must not repeat a number. Changed before the
+        # ruleset is applied, so an apply that fails part way never leaves the old number.
+        self.generation = secrets.randbits(48)
+        self._apply(ruleset(self.inside_if, self.outside_if, self.inside_net, mapping,
+                            inside_address=self.inside_address, stand_ins=self.stand_ins))
+
     def deny_all(self) -> None:
         """Empty the list and apply the deny-all ruleset."""
         self.run_id, self.mapping, self.expires = None, {}, None
-        self._apply(ruleset(self.inside_if, self.outside_if, self.inside_net, {}))
+        self._apply_ruleset({})
+
+    def _counters(self) -> dict[str, Any]:
+        """The counters for ``status``. A failure is reported, never raised:
+        raising would make ``handle`` deny all."""
+        try:
+            read = self._read_counters()
+            return {"counters": {name: int(read[name]) for name in COUNTERS}}
+        except Exception as exc:
+            return {"counters": None, "counters_error": f"{type(exc).__name__}: {exc}"[:300]}
 
     def status(self) -> dict[str, Any]:
         return {"ok": True, "run_id": self.run_id,
@@ -223,7 +271,7 @@ class Gateway:
                 "expires": self.expires.isoformat() if self.expires else None, "count": len(self.mapping),
                 "inside_net": self.inside_net, "stand_ins": self.stand_ins,
                 "inside_address": self.inside_address, "outside_address": self.outside_address,
-                "host_address": self.host_address}
+                "host_address": self.host_address, "generation": self.generation, **self._counters()}
 
     def expire(self) -> bool:
         """Clear the list once its expiry has passed. True when it did."""
@@ -280,7 +328,7 @@ class Gateway:
                 return _error(f"busy: run {self.run_id}'s list is active until {self.expires.isoformat()}"
                               if self.expires else f"busy: run {self.run_id}'s list is active")
             try:
-                self._apply(ruleset(self.inside_if, self.outside_if, self.inside_net, mapping))
+                self._apply_ruleset(mapping)
             except Exception as exc:
                 self.deny_all()
                 return _error(f"the ruleset could not be applied ({exc}); the gateway denies all")
@@ -361,10 +409,10 @@ class Prober:
 
 # --- the gateway container's own network ---------------------------------------------------
 
-def _run_command(argv: list[str], stdin: str = "") -> str:
+def _run_command(argv: list[str], stdin: str = "", timeout: float = COMMAND_TIMEOUT_S) -> str:
     """Run ``nft``; its stdout, or ``RuntimeError`` with its stderr."""
     try:
-        done = subprocess.run(argv, input=stdin.encode("utf-8"), capture_output=True, timeout=COMMAND_TIMEOUT_S,
+        done = subprocess.run(argv, input=stdin.encode("utf-8"), capture_output=True, timeout=timeout,
                               env=_ENV, shell=False, check=False)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{argv[0]} timed out") from None
@@ -375,6 +423,22 @@ def _run_command(argv: list[str], stdin: str = "") -> str:
 
 def nft_apply(text: str) -> None:
     _run_command([NFT, "-f", "-"], text)
+
+
+def parse_counters(text: str) -> dict[str, int]:
+    """The packets of each of ``COUNTERS``, from ``nft --json list counters``;
+    ``ValueError`` or ``KeyError`` when one is missing."""
+    found = {c["name"]: c["packets"] for c in (item.get("counter") for item in json.loads(text)["nftables"])
+             if c and c.get("family") == "ip" and c.get("table") == TABLE}
+    out = {name: found[name] for name in COUNTERS}
+    if not all(type(n) is int and n >= 0 for n in out.values()):
+        raise ValueError("a counter is not a number of packets")
+    return out
+
+
+def nft_counters() -> dict[str, int]:
+    return parse_counters(_run_command([NFT, "--json", "list", "counters", "table", "ip", TABLE],
+                                       timeout=COUNTER_TIMEOUT_S))
 
 
 def interfaces() -> list[tuple[str, str]]:
@@ -509,7 +573,7 @@ def run_gateway(*, socket_path: str, inside: str, stand_ins: str, host_address: 
             host_address = default_gateway(routes.read())
     gateway = Gateway(inside_if=inside_if, outside_if=outside_if, inside_net=inside, stand_ins=stand_ins,
                       inside_address=inside_address, outside_address=outside_address,
-                      host_address=host_address, apply=nft_apply)
+                      host_address=host_address, apply=nft_apply, read_counters=nft_counters)
     gateway.deny_all()
     add_local_route(gateway.stand_ins)
     _say(f"egress gateway: inside {inside_if} {inside_address} ({inside}), stand-ins {gateway.stand_ins}, "

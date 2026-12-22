@@ -59,26 +59,30 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
+# The host launcher holds the Docker-side layout checks both use; it is standard library only.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
+from op06d.host_launcher import (  # noqa: E402
+    EGRESS_GATEWAY,
+    EGRESS_INSIDE,
+    GREENBONE_PROJECT,
+    GREENBONE_SCANNER,
+    GREENBONE_SCANNER_IP,
+    GREENBONE_SERVICES,
+    INHIBIT_IPV4,
+    egress_layout_checks,
+    out_lines,
+    port_and_mode_checks,
+    running_services,
+)
+
 DEFAULT_COMPOSE = "lab/docker-compose.yml"
 DEFAULT_PROJECT = "rc-lab"
 CONTROL_IMAGE = "op06d-lab-scanner:nmap-7.93-httpx-1.13.1-ffuf-2.3.0-nuclei-3.11.1-templates-10.5.1"
 CONTROL_URL = "https://example.com"
 SCANNER_SERVICE = "scanner"
 IN_SCANNER_SCRIPT = "/lab/check_isolation.sh"
-INHIBIT_IPV4 = "com.docker.network.bridge.inhibit_ipv4"
-
-GREENBONE_PROJECT = "greenbone-community-edition"
-GREENBONE_SCANNER = "ospd-openvas"
-GREENBONE_SCANNER_IP = "172.31.78.3"
-GREENBONE_GVMD = "gvmd"
-EGRESS_GATEWAY = "op06d-egress-gateway"
 EGRESS_GATEWAY_LAB_IP = "172.31.77.30"
-EGRESS_GATEWAY_INSIDE_IP = "172.31.78.2"
-EGRESS_PROBE = "op06d-egress-probe"
-EGRESS_INSIDE = "op06d-egress-inside"
-GREENBONE_SERVICES = (GREENBONE_SCANNER, GREENBONE_GVMD, EGRESS_GATEWAY, EGRESS_PROBE)
 GREENBONE_PROBE = pathlib.Path(__file__).resolve().parent / "greenbone" / "isolation_probe.py"
-IPV6_OFF = ("net.ipv6.conf.all.disable_ipv6", "net.ipv6.conf.default.disable_ipv6")
 
 EXIT_PASS, EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_NOT_RUN = 0, 1, 2, 3
 
@@ -134,10 +138,6 @@ def _compose(compose: str, project: str, *args: str) -> list[str]:
     return ["docker", "compose", "-p", project, "-f", compose, *args]
 
 
-def _out_lines(cp: subprocess.CompletedProcess) -> list[str]:
-    return [ln.strip() for ln in (cp.stdout or "").splitlines() if ln.strip()]
-
-
 def _not_run(report: Report, msg: str, hint: str) -> Report:
     report.say(f"RESULT: NOT RUN - {msg}")
     report.say("Nothing was checked. This is neither a PASS nor an isolation FAIL.")
@@ -169,26 +169,12 @@ def _finish(report: Report, compose: str) -> Report:
 def expected_services(compose: str, project: str, run: Runner) -> tuple[list[str] | None, str]:
     """The services the compose file declares, in its order, or (None, reason)."""
     cp = run(_compose(compose, project, "config", "--services"), 60)
-    services = _out_lines(cp)
+    services = out_lines(cp)
     if cp.returncode != 0:
         return None, f"docker compose config --services failed (exit {cp.returncode}): {(cp.stderr or '').strip()[:300]}"
     if not services:
         return None, "docker compose config --services listed no services"
     return services, ""
-
-
-def running_services(project: str, run: Runner) -> dict[str, str]:
-    """service -> container name, for this project's running containers."""
-    cp = run(["docker", "ps", "--filter", f"label=com.docker.compose.project={project}",
-              "--filter", "status=running",
-              "--format", '{{.Label "com.docker.compose.service"}} {{.Names}}'], 60)
-    found: dict[str, str] = {}
-    if cp.returncode != 0:
-        return found
-    for line in _out_lines(cp):
-        svc, _, name = line.partition(" ")
-        found[svc] = name.strip()
-    return found
 
 
 def host_checks(report: Report, network: str, expected: list[str], running: dict[str, str], run: Runner,
@@ -250,146 +236,15 @@ def host_checks(report: Report, network: str, expected: list[str], running: dict
             report.fail(f"{c} is attached to: {nets} (must be only {network}"
                         + (f" and {other}" if other else "") + ")")
 
-        cp = run(["docker", "inspect", c, "--format", "{{json .NetworkSettings.Ports}}"], 60)
-        raw = (cp.stdout or "").strip()
-        try:
-            ports = json.loads(raw) if cp.returncode == 0 else None
-            published = [p for p, bindings in (ports or {}).items() if bindings]
-            readable = cp.returncode == 0 and isinstance(ports, (dict, type(None)))
-        except (ValueError, AttributeError):
-            published, readable = [], False
-        if not readable:
-            report.fail(f"{c}: could not read its port bindings ({raw[:200] or cp.stderr.strip()[:200]})")
-        elif published:
-            report.fail(f"{c} publishes ports to the host: {raw}")
-        else:
-            report.ok(f"{c} publishes no ports to the host")
-
-        cp = run(["docker", "inspect", c, "--format",
-                  "{{.HostConfig.NetworkMode}} privileged={{.HostConfig.Privileged}}"], 60)
-        mode = (cp.stdout or "").strip()
-        if cp.returncode != 0 or " privileged=" not in mode:
-            report.fail(f"{c}: could not read its network mode / privilege ({mode or cp.stderr.strip()[:200]})")
-        elif mode.startswith("host ") or mode.endswith("privileged=true"):
-            report.fail(f"{c} uses unsafe settings: {mode}")
-        else:
-            report.ok(f"{c} network mode / privilege OK ({mode})")
-
-
-def _inspect(run: Runner, target: list[str], fmt: str) -> str | None:
-    cp = run(["docker", *target, "--format", fmt], 60)
-    return (cp.stdout or "").strip() if cp.returncode == 0 else None
-
-
-def _json(text: str | None) -> object:
-    try:
-        return json.loads(text or "null")
-    except ValueError:
-        return None
-
-
-def _ipv6_off(report: Report, name: str, run: Runner) -> None:
-    sysctls = _json(_inspect(run, ["inspect", name], "{{json .HostConfig.Sysctls}}"))
-    if isinstance(sysctls, dict) and all(str(sysctls.get(k)) == "1" for k in IPV6_OFF):
-        report.ok(f"{name} disables IPv6 in its network namespace")
-    else:
-        report.fail(f"{name} does not disable IPv6 ({', '.join(IPV6_OFF)} must be 1; got {sysctls!r})")
-
-
-def _added_capabilities(run: Runner, name: str) -> list[str] | None:
-    caps = _json(_inspect(run, ["inspect", name], "{{json .HostConfig.CapAdd}}"))
-    if caps is None:
-        return []
-    if not isinstance(caps, list):
-        return None
-    return sorted(str(c).upper().removeprefix("CAP_") for c in caps)
+        port_and_mode_checks(report, c, run)
 
 
 def greenbone_checks(report: Report, network: str, stack: dict[str, str], run: Runner) -> None:
-    """The egress layout: ospd-openvas only on the internal network with the
-    gateway, the gateway on that network and the lab network, the probe in
-    ospd-openvas's namespace, gvmd on no network."""
-    ospd, gvmd = stack[GREENBONE_SCANNER], stack[GREENBONE_GVMD]
-    gateway, probe = stack[EGRESS_GATEWAY], stack[EGRESS_PROBE]
+    """The egress layout (``op06d.host_launcher.egress_layout_checks``), with
+    the lab network as the gateway's outside leg."""
     report.say("")
     report.say("=== A2. Greenbone behind the OP-06D egress gateway (gvmd on no network) =======")
-
-    # the inside network: internal, no IPv6, no address on its bridge, two members
-    state = _inspect(run, ["network", "inspect", EGRESS_INSIDE], "{{.Internal}} {{.EnableIPv6}}")
-    if state == "true false":
-        report.ok(f"network {EGRESS_INSIDE} is internal and has no IPv6")
-    else:
-        report.fail(f"network {EGRESS_INSIDE} must be internal without IPv6, found: {state or '<inspect failed>'}")
-    options = _json(_inspect(run, ["network", "inspect", EGRESS_INSIDE], "{{json .Options}}"))
-    if isinstance(options, dict) and options.get(INHIBIT_IPV4) == "true":
-        report.ok(f"network {EGRESS_INSIDE} sets {INHIBIT_IPV4}=true (the bridge holds no address)")
-    else:
-        report.fail(f"network {EGRESS_INSIDE} does not set {INHIBIT_IPV4}=true: the bridge would hold an address "
-                    "of the Docker host")
-    members = (_inspect(run, ["network", "inspect", EGRESS_INSIDE],
-                        "{{range $id, $c := .Containers}}{{$c.Name}} {{end}}") or "").split()
-    if sorted(members) == sorted((ospd, gateway)):
-        report.ok(f"2 containers on {EGRESS_INSIDE}: {ospd} and the egress gateway {gateway}")
-    else:
-        report.fail(f"expected exactly {ospd} and {gateway} on {EGRESS_INSIDE}, found: "
-                    f"{', '.join(members) or 'none'}")
-
-    # ospd-openvas: the inside network only, at its fixed address, IPv6 off, nothing published
-    addresses = (_inspect(run, ["inspect", ospd],
-                          "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}") or "").split()
-    if addresses == [f"{EGRESS_INSIDE}={GREENBONE_SCANNER_IP}"]:
-        report.ok(f"{ospd} is at {GREENBONE_SCANNER_IP} on {EGRESS_INSIDE} only")
-    else:
-        report.fail(f"{ospd} must be at {GREENBONE_SCANNER_IP} on {EGRESS_INSIDE} only, found: "
-                    f"{' '.join(addresses) or '<inspect failed>'}")
-    _ipv6_off(report, ospd, run)
-    for name in (ospd, probe):
-        ports = _json(_inspect(run, ["inspect", name], "{{json .NetworkSettings.Ports}}"))
-        mode = _inspect(run, ["inspect", name], "{{.HostConfig.NetworkMode}} privileged={{.HostConfig.Privileged}}")
-        if ports and any(ports.values() if isinstance(ports, dict) else [True]):
-            report.fail(f"{name} publishes ports to the host: {ports}")
-        elif mode is None or mode.startswith("host ") or mode.endswith("privileged=true"):
-            report.fail(f"{name} uses unsafe settings: {mode or '<inspect failed>'}")
-        else:
-            report.ok(f"{name} publishes no ports and is not privileged ({mode})")
-
-    # the gateway: its two fixed addresses, NET_ADMIN only, IPv6 off
-    addresses = (_inspect(run, ["inspect", gateway],
-                          "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}") or "").split()
-    wanted = sorted((f"{network}={EGRESS_GATEWAY_LAB_IP}", f"{EGRESS_INSIDE}={EGRESS_GATEWAY_INSIDE_IP}"))
-    if sorted(addresses) == wanted:
-        report.ok(f"{gateway} is at {EGRESS_GATEWAY_LAB_IP} on {network} and {EGRESS_GATEWAY_INSIDE_IP} on "
-                  f"{EGRESS_INSIDE}")
-    else:
-        report.fail(f"{gateway} must be at {' and '.join(wanted)}, found: {' '.join(addresses) or '<inspect failed>'}")
-    caps = _added_capabilities(run, gateway)
-    if caps == ["NET_ADMIN"]:
-        report.ok(f"{gateway} adds NET_ADMIN only")
-    else:
-        report.fail(f"{gateway} must add NET_ADMIN only, found: {caps!r}")
-    _ipv6_off(report, gateway, run)
-
-    # the probe: ospd-openvas's namespace, no capability
-    ospd_id = _inspect(run, ["inspect", ospd], "{{.Id}}")
-    mode = _inspect(run, ["inspect", probe], "{{.HostConfig.NetworkMode}}")
-    if ospd_id and mode in (f"container:{ospd_id}", f"container:{ospd}"):
-        report.ok(f"{probe} shares {ospd}'s network namespace")
-    else:
-        report.fail(f"{probe} must share {ospd}'s network namespace, found network mode {mode or '<inspect failed>'}")
-    caps = _added_capabilities(run, probe)
-    if caps == []:
-        report.ok(f"{probe} adds no capability")
-    else:
-        report.fail(f"{probe} must add no capability, found: {caps!r}")
-
-    # gvmd: no network
-    mode = (_inspect(run, ["inspect", gvmd],
-                     "{{.HostConfig.NetworkMode}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}")
-            or "").split()
-    if mode and all(m == "none" for m in mode):
-        report.ok(f"{gvmd} is on no network (network mode none): reached only through its socket")
-    else:
-        report.fail(f"{gvmd} must have network mode none and no network, found: {' '.join(mode) or '<inspect failed>'}")
+    egress_layout_checks(report, stack, run, (network, EGRESS_GATEWAY_LAB_IP))
 
 
 def greenbone_probe(report: Report, ospd: str, run: Runner) -> None:
@@ -418,7 +273,7 @@ def internet_control(report: Report, run: Runner) -> bool:
     report.say("--- Control: a throwaway container on the DEFAULT bridge (expected to REACH the internet) ---")
     cp = run(["docker", "run", "--rm", "--network", "bridge", CONTROL_IMAGE,
               "curl", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "HTTP %{http_code}\n", CONTROL_URL], 180)
-    for line in _out_lines(cp):
+    for line in out_lines(cp):
         report.say(f"  {line}")
     if cp.returncode == 0:
         report.ok("control: default-bridge container reached the internet (so the lab's failures are meaningful)")
