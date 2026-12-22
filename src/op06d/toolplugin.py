@@ -102,7 +102,10 @@ class LongRunning:
     run left behind (``op06d runs --close``) and says how it ended.
     ``poll_interval_s``: seconds between status polls. ``max_result_rows`` and
     ``max_result_bytes``: the results kept per action, at most (and by
-    default) ``op06d.remote.MAX_RESULT_ROWS`` and ``MAX_RESULT_BYTES``."""
+    default) ``op06d.remote.MAX_RESULT_ROWS`` and ``MAX_RESULT_BYTES``.
+    ``readiness(engagement)``: the service's own readiness check, run on its
+    own with no scan (``op06d preflight``): ``(op06d.remote.READY | NOT_READY |
+    CANNOT_ASK, lines)``; it only reads, and creates nothing on the service."""
 
     handle_factory: Callable[[Any, "RemoteRequest"], "RemoteHandle"]
     min_run_seconds: int
@@ -115,6 +118,7 @@ class LongRunning:
     poll_interval_s: float = 30.0
     max_result_rows: int | None = None
     max_result_bytes: int | None = None
+    readiness: Callable[[Any], tuple[str, list[str]]] | None = None
 
     def __post_init__(self) -> None:
         from op06d.remote import MAX_RESULT_BYTES, MAX_RESULT_ROWS, MIN_STOP_LEAD_S

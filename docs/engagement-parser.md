@@ -230,7 +230,7 @@ its own nmap, httpx, ffuf and nuclei actions and the gate refuses them.
   Two hostnames on one address are two named virtual hosts and each gets its
   own nuclei scan.
 
-`op06d plan` (the preflight) prints the same group lines, the action totals and
+`op06d plan` (the preview) prints the same group lines, the action totals and
 each action without running anything. Before any action, `op06d run` shows one
 line per group and the action totals in its activity stream, for example:
 

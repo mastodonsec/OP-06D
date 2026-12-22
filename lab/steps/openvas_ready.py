@@ -6,9 +6,11 @@ Runs inside the scanner (with gvmd's socket mounted, see lab/README.md):
 
     python3 /lab/steps/openvas_ready.py [--engagement /captures/engagement-openvas.now.yaml] [--wait SECONDS]
 
-It reads gvmd's socket, user and password the way the run does, from the
-engagement's tool_options.openvas and tool_credentials.openvas, and asks gvmd:
-no feed loading, the OpenVAS scanner answering, VTs loaded. With --wait it asks
+It runs the openvas plugin's readiness check (its LongRunning.readiness, the
+one op06d preflight runs): it reads gvmd's socket, user and password the
+way the run does, from the engagement's tool_options.openvas and
+tool_credentials.openvas, and asks gvmd: no feed loading, the OpenVAS scanner
+answering, VTs loaded. With --wait it asks
 again every 30 seconds until gvmd is ready or the time is up. It only reads:
 it creates nothing on gvmd and sends nothing to a target.
 
@@ -25,34 +27,13 @@ POLL_S = 30.0
 
 
 def ask(engagement: str) -> tuple[int, list[str]]:
+    """The plugin's readiness check (``LongRunning.readiness``) as an exit code and lines."""
     from op06d.engagement import load_engagement
     from op06d.plugins import openvas
+    from op06d.remote import NOT_READY, READY
 
-    eng = load_engagement(engagement)
-    options = eng.tool_options_for(openvas.NAME)
-    if options is None:
-        return 1, ["CANNOT ASK - the engagement does not enable openvas (tool_options.openvas)"]
-    credential = eng.credentials_for((options["credential"],)).get(options["credential"])
-    if credential is None:
-        return 1, [f"CANNOT ASK - tool_credentials.{options['credential']} was not read"]
-    try:
-        gmp = openvas.OpenvasHandle._open(options["gmp_socket"], options["gmp_username"], credential.reveal())
-    except Exception as exc:
-        return 1, [f"CANNOT ASK - no GMP session on {options['gmp_socket']} as {options['gmp_username']} "
-                   f"({type(exc).__name__}: {exc})"]
-    try:
-        feeds, base = openvas.OpenvasHandle._readiness(gmp)
-    except openvas.NotReady as exc:
-        return 2, [f"NOT READY - {exc}"]
-    except Exception as exc:
-        return 1, [f"CANNOT ASK - {type(exc).__name__}: {exc}"]
-    finally:
-        openvas.OpenvasHandle._disconnect(gmp)
-    state = openvas.config_state(base)
-    return 0, ["feeds: " + ", ".join(f"{k} {feeds.get(k) or 'not reported'}" for k in openvas.FEED_TYPES),
-               "scanner: OpenVAS Default answers",
-               f"VTs: {state['nvt_count']} in Full and fast",
-               "READY - OpenVAS can scan"]
+    state, lines = openvas.LONG_RUNNING.readiness(load_engagement(engagement))
+    return {READY: 0, NOT_READY: 2}.get(state, 1), lines
 
 
 def main(argv: list[str] | None = None, sleep=time.sleep, clock=time.monotonic) -> int:

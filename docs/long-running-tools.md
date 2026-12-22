@@ -41,6 +41,7 @@ A remote tool's `ToolPlugin` sets `long_running` to a `LongRunning`:
 | `poll_interval_s` | seconds between status polls (default 30). |
 | `max_result_rows` | the most results kept per action. Default and maximum: `op06d.remote.MAX_RESULT_ROWS` (1,000); a plugin may set it lower, never higher. |
 | `max_result_bytes` | the most bytes of results kept per action, measured as JSON. Default and maximum: `op06d.remote.MAX_RESULT_BYTES` (5,000,000); a plugin may set it lower, never higher. |
+| `readiness(engagement)` | optional: the service's own readiness check, run on its own with no scan by `op06d preflight`. It returns `op06d.remote.READY`, `NOT_READY` or `CANNOT_ASK` with the lines to show; it only reads and creates nothing on the service. A method of the remote handle class (openvas: `OpenvasHandle.readiness`), so its network use stays in the handle. |
 
 A long-running plugin must set `fixed_plan_only`, so it runs only from its
 fixed-plan steps and is never offered to the LLM planner; `ToolPlugin` refuses

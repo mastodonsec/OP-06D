@@ -80,7 +80,7 @@ from op06d.redaction import scrub, scrub_text
 __all__ = [
     "RemoteHandle", "RemoteStatus", "RemoteRequest", "RemoteRun", "RemoteOutcome", "RecoveryRequest",
     "drive", "planned_targets", "canonical", "check_limits", "limits_text", "error_text", "recording", "recover",
-    "check_facts", "cleanup", "NotReady",
+    "check_facts", "cleanup", "NotReady", "READY", "NOT_READY", "CANNOT_ASK",
 ]
 
 PROGRESS_EVERY_S = 60.0  # a scan_progress entry at least this often, and on every status change
@@ -334,6 +334,12 @@ class NotReady(RuntimeError):
     """Raised by ``RemoteHandle.create`` when the service cannot take a scan
     yet. Its message is recorded as it is, without the exception's type, so
     it can tell the operator what to wait for."""
+
+
+# What a long-running plugin's readiness check (``LongRunning.readiness``) answers.
+READY = "ready"  # the service can take a scan now
+NOT_READY = "not_ready"  # it answers, but cannot take a scan yet (feeds or checks still loading)
+CANNOT_ASK = "cannot_ask"  # it could not be asked (no session, an error)
 
 
 def error_text(exc: BaseException) -> str:
