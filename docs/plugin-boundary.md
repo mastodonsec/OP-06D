@@ -288,8 +288,8 @@ chosen by the planner: `llm.py` talks to the planner's model endpoint,
 one request on the OpenVAS egress gateway's or probe's Unix socket.
 `egress_service.py` runs in the gateway and probe containers, not in a run: it
 serves their Unix sockets, reads the gateway's own addresses, adds the stand-in
-pool's local route over rtnetlink, runs `nft` to apply the ruleset, and makes
-the probe's one TCP connect per request
+pool's local route over rtnetlink, runs `nft` to apply the ruleset and read its
+counters, and makes the probe's one TCP connect per request
 ([openvas-tool.md](openvas-tool.md#egress-gateway)).
 
 | Check | What fails |

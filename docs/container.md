@@ -202,7 +202,7 @@ For the facts it needs, it runs `op06d launch-info --engagement FILE --json` in 
 with no network and only read-only mounts: the engagement's ID, SHA-256 and window, whether it enables openvas,
 the socket paths and the credential's source (never the credential), and the literal
 addresses in and out of scope. With `--egress-status` it also gives the egress gateway's
-status. The command resolves no name, sends nothing to a target and writes no file.
+status, its packet counters included. The command resolves no name, sends nothing to a target and writes no file.
 
 ## Linux (engagements)
 

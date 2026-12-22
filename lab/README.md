@@ -1058,10 +1058,13 @@ python3 lab/captures/op06d_launcher.py all --image op06d:standin --engagement la
 ```
 
 **Expected output:** `[3/4] isolation` names `rc-lab_labnet` as the outside network and
-shows every probe rejected by the gateway. On a host with
-`net.bridge.bridge-nf-call-iptables = 1` it is INCONCLUSIVE at the forced route instead,
-and the sequence stops there
-([openvas-tool.md](../docs/openvas-tool.md#the-launchers-isolation-check)). This check
+is PASS on a host with `net.bridge.bridge-nf-call-iptables = 1`: the gateway's address and
+the stand-ins are `rejected by the gateway`, and each documentation address behind the
+forced route is `blocked before the gateway (it counted no packet for it, in or out)`
+([openvas-tool.md](../docs/openvas-tool.md#the-launchers-isolation-check)). With the value
+0 it is INCONCLUSIVE at the forced route, and the sequence stops there: `rc-lab_labnet` is
+internal, so the gateway has no default route and answers "network unreachable" instead of
+its own rejection. This check
 does not try the internet or the Docker host; 9e does.
 
 Take this Greenbone down before the lab:

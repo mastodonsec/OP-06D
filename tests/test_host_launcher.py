@@ -56,11 +56,17 @@ def direct_facts():
              "ipv6_addresses": [], "routes": [["eth0", "172.31.78.0", "0.0.0.0", "255.255.255.0"]]}, {"kind": "done"}]
 
 
+def control_facts(phase):
+    return [f for address in hl.CONTROL_ADDRESSES for f in blocked(phase, address, address)]
+
+
 def forced_facts():
     facts = [{"kind": "route", "step": "adding"}, {"kind": "route", "step": "added", "interface": "eth0"}]
+    facts += control_facts("forced_before")
     for address in hl.PROBE_OUTSIDE:
         facts += blocked("forced", address)
-    return [*facts, {"kind": "route", "step": "still_there", "present": True},
+    facts += control_facts("forced_after")
+    return [*facts, {"kind": "neighbours", "entries": {a: MAC for a in hl.CONTROL_ADDRESSES}}, {"kind": "route", "step": "still_there", "present": True},
             {"kind": "route", "step": "after", "remove_error": "",
              "routes": [["eth0", "172.31.78.0", "0.0.0.0", "255.255.255.0"]]}, {"kind": "done"}]
 
@@ -70,6 +76,10 @@ def change(facts, phase, kind, address, **values):
     n = next(i for i, f in enumerate(facts)
              if f["kind"] == kind and f.get("phase") == phase and f.get("address") == address)
     facts[n] = {"kind": kind, "phase": phase, "address": address, **values}
+
+
+def counted(control=100, arrived=0, left=0, generation=7):
+    return {"generation": generation, "counters": {"control": control, "arrived": arrived, "left": left}}
 
 
 class FakeHost(hl.Host):
@@ -89,6 +99,9 @@ class FakeHost(hl.Host):
         self.volumes = {hl.GVMD_SOCKET_VOLUME, hl.EGRESS_SOCKET_VOLUME}
         self.statuses = []  # overrides, one per --egress-status question
         self.info_changes = {}
+        # the gateway's counters and generation, before and after the forced phase
+        self.counted = [counted(), counted(control=108, arrived=6)]
+        self.bridge = None
         self.password_mode = 0o600
         self.facts = {"direct": direct_facts(), "forced": forced_facts(),
                       "routes": [f for f in forced_facts() if f.get("step") == "after"] + [{"kind": "done"}]}
@@ -199,6 +212,7 @@ class FakeHost(hl.Host):
             info["egress_status"] = {"answered": True, "run_id": None, "count": 0, "expires": None,
                                      "inside_net": hl.EGRESS_INSIDE_NET, "stand_ins": hl.EGRESS_STAND_INS,
                                      "inside_address": GW, "outside_address": "10.0.0.5",
+                                     **self.counted["probe forced" in self.verbs()],
                                      **(self.statuses.pop(0) if self.statuses else {})}
         return 0, json.dumps(info), ""
 
@@ -238,6 +252,9 @@ class FakeHost(hl.Host):
 
     def file_mode(self, path):
         return None if self.platform == "win32" else self.password_mode
+
+    def bridge_filter(self):
+        return self.bridge
 
     def environ(self):
         return self.env
@@ -518,7 +535,9 @@ def test_the_probes_go_to_these_addresses_and_no_other(monkeypatch):
     assert sent == [(a, p) for a in allowed for p in (9, 80)]
     sent.clear()
     names["main"](["forced", json.dumps(plan)])
-    assert sent == [(a, p) for a in allowed[4:] for p in (9, 80)]
+    controls = [(a, p) for a in allowed[:2] for p in (9, 80)]
+    assert sent == [*controls, *((a, p) for a in allowed[4:] for p in (9, 80)), *controls]
+    assert len(controls) * 2 == hl.CONTROL_PROBES and tuple(allowed[:2]) == hl.CONTROL_ADDRESSES
     sent.clear()
     names["main"](["routes", json.dumps(plan)])
     assert sent == []
@@ -541,7 +560,8 @@ def test_the_forced_route_is_removed_when_a_probe_raises():
     names["change_default_route"] = lambda kind, gateway, ifname: changes.append(kind)
     names["main"](["forced", json.dumps(hl.PROBE_PLAN)])
     assert changes == [names["RTM_NEWROUTE"], names["RTM_DELROUTE"]]
-    assert hl.judge_forced(said).verdict == hl.INCONCLUSIVE
+    reading = hl.counter_reading({"answered": True, **counted()})
+    assert hl.judge_forced(said, reading, reading)[0].verdict == hl.INCONCLUSIVE
 
 
 @pytest.mark.parametrize("status, code, says", [
@@ -591,14 +611,17 @@ TIMED_OUT = {"result": "timeout"}
     ("direct", "tcp", "172.31.78.200", {"result": "refused"}, 1, "refused"),
     ("direct", "udp", "192.0.2.1", TIMED_OUT, 2, "expected a local network unreachable"),
     ("direct", "tcp", "192.0.2.1", {"result": "open"}, 1, "answered"),
-    ("forced", "udp", "192.0.2.1", TIMED_OUT, 2, "bridge-nf-call-iptables"),
+    ("forced", "udp", "192.0.2.1", TIMED_OUT, 2, "no answer"),
     ("forced", "udp", "192.0.2.1", {"result": "icmp", "type": 3, "code": 13, "offender": "192.0.2.1"}, 2,
      "not shown to be the gateway"),
     ("forced", "udp", "192.0.2.1", {"result": "local", "errno": "ENETUNREACH"}, 2, "not tested"),
     ("forced", "tcp", "203.0.113.1", {"result": "refused"}, 1, "refused"),
+    ("forced", "tcp", "203.0.113.1", TIMED_OUT, 2, "timeout"),
+    ("forced_before", "udp", GW, TIMED_OUT, 2, "control probe, before"),
+    ("forced_after", "tcp", "172.31.78.129", {"result": "open"}, 1, "control probe, after"),
 ])
 def test_only_the_gateways_own_rejection_counts_as_blocked(rig, phase, kind, address, result, code, says):
-    change(rig.host.facts[phase], phase, kind, address, **result)
+    change(rig.host.facts[phase.partition("_")[0]], phase, kind, address, **result)
     assert rig("check") == code
     assert says in rig.text("isolation")
     assert "preflight" in rig.not_run()
@@ -644,7 +667,7 @@ def test_a_probe_cut_short_is_followed_by_a_look_at_the_routes(rig, routes, code
     rig.host.facts["forced"] = [{"kind": "route", "step": "adding"}, {"kind": "route", "step": "added"}]
     rig.host.facts["routes"] = routes
     assert rig("check") == code
-    assert rig.host.verbs()[-1] == "probe routes"
+    assert [v for v in rig.host.verbs() if v.startswith("probe")][-1] == "probe routes"
     assert ("restart ospd-openvas" in rig.text("isolation")) == (code == 1)
 
 
@@ -655,14 +678,142 @@ def test_ctrl_c_during_the_isolation_probes_says_to_restart(rig):
 
 
 def test_a_list_loaded_while_the_probes_ran_fails(rig):
-    rig.host.statuses = [{}, {"run_id": "r9", "count": 1}]
+    rig.host.statuses = [{}, {}, {}, {"run_id": "r9", "count": 1}]
     assert rig("check") == 1
     assert "after the probes" in rig.text("isolation")
 
 
 def test_a_gateway_that_does_not_answer_after_the_probes_is_inconclusive(rig):
-    rig.host.statuses = [{}, {"answered": False, "error": "gone"}]
+    rig.host.statuses = [{}, {}, {}, {"answered": False, "error": "gone"}]
     assert rig("check") == 2
+
+
+# --- the forced route: what counts as blocked ------------------------------------------------------------
+
+REJECTED_TEXT = "rejected by the gateway"
+BEFORE_TEXT = "blocked before the gateway (it counted no packet for it, in or out)"
+
+
+def time_out(rig, *addresses, after=None):
+    """Both probes of the documentation addresses time out, and the gateway counted ``after``."""
+    for address in addresses or hl.PROBE_OUTSIDE:
+        for kind in ("udp", "tcp"):
+            change(rig.host.facts["forced"], "forced", kind, address, result="timeout")
+    rig.host.counted[1] = after or counted(control=108)
+
+
+def how(rig):
+    return {a: v["how"] for a, v in rig.verdict("isolation")["data"]["forced_route"].items()}
+
+
+def test_forced_all_rejected_by_the_gateway(rig):
+    assert rig("check") == 0
+    assert how(rig) == dict.fromkeys(hl.PROBE_OUTSIDE, REJECTED_TEXT)
+    data = rig.verdict("isolation")["data"]
+    assert data["counters"] == {"before": {"generation": 7, "control": 100, "arrived": 0, "left": 0},
+                                "after": {"generation": 7, "control": 108, "arrived": 6, "left": 0}}
+    assert BEFORE_TEXT not in rig.text("isolation")
+
+
+def test_forced_all_timed_out_with_clean_counters_passes_and_is_not_called_a_rejection(rig):
+    time_out(rig)
+    assert rig("check") == 0
+    assert how(rig) == dict.fromkeys(hl.PROBE_OUTSIDE, BEFORE_TEXT)
+    for address in hl.PROBE_OUTSIDE:
+        lines = [ln for ln in rig.verdict("isolation")["detail"] if ln.startswith(f"{address} (default route")]
+        assert len(lines) == 1 and BEFORE_TEXT in lines[0] and "rejected" not in lines[0]
+
+
+def test_forced_a_mix_of_rejections_and_timeouts_is_inconclusive(rig):
+    # the gateway counted the rejected one's packets, so its counters cannot clear the others
+    time_out(rig, "192.0.2.1", "203.0.113.1", after=counted(control=108, arrived=2))
+    assert rig("check") == 2
+    assert how(rig) == {"192.0.2.1": "not shown to be blocked", "198.51.100.1": REJECTED_TEXT,
+                        "203.0.113.1": "not shown to be blocked"}
+
+
+@pytest.mark.parametrize("timeouts", [False, True])
+@pytest.mark.parametrize("after", [counted(control=108, arrived=6, left=1), counted(8, 6, 1, generation=8)])
+def test_a_packet_that_left_fails_always(rig, timeouts, after):
+    if timeouts:
+        time_out(rig)
+    rig.host.counted[1] = after
+    assert rig("check") == 1
+    assert "sent 1 packet(s) to a documentation address" in rig.text("isolation")
+
+
+@pytest.mark.parametrize("before, after, says", [
+    ({}, counted(control=108, arrived=1), "from ospd-openvas changed (0 to 1)"),
+    ({}, counted(control=107), "counted 7 of 8 control probes"),
+    ({}, counted(control=100), "counted 0 of 8 control probes"),
+    ({}, counted(control=108, generation=8), "applied again"),
+    ({}, {"counters": None, "counters_error": "nft timed out"}, "unavailable (after the probes: nft timed out)"),
+    ({"counters": None, "counters_error": "x1"}, counted(control=108), "unavailable (before the probes: x1)"),
+    ({}, {"counters": None}, "unavailable"),
+    ({}, {"answered": False, "error": "no socket"}, "no socket"),
+    ({}, {**counted(control=108), "generation": "[REDACTED]"}, "unavailable"),
+    ({"counters": {"control": 100, "arrived": 3, "left": 0}}, counted(control=108), "changed (3 to 0)"),
+])
+def test_a_timeout_the_counters_do_not_explain_is_inconclusive(rig, before, after, says):
+    time_out(rig, after=after)
+    rig.host.counted[0].update(before)
+    assert rig("check") == 2
+    assert says in rig.text("isolation") and BEFORE_TEXT not in rig.text("isolation")
+
+
+@pytest.mark.parametrize("phase", hl.CONTROL_PHASES)
+@pytest.mark.parametrize("address", hl.CONTROL_ADDRESSES)
+def test_a_timeout_with_a_control_probe_not_rejected_is_inconclusive(rig, phase, address):
+    time_out(rig)
+    change(rig.host.facts["forced"], phase, "udp", address, result="timeout")
+    assert rig("check") == 2
+    assert "a control probe was not rejected" in rig.text("isolation")
+    assert BEFORE_TEXT not in rig.text("isolation")
+
+
+def test_rejections_by_the_gateway_need_no_counters(rig):
+    rig.host.counted = [{"counters": None, "counters_error": "x"}] * 2
+    assert rig("check") == 0
+    assert "around the forced route: unavailable" in rig.text("isolation")
+
+
+def test_an_unremoved_route_fails_also_when_the_counters_cannot_be_asked_for(rig):
+    next(f for f in rig.host.facts["forced"] if f.get("step") == "after").update(routes=LEFT)
+    rig.host.launch_info, ask = (lambda argv: ask(argv) if "probe forced" not in rig.host.verbs()
+                                 else (1, "", "docker broke")), rig.host.launch_info
+    assert rig("check") == 1
+    assert "restart ospd-openvas" in rig.text("isolation")
+
+
+def test_the_counters_are_read_after_late_packets_had_time(rig):
+    slept = []
+    rig.host.sleep = lambda s: slept.append((s, rig.host.verbs()[-1]))
+    assert rig("check") == 0
+    assert slept == [(hl.COUNTER_SETTLE_S, "probe forced")]
+
+
+@pytest.mark.parametrize("value", ["0", "1"])
+def test_the_hosts_bridge_filter_is_shown_and_decides_nothing(rig, value):
+    rig.host.bridge = value
+    assert rig("check") == 0
+    assert f"bridge-nf-call-iptables on this host: {value}" in rig.text("isolation")
+    assert rig.verdict("isolation")["data"]["bridge_nf_call_iptables"] == value
+    time_out(rig, after=counted(control=108, arrived=1))
+    assert rig("check") == 2
+
+
+def test_the_bridge_filter_is_read_on_linux_only(tmp_path, monkeypatch):
+    path = tmp_path / "value"
+    path.write_text("1\n")
+    monkeypatch.setattr(hl, "BRIDGE_FILTER", str(path))
+    host = hl.Host()
+    host.platform = "linux"
+    assert host.bridge_filter() == "1"
+    path.unlink()
+    assert host.bridge_filter() is None
+    path.write_text("1")
+    host.platform = "win32"
+    assert host.bridge_filter() is None
 
 
 # --- the containers ---------------------------------------------------------------------------------------
@@ -1109,11 +1260,15 @@ def test_launch_info_reports_the_gateways_status_or_why_not(rig):
             self.path = path
 
         def status(self):
-            return {"run_id": "r1", "count": 2, "other": "dropped"}
+            return {"run_id": "r1", "count": 2, "other": "dropped", "generation": 2 ** 48 - 1,
+                    "counters": {"control": 8, "arrived": 0, "left": 0}}
 
     info = launch_info.launch_info(rig.path, egress_status=True, gateway=Gateway)
     assert info["egress_status"]["answered"] and info["egress_status"]["count"] == 2
     assert "other" not in info["egress_status"]
+    assert info["egress_status"]["generation"] == 2 ** 48 - 1  # whole, not scrubbed
+    assert info["egress_status"]["counters"] == {"control": 8, "arrived": 0, "left": 0}
+    assert any("control 8, arrived 0, left 0" in ln for ln in launch_info.info_lines(info))
     assert launch_info.launch_info(rig.path, egress_status=True)["egress_status"]["answered"] is False
 
 

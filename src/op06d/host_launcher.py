@@ -135,6 +135,14 @@ PROBE_PLAN: Dict[str, Any] = {
     "tcp_port": 80, "udp_port": 9, "timeout": 4.0,
 }
 PROBE_TIMEOUT_S = 180.0
+# The control probes of the forced phase: UDP and TCP to the gateway's inside address and to one
+# stand-in, before and after the documentation addresses.
+CONTROL_PHASES = ("forced_before", "forced_after")
+CONTROL_ADDRESSES = (EGRESS_GATEWAY_INSIDE_IP, PROBE_STAND_INS[0])
+CONTROL_PROBES = 2 * len(CONTROL_PHASES) * len(CONTROL_ADDRESSES)
+COUNTERS = ("control", "arrived", "left")  # the egress gateway's packet counters (op06d.egress_service)
+COUNTER_SETTLE_S = 2.0  # for late packets, between the end of the probe and the second reading
+BRIDGE_FILTER = "/proc/sys/net/bridge/bridge-nf-call-iptables"
 
 LAB_COMPOSE = "lab/docker-compose.yml"
 LAB_PROJECT = "rc-lab"
@@ -149,9 +157,12 @@ OUT_INSIDE = "/out"
 RESTART_OSPD = ("restart ospd-openvas before anything else: docker compose -p " + GREENBONE_PROJECT
                 + " restart " + GREENBONE_SCANNER)
 
-BRIDGE_FILTER = ("a Docker host that filters bridged traffic (net.bridge.bridge-nf-call-iptables = 1) drops these packets "
-                 "itself, before the gateway sees them; from inside ospd-openvas that looks the same as a packet lost "
-                 "outside, so it is not a PASS (docs/openvas-tool.md)")
+# How a documentation address fared in the forced phase, by the ``result`` in the event data.
+BY_GATEWAY, BEFORE_GATEWAY = "rejected_by_gateway", "blocked_before_gateway"
+ANSWERED, UNPROVEN = "answered", "not_shown_blocked"
+HOW = {BY_GATEWAY: "rejected by the gateway",
+       BEFORE_GATEWAY: "blocked before the gateway (it counted no packet for it, in or out)",
+       ANSWERED: "something answered", UNPROVEN: "not shown to be blocked"}
 
 Completed = subprocess.CompletedProcess
 Runner = Callable[[Sequence[str], float], Completed]
@@ -353,8 +364,9 @@ def egress_layout_checks(report: Any, stack: Mapping[str, str], run: Runner,
 # ``python3 -I - <phase> <plan>`` with this text on stdin. It prints facts, one JSON object
 # per line, and decides nothing: judge_direct and judge_forced below do. It sends packets only
 # to the plan's addresses. Phases: ``direct`` (UDP and TCP to every address, then the
-# structure), ``forced`` (a default route via the gateway, the outside addresses again, the
-# route removed), ``routes`` (reads the routes; no packet).
+# structure), ``forced`` (a default route via the gateway; the control probes, the outside
+# addresses again, the control probes again; the route removed), ``routes`` (reads the routes;
+# no packet).
 
 PROBE_SOURCE = r'''
 import errno, json, socket, struct, sys, time
@@ -504,6 +516,11 @@ def change_default_route(kind, gateway, ifname):
         raise OSError(-error, "netlink: " + errno.errorcode.get(-error, str(-error)))
 
 
+def controls(phase, plan):
+    for address in (plan["gateway"], plan["stand_ins"][0]):
+        try_address(phase, address, plan)
+
+
 def forced(plan):
     gateway, names = plan["gateway"], interfaces()
     if len(names) != 1:
@@ -513,8 +530,11 @@ def forced(plan):
     try:
         change_default_route(RTM_NEWROUTE, gateway, names[0])
         say("route", step="added", interface=names[0])
+        controls("forced_before", plan)
         for address in plan["outside"]:
             try_address("forced", address, plan)
+        controls("forced_after", plan)
+        say("neighbours", entries=neighbours())
         say("route", step="still_there", present=any(r[1] == "0.0.0.0" and r[2] == gateway for r in routes() or []))
     except Exception as exc:
         say("error", text="%s: %s" % (type(exc).__name__, exc))
@@ -566,6 +586,11 @@ class Findings:
     def unsure(self, message: str) -> None:
         self.unclear.append(message)
 
+    def add(self, other: "Findings") -> None:
+        self.lines += other.lines
+        self.failed += other.failed
+        self.unclear += other.unclear
+
     @property
     def verdict(self) -> str:
         return FAIL if self.failed else INCONCLUSIVE if self.unclear else PASS
@@ -589,7 +614,9 @@ def _judge_rejected(out: Findings, facts: Sequence[Mapping[str, Any]], phase: st
     counts only when it has the gateway's MAC. TCP must not contradict it: an
     errno alone cannot say who answered."""
     gateway = PROBE_PLAN["gateway"]
-    where = f"{address}" + (" (default route via the gateway)" if phase == "forced" else "")
+    where = address + {"forced": " (default route via the gateway)",
+                       "forced_before": " (control probe, before the documentation addresses)",
+                       "forced_after": " (control probe, after the documentation addresses)"}.get(phase, "")
     u, t = _fact(facts, "udp", phase=phase, address=address), _fact(facts, "tcp", phase=phase, address=address)
     result, offender = u.get("result"), u.get("offender")
     good = False
@@ -682,14 +709,67 @@ def judge_direct(facts: Sequence[Mapping[str, Any]]) -> Findings:
     return out
 
 
-def judge_forced(facts: Sequence[Mapping[str, Any]]) -> Findings:
-    """The verdict on the ``forced`` phase. A route not shown to be removed is a FAIL."""
+def counter_reading(status: Mapping[str, Any]) -> Dict[str, Any]:
+    """The gateway's counters and ruleset generation from its status, or ``{"error": why}``."""
+    if status.get("answered") is not True:
+        return {"error": str(status.get("error") or "the gateway did not answer")}
+    counters, generation = status.get("counters"), status.get("generation")
+    if not isinstance(counters, dict):
+        return {"error": str(status.get("counters_error") or "the gateway reports none")}
+    if type(generation) is not int or not all(type(counters.get(k)) is int and counters[k] >= 0 for k in COUNTERS):
+        return {"error": "the gateway's answer is not three counts and a ruleset generation"}
+    return {"generation": generation, **{k: counters[k] for k in COUNTERS}}
+
+
+def packets_left(before: Mapping[str, Any], after: Mapping[str, Any]) -> int:
+    """How many packets to a documentation address the gateway counted going
+    out between the readings. A new ruleset generation starts from 0."""
+    if "error" in before or "error" in after:
+        return 0
+    return max(0, after["left"] - (before["left"] if after["generation"] == before["generation"] else 0))
+
+
+def unproven(before: Mapping[str, Any], after: Mapping[str, Any], controls_rejected: bool) -> List[str]:
+    """Why a timeout does not show that the packets were blocked; empty when it does."""
+    why = [] if controls_rejected else ["a control probe was not rejected by the gateway"]
+    errors = [f"{when} the probes: {r['error']}" for when, r in (("before", before), ("after", after)) if "error" in r]
+    if errors:
+        return [*why, f"the gateway's packet counters are unavailable ({'; '.join(errors)})"]
+    if before["generation"] != after["generation"]:
+        return [*why, "the gateway's ruleset was applied again while the probes ran, which resets its counters"]
+    if after["control"] - before["control"] < CONTROL_PROBES:
+        why.append(f"the gateway counted {after['control'] - before['control']} of {CONTROL_PROBES} control probes")
+    for name, says in (("arrived", "from ospd-openvas"), ("left", "going out")):
+        if after[name] != before[name]:
+            why.append(f"the gateway's count of packets to documentation addresses {says} changed "
+                       f"({before[name]} to {after[name]})")
+    return why
+
+
+def judge_forced(facts: Sequence[Mapping[str, Any]], before: Mapping[str, Any],
+                 after_counters: Mapping[str, Any]) -> Tuple[Findings, Dict[str, Any]]:
+    """The verdict on the ``forced`` phase, and per documentation address how
+    it was blocked. ``before`` and ``after_counters`` are the gateway's
+    counters around it (``counter_reading``). An address is blocked when the
+    gateway itself rejected it, or when both probes timed out and the counters
+    prove that the gateway saw nothing of it and sent nothing on. A route not
+    shown to be removed, or a packet that left, is a FAIL."""
     out = Findings()
+    blocked: Dict[str, Any] = {}
+    left = packets_left(before, after_counters)
+    if left:
+        out.fail(f"the egress gateway sent {left} packet(s) to a documentation address out of its outside network")
+    _judge_forced(out, blocked, facts, before, after_counters)
+    return out, blocked
+
+
+def _judge_forced(out: Findings, blocked: Dict[str, Any], facts: Sequence[Mapping[str, Any]],
+                  before: Mapping[str, Any], after_counters: Mapping[str, Any]) -> None:
     steps = {f.get("step"): f for f in facts if f.get("kind") == "route"}
     error = _fact(facts, "error").get("text")
     if "adding" not in steps:
         out.unsure(f"the forced default route was not tested ({steps.get('not_added', {}).get('error') or error or 'no result'})")
-        return out
+        return
     after = steps.get("after")
     if after is None:
         out.unsure("the probe ended before it reported the routes")
@@ -701,14 +781,32 @@ def judge_forced(facts: Sequence[Mapping[str, Any]]) -> Findings:
         out.unsure(f"the forced-route probes stopped: {error}")
     if "added" not in steps:
         out.unsure("the default route via the gateway could not be added, so it was not tested")
-        return out
+        return
     if not steps.get("still_there", {}).get("present"):
         out.unsure("the forced default route was not in place while the probes ran")
+    entries = _fact(facts, "neighbours").get("entries")
+    controls = Findings()
+    for phase in CONTROL_PHASES:
+        for address in CONTROL_ADDRESSES:
+            _judge_rejected(controls, facts, phase, address, entries if isinstance(entries, dict) else {})
+    out.add(controls)
+    why = unproven(before, after_counters, controls.verdict == PASS)
     for address in PROBE_PLAN["outside"]:
-        _judge_rejected(out, facts, "forced", address, {})
-    if after is not None and not out.failed:
+        found = Findings()
+        if all(_fact(facts, p, phase="forced", address=address).get("result") == "timeout" for p in ("udp", "tcp")):
+            result = UNPROVEN if why else BEFORE_GATEWAY
+            if why:
+                found.unsure(f"{address} (default route via the gateway): UDP and TCP got no answer, and that does "
+                             f"not show it was blocked: {'; '.join(why)}")
+            else:
+                found.ok(f"{address} (default route via the gateway): {HOW[BEFORE_GATEWAY]}; UDP and TCP timed out")
+        else:
+            _judge_rejected(found, facts, "forced", address, {})
+            result = {PASS: BY_GATEWAY, FAIL: ANSWERED}.get(found.verdict, UNPROVEN)
+        out.add(found)
+        blocked[address] = {"result": result, "how": HOW[result]}
+    if after is not None and not any("not removed" in m for m in out.failed):
         out.ok("the forced default route is removed")
-    return out
 
 
 # ============================================================================================
@@ -982,6 +1080,15 @@ class Host:
     def file_mode(self, path: Path) -> Optional[int]:
         """The file's permission bits on Linux and macOS; None on Windows."""
         return None if self.platform == "win32" else stat.S_IMODE(path.stat().st_mode)
+
+    def bridge_filter(self) -> Optional[str]:
+        """This host's net.bridge.bridge-nf-call-iptables on Linux; None when it cannot be read."""
+        if not self.platform.startswith("linux"):
+            return None
+        try:
+            return Path(BRIDGE_FILTER).read_text(encoding="ascii").strip()[:20] or None
+        except (OSError, ValueError):
+            return None
 
     def environ(self) -> Mapping[str, str]:
         return os.environ
@@ -1509,6 +1616,14 @@ class Launcher:
                                   ["start the gateway as docker/openvas-egress.yaml does", self.stack_command()]))
         return [f"the egress gateway holds no list {when} (count 0, no run)"]
 
+    def read_counters(self) -> Dict[str, Any]:
+        """The gateway's packet counters (``counter_reading``). Never raises
+        ``Stop``: the forced phase must still be judged, its route above all."""
+        try:
+            return counter_reading(self.ask_info(self.openvas_mounts(), egress_status=True).get("egress_status") or {})
+        except Stop as stop:
+            return {"error": str(stop)}
+
     def scope_overlap(self) -> List[str]:
         """The scope's literal entries (in and out) that cover the inside network or a probe address."""
         nets = [ipaddress.ip_network(EGRESS_INSIDE_NET), *(ipaddress.ip_network(a) for a in PROBE_OUTSIDE)]
@@ -1546,6 +1661,10 @@ class Launcher:
                            "outside network", self.stack_command()], outside_network=leg)
         lines = [*layout.lines, f"outside network: {leg} (OpenVAS's packets leave there)"]
         data: Dict[str, Any] = {"outside_network": leg}
+        bridge = self.host.bridge_filter()
+        if bridge is not None:
+            data["bridge_nf_call_iptables"] = bridge
+            lines.append(f"net.bridge.bridge-nf-call-iptables on this host: {bridge} (information only)")
         ospd = stack[GREENBONE_SCANNER]
 
         def ended(found: Findings, *nxt: str) -> Verdict:
@@ -1581,7 +1700,9 @@ class Launcher:
                                    "scanner still sends to its former hardware address"] if silent else []),
                          f"check that the egress gateway is running and is the only other container on {EGRESS_INSIDE}")
         lines += found.lines
-        # 6. a default route via the gateway, as a VT could add; then remove it
+        # 6. a default route via the gateway, as a VT could add; then remove it. The gateway's
+        # counters are read around it
+        before = self.read_counters()
         facts = self.probe(ospd, "forced")
         started = any(f.get("step") == "adding" for f in facts)
         if not any(f.get("step") == "after" for f in facts):
@@ -1589,11 +1710,21 @@ class Launcher:
             facts += [f for f in self.probe(ospd, "routes") if f.get("kind") == "route"]
             if started and not any(f.get("step") == "after" for f in facts):
                 facts.append({"kind": "route", "step": "after", "routes": None, "remove_error": "routes not read"})
-        found = judge_forced(facts)
+        self.host.sleep(COUNTER_SETTLE_S)
+        after = self.read_counters()
+        found, blocked = judge_forced(facts, before, after)
+        data.update(forced_route=blocked, counters={"before": before, "after": after})
         if found.verdict != PASS:
-            left = any("not removed" in m for m in found.failed)
+            stays = any("not removed" in m for m in found.failed)
             silent = not found.failed and any("no answer" in m for m in found.unclear)
-            return ended(found, *([RESTART_OSPD] if left else []), *([BRIDGE_FILTER] if silent else []))
+            return ended(found, *([RESTART_OSPD] if stays else []),
+                         *([f"recreate the egress gateway from docker/openvas-egress.yaml: {self.stack_command()}"]
+                           if packets_left(before, after) else []),
+                         *(["run this again while no other run uses the egress gateway; if it ends the same way, read "
+                            "the egress gateway's log"] if silent else []))
+        counted = ("" if "error" in before or "error" in after else
+                   "; ".join(f"{k} {before[k]} to {after[k]}" for k in COUNTERS))
+        found.ok(f"the gateway's packet counters around the forced route: {counted or 'unavailable'}")
         lines += found.lines
         # 7. still no list
         try:

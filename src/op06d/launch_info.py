@@ -33,7 +33,8 @@ __all__ = ["launch_info", "info_lines"]
 
 OPENVAS = "openvas"
 GMP_SOCKET_OPTION = "gmp_socket"
-STATUS_KEYS = ("run_id", "count", "expires", "inside_net", "stand_ins", "inside_address", "outside_address")
+STATUS_KEYS = ("run_id", "count", "expires", "inside_net", "stand_ins", "inside_address", "outside_address",
+               "generation", "counters", "counters_error")
 
 
 def _literals(entries: Iterable[str]) -> tuple[list[str], int]:
@@ -164,4 +165,8 @@ def info_lines(info: dict[str, Any]) -> list[str]:
         else:
             held = f"holds run {status['run_id']}'s list" if status["run_id"] or status["count"] else "holds no list"
             lines.append(f"egress gateway: {held} (count {status['count']})")
+            counted = status.get("counters")
+            lines.append("  packets counted: " + (", ".join(f"{k} {v}" for k, v in counted.items())
+                                                  + f" (ruleset generation {status.get('generation')})" if counted
+                                                  else f"unavailable: {status.get('counters_error') or 'not reported'}"))
     return lines

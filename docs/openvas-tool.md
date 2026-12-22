@@ -135,6 +135,22 @@ that holds it; `op06d postflight` fails when the run's record does not say its
 list was cleared, or the gateway still holds it. Restarting the gateway's
 container clears a list at once: it starts with none.
 
+**The packet counters.** The gateway's ruleset holds three counters, with and
+without a list. They only count; no packet is accepted, rejected or translated
+because of them:
+
+| Counter | Packets it counts |
+|---|---|
+| `control` | from the inside network to the gateway's inside address or the stand-in pool |
+| `arrived` | from the inside network to 192.0.2.0/24, 198.51.100.0/24 or 203.0.113.0/24 |
+| `left` | out of the outside leg to those three ranges |
+
+The gateway's status reports them with the ruleset's generation, a number that
+changes each time a list is loaded, cleared or expires and when the gateway
+starts: that sets the counters back to 0. Counters that cannot be read are
+reported as unavailable, and change nothing else. `op06d launch-info
+--egress-status` shows them; only the host launcher uses them.
+
 **The check at the brief.** Before the brief, the probe makes one TCP connect
 to port 80 from ospd-openvas's network namespace to each of:
 
@@ -198,22 +214,49 @@ first failure:
    default route, IPv6 off.
 6. **A forced default route** via the gateway, as a VT could add: the
    documentation addresses again, then the route is removed. A route that is not
-   shown to be removed is FAIL: restart ospd-openvas.
+   shown to be removed is FAIL: restart ospd-openvas. Before and after the
+   documentation addresses, control probes go to 172.31.78.2 and 172.31.78.129:
+   the gateway must reject each. The launcher reads the gateway's packet counters
+   before and after this step.
 7. The gateway still holds no list.
 
-An address counts as blocked only when the gateway itself rejected the packet:
+An address counts as blocked when the gateway itself rejected the packet:
 ICMP type 3 code 13 from 172.31.78.2, read from the socket's error queue. The
 rejection of a stand-in carries the stand-in's own address, and counts when that
 address has the gateway's hardware address. Without the forced route the
 documentation addresses must give a local "network unreachable". An answer, an
 open port or a refused one is FAIL. A timeout, or a rejection from any other
-address, is INCONCLUSIVE.
+address, is INCONCLUSIVE, with one exception.
 
-With `net.bridge.bridge-nf-call-iptables = 1` on the Docker host, Docker's own
-filter drops the packets of the forced-route phase before the gateway sees them.
-From inside ospd-openvas that is a timeout, the same as for a packet lost outside,
-so the check is INCONCLUSIVE on such a host. Docker Desktop sets it. The manual
-commands do not include this check.
+**Blocked before the gateway.** With `net.bridge.bridge-nf-call-iptables = 1` on
+the Docker host, as Docker Desktop sets it, Docker's own filter drops the packets of
+the forced-route step before the gateway sees them. From inside ospd-openvas that is
+a timeout, the same as for a packet lost outside. In that step only, a documentation
+address whose UDP and TCP probes both timed out counts as blocked when all of these
+hold:
+
+- the gateway rejected every control probe;
+- `control` went up by at least the number of control probes;
+- `arrived` and `left` did not change;
+- the ruleset's generation is the same before and after.
+
+If any of them does not hold, the timeout is INCONCLUSIVE. `left` going up is FAIL,
+whatever the probes saw. The result says for each address which one happened:
+`rejected by the gateway`, or `blocked before the gateway (it counted no packet for
+it, in or out)`; the event data carries the same, with the counts.
+
+"Blocked before the gateway" shows that the gateway was working and that the packets
+neither reached it nor left through it. It does not show the gateway rejecting them:
+on such a host its own rejection of an address outside the inside network is not
+exercised. It does not show what dropped them either.
+
+The gateway rejects a forced-route packet itself only when it has a default route on its
+outside network. On an internal Docker network it has none: the packets that reach it
+get "network unreachable" instead, which is INCONCLUSIVE.
+
+On Linux the launcher shows the host's `net.bridge.bridge-nf-call-iptables` when it
+can read it. The value is information only and decides nothing. The manual commands do
+not include this check.
 
 What it does not test: it does not try the internet or the Docker host, and sends
 nothing to either. It shows that the paths it tries end at the gateway, not that no
