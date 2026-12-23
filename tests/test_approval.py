@@ -7,16 +7,19 @@ driven through a pty), with no reader left behind once a prompt ends."""
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 import op06d.approval as approval
+from op06d import interrupt
 from op06d.approval import ConsoleApprover, apply_erase, ask
 from op06d.tools import ApprovalRequest, Risk
 
@@ -332,6 +335,83 @@ def test_windows_console_re_asks_on_garbage():
     assert asked.word == "yes" and asked.reasks == 1 and asked.discarded is False
 
 
+# --- an operator stop around a prompt ---------------------------------------------------------
+
+@pytest.fixture
+def stop():
+    controller = interrupt.StopController(force_exit=lambda code: None)
+    with controller.active():
+        yield controller
+
+
+def _flag(controller):
+    """What a signal leaves behind when nothing was raised for it."""
+    controller.requested = interrupt.Stop(signal.SIGINT, datetime.now(timezone.utc))
+
+
+def test_a_signal_between_the_check_and_the_region_raises(stop, monkeypatch):
+    real = stop.check
+
+    def check_then_signal():
+        real()
+        monkeypatch.setattr(stop, "check", real)
+        signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(stop, "check", check_then_signal)
+    with pytest.raises(interrupt.RunInterrupted):
+        with stop.interruptible():
+            pytest.fail("the region was entered after a stop")
+    assert stop._depth == 0
+
+
+def test_a_polled_part_raises_a_stop_only_at_its_end(stop):
+    reached = []
+    with pytest.raises(interrupt.RunInterrupted):
+        with stop.interruptible():
+            with stop.polled():
+                signal.raise_signal(signal.SIGINT)
+                reached.append("clean-up")
+            reached.append("after")
+    assert reached == ["clean-up"] and stop._depth == 0
+
+
+@pytest.mark.parametrize("read", [("y", "line"), ("run", "line"), ("", "line"), ("what", "line"),
+                                  (None, "timeout"), (None, "eof")])
+def test_a_stop_wins_over_what_the_read_returns(stop, read):
+    class Source(FakeTerminal):
+        def read(self, prompt, asked_at, deadline):
+            _flag(stop)
+            return read
+
+    with pytest.raises(interrupt.RunInterrupted):
+        ask("? ", accepted={"y", "run"}, again="? ", timeout=5, write=lambda s: None, source=Source([], []))
+
+
+def test_a_requested_stop_ends_the_windows_console_wait(stop):
+    source = approval._WindowsConsole(lambda s: _flag(stop), FakeConsole())  # after the prompt is shown
+    started = time.monotonic()
+    with pytest.raises(interrupt.RunInterrupted):
+        source.read("? ", started, started + 5)
+    assert time.monotonic() - started < 1
+
+
+def test_a_requested_stop_ends_the_wait_for_an_input_function(stop):
+    release = threading.Event()
+
+    def blocked():
+        _flag(stop)
+        release.wait(10)
+        return "y"
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(interrupt.RunInterrupted):
+            ask("? ", accepted={"y"}, again="? ", timeout=5, write=lambda s: None, input_fn=blocked)
+        assert time.monotonic() - started < 1
+    finally:
+        release.set()
+
+
 # --- a POSIX terminal, through a pty ----------------------------------------------------------
 
 CHILD = textwrap.dedent("""
@@ -358,15 +438,73 @@ CHILD = textwrap.dedent("""
 """)
 
 
+# A stop in one exact window. ``unwoken``: the signal is handled by another thread, so it sets
+# Python's flag without interrupting the main thread's read; with the long switch interval that
+# thread runs only once the main thread is in a blocking call. ``discard``: the signal lands while
+# the typed-ahead input is read with the terminal's settings changed. ``close``: no controller, as
+# in ``op06d runs --close``.
+STOP_CHILD = textwrap.dedent("""
+    import os, signal, sys, termios, threading, time
+    sys.path.insert(0, sys.argv[1])
+    from op06d import approval, interrupt
+    if sys.argv[2] == "readline":
+        approval.enable_line_editing()
+    timeout, case, signum = float(sys.argv[3]), sys.argv[4], getattr(signal, sys.argv[5])
+    sys.setswitchinterval(1000)
+    shown, sent = threading.Event(), []
+    main = threading.main_thread().ident
+
+    def signal_from_here():
+        shown.wait()
+        while sys._current_frames()[main].f_code.co_name not in ("read", "_plain", "_edited"):
+            time.sleep(0.001)
+        sent.append(time.monotonic())
+        signal.pthread_kill(threading.get_ident(), signum)
+
+    def write(text):
+        print(text, end="", flush=True)
+        shown.set()
+
+    real_read = os.read
+    def read_then_signal(fd, size):
+        if not sent:
+            sent.append(time.monotonic())
+            signal.raise_signal(signum)
+        return real_read(fd, size)
+
+    if case == "discard":
+        os.read = read_then_signal
+    else:
+        threading.Thread(target=signal_from_here, daemon=True).start()
+    before = termios.tcgetattr(0)
+    stop = interrupt.StopController(force_exit=lambda code: None)
+    how = "ANSWERED"
+    def prompt():
+        approval.ask("ASK? ", accepted={"y"}, again="AGAIN? ", timeout=timeout, write=write)
+    try:
+        if case == "close":
+            prompt()
+        else:
+            with stop.active(), stop.interruptible():
+                prompt()
+    except interrupt.RunInterrupted as exc:
+        how = "STOPPED " + exc.stop.name
+    except KeyboardInterrupt:
+        how = "KEYBOARD"
+    prompt_ended = time.monotonic() - sent[0] < 1
+    print(f"{how} prompt={prompt_ended} terminal={termios.tcgetattr(0) == before} END", flush=True)
+""")
+
+
 class Pty:
-    def __init__(self, tmp_path, mode, timeout):
+    def __init__(self, tmp_path, mode, timeout, code=CHILD, extra=()):
         import pty
 
         script = tmp_path / "child.py"
-        script.write_text(CHILD, encoding="utf-8")
+        script.write_text(code, encoding="utf-8")
         self.master, slave = pty.openpty()
         env = dict(os.environ, TERM="dumb")
-        self.proc = subprocess.Popen([sys.executable, str(script), str(ROOT / "src"), mode, str(timeout)],
+        self.proc = subprocess.Popen([sys.executable, str(script), str(ROOT / "src"), mode, str(timeout), *extra],
                                      stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True,
                                      start_new_session=True,
                                      preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
@@ -412,8 +550,8 @@ posix_only = pytest.mark.skipif(os.name == "nt" or not hasattr(approval.signal, 
 def pty_child(request, tmp_path):
     made = []
 
-    def start(timeout=5):
-        child = Pty(tmp_path, request.param, timeout)
+    def start(timeout=5, **kw):
+        child = Pty(tmp_path, request.param, timeout, **kw)
         made.append(child)
         return child
 
@@ -463,3 +601,23 @@ def test_pty_ctrl_c_during_a_prompt_stops_cleanly(pty_child):
     out = child.until("STOPPED")
     assert "A RESULT" not in out
     assert child.proc.wait(10) == 0
+
+
+@posix_only
+@pytest.mark.parametrize("case, signum, ended", [
+    ("unwoken", "SIGINT", "STOPPED SIGINT"), ("unwoken", "SIGTERM", "STOPPED SIGTERM"),
+    ("discard", "SIGINT", "STOPPED SIGINT"), ("close", "SIGINT", "KEYBOARD"),
+])
+def test_pty_a_signal_that_does_not_wake_the_read_ends_the_prompt(pty_child, case, signum, ended):
+    child = pty_child(code=STOP_CHILD, extra=(case, signum))
+    assert f"{ended} prompt=True terminal=True END" in child.until(" END")
+
+
+@posix_only
+def test_pty_a_line_sent_in_two_parts_is_read_whole(pty_child):
+    child = pty_child()
+    child.until("A ASK? ")
+    child.type("n\x04")  # Ctrl+D hands over the unfinished line without ending it
+    time.sleep(0.3)  # several checks pass between the two parts
+    child.type("y\n")
+    assert 'not accepted (answer: "ny"); A AGAIN? ' in child.until("A AGAIN? ")

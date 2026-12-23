@@ -1222,6 +1222,7 @@ class GatedToolbox:
                                      STAGE_APPROVAL, decision.resolved_ips),
                         executed=False, risk=risk,
                     )
+                interrupt.checkpoint()  # stopped while the approval was recorded: the action does not run
                 decision = dataclasses.replace(
                     decision, reason=f"{decision.reason}; operator approved ({why})")
                 # The wait for the operator used some of the time: check the fit again.
@@ -1857,6 +1858,7 @@ class GatedToolbox:
                 granted = self.__approver.approve(request) is True
         except Exception:
             granted = False
+        interrupt.checkpoint()  # a stop wins over any answer, and is not recorded as one
         reason = (f"operator {'approved' if granted else 'declined'} {Risk(risk).name} action "
                   f"({approval_text(needs)})")
         parameters: dict[str, Any] = {"iteration": iteration, "params": safe, "approval": list(needs)}
