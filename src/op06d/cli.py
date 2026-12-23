@@ -712,8 +712,10 @@ def run_engagement(
             # An operator stop (Ctrl+C, SIGTERM) ends the wait at once: the run is
             # closed as interrupted, with every planned action listed as not run.
             with held, stop.interruptible():
-                return ask_run_now(timeout=approval_timeout, input_fn=brief_input, prompt=write,
-                                   prompt_in_input=prompt_in_input)
+                answer = ask_run_now(timeout=approval_timeout, input_fn=brief_input, prompt=write,
+                                     prompt_in_input=prompt_in_input)
+            stop.check()  # a stop wins over the answer
+            return answer
 
         def record_brief(answer: BriefAnswer, preview: Preflight) -> dict:
             entry = {"run_id": run_id, "decision": "run_now" if answer.run_now else "exit",
