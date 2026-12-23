@@ -21,11 +21,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+import op06d.approval as approval
 import op06d.cli as cli
-from op06d.audit import read_log
+from op06d.approval import ConsoleApprover
+from op06d.audit import AuditLog, read_log
 from op06d.cli import main, run_engagement
 from op06d.evidence import EvidenceStore
-from op06d.interrupt import RunInterrupted, StopController
+from op06d.interrupt import RunInterrupted, Stop, StopController
 from op06d.llm import LLMSettings
 from op06d.toolchain import TOOLCHAIN_ENV
 from op06d.tools import Risk, ToolAction, ToolOutput, run_subprocess
@@ -218,6 +220,93 @@ def test_stop_while_waiting_for_approval_does_not_run_the_action(tmp_path):
     [flight] = [e for e in _events(summary) if e.event == "action_interrupted"]
     assert flight.parameters["phase"] == "approval" and "not run" in flight.reason
     assert "was waiting for operator approval at the stop" in summary.report_html_path.read_text(encoding="utf-8")
+
+
+def _needs_approval(tmp_path, tool, stop, **kw):
+    return run_engagement(
+        _engagement(tmp_path), tmp_path / "out", tools=[tool], resolver=lambda h: [IP],
+        notice=lambda line: None, planner=lambda eng: [ToolAction("nmap", IP, {"profile": "aggressive"})],
+        stop_controller=stop, **{"run_now": True, **kw})
+
+
+def _assert_stopped_at_the_approval(summary, tool):
+    assert summary.status == "interrupted" and summary.interrupted.exit_code == 130 and tool.calls == []
+    events = _events(summary)
+    [flight] = [e for e in events if e.event == "action_interrupted"]
+    assert flight.parameters["phase"] == "approval" and flight.parameters["signal"] == "SIGINT"
+    assert len([e for e in events if e.event == "run_interrupted"]) == 1
+    return [e for e in events if e.event == "approval"]
+
+
+def test_a_stop_just_before_the_approval_prompt_waits_is_no_decline(tmp_path):
+    class SignalAfterTheCheck(StopController):
+        """Ctrl+C right after the check that opens the prompt's interruptible region."""
+
+        def check(self):
+            super().check()
+            if sys._getframe(1).f_code.co_name == "interruptible":
+                signal.raise_signal(signal.SIGINT)
+
+    never = threading.Event()
+    tool = FakeTool()
+    try:
+        summary = _needs_approval(tmp_path, tool, SignalAfterTheCheck(), approver=ConsoleApprover(
+            timeout=2, input_fn=lambda: str(never.wait(10)), print_fn=lambda s: None))
+    finally:
+        never.set()
+    assert _assert_stopped_at_the_approval(summary, tool) == []
+
+
+class _StoppedRead:
+    """A terminal whose read returns ``result`` at the moment a stop arrives."""
+
+    def __init__(self, stop, result):
+        self.stop, self.result = stop, result
+
+    def discard(self):
+        return False
+
+    def read(self, prompt, asked_at, deadline):
+        self.stop.requested = Stop(signal.SIGINT, datetime.now(timezone.utc))
+        return self.result
+
+
+@pytest.mark.parametrize("result", [("y", "line"), ("n", "line"), (None, "timeout"), (None, "eof")])
+def test_a_stop_together_with_the_approvals_answer_or_deadline_wins(tmp_path, monkeypatch, result):
+    stop, tool = StopController(), FakeTool()
+    monkeypatch.setattr(approval, "_source", lambda *a: _StoppedRead(stop, result))
+    summary = _needs_approval(tmp_path, tool, stop, approver=ConsoleApprover(timeout=5, print_fn=lambda s: None))
+    assert _assert_stopped_at_the_approval(summary, tool) == []
+
+
+@pytest.mark.parametrize("result", [("run", "line"), ("exit", "line"), (None, "timeout")])
+def test_a_stop_together_with_the_briefs_answer_or_deadline_wins(tmp_path, monkeypatch, result):
+    stop, tool = StopController(), FakeTool()
+    monkeypatch.setattr(approval, "_source", lambda *a: _StoppedRead(stop, result))
+    summary = _needs_approval(tmp_path, tool, stop, run_now=False, stdin_isatty=True, stdout_isatty=True,
+                              brief_prompt=lambda text: None)
+    assert summary.status == "interrupted" and tool.calls == []
+    events = _events(summary)
+    assert not [e for e in events if e.event in ("run_brief", "approval")]
+    [stopped] = [e for e in events if e.event == "run_interrupted"]
+    assert len(stopped.parameters["not_run"]) == 1
+
+
+def test_a_stop_while_the_approval_is_recorded_does_not_run_the_action(tmp_path, monkeypatch):
+    real = AuditLog.record
+
+    def record_then_signal(self, event, *args, **kw):
+        entry = real(self, event, *args, **kw)
+        if event == "approval":
+            signal.raise_signal(signal.SIGINT)
+        return entry
+
+    monkeypatch.setattr(AuditLog, "record", record_then_signal)
+    tool = FakeTool()
+    summary = _needs_approval(tmp_path, tool, StopController(), approver=ConsoleApprover(
+        timeout=5, input_fn=lambda: "y", print_fn=lambda s: None))
+    [granted] = _assert_stopped_at_the_approval(summary, tool)  # the answer came first and stays on record
+    assert granted.allowed is True
 
 
 # --- LLM planner ---------------------------------------------------------------------

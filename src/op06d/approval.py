@@ -26,17 +26,22 @@ exception raised while prompting.
   overall timeout. An empty answer, EOF and the timeout end the prompt with
   its safe outcome (deny, EXIT, not closed).
 - *No stale reader.* On a terminal the read runs on the calling (main) thread,
-  so nothing is left reading stdin once a prompt ends. POSIX: ``input()``
-  under a one-shot ``SIGALRM`` timer that ends it at the deadline (readline
-  cleans up and restores the terminal; SIGINT/SIGTERM handlers, the
-  operator's stop, run during the read as before). Windows: the console's keys
-  are polled (``msvcrt``) with echo and Backspace, in short slices, so Ctrl+C
-  is handled during the wait. Stdin that is not a terminal (piped; tests'
+  so nothing is left reading stdin once a prompt ends. Every read waits in short
+  slices and checks for an operator stop, then the deadline, between them, so a
+  signal that did not wake the read is still acted on. POSIX with line editing:
+  ``input()`` under a repeating ``SIGALRM`` timer whose handler makes those checks
+  (readline keeps the line being typed across a tick). POSIX without it:
+  ``select`` and ``os.read``, not ``input()``, because C stdio drops the part of a
+  line it already read when a signal interrupts it. Windows: the console's keys
+  are polled (``msvcrt``) with echo and Backspace. Stdin that is not a terminal (piped; tests'
   input functions) is read on a helper thread, one pending call per input
   function: a call left pending by a prompt that timed out is not repeated,
   and the line it returns goes to the next prompt only if it arrived after
   that prompt was shown (an earlier one is dropped as typed ahead). Nothing is
   flushed there: there is no terminal buffer.
+- *A stop wins.* An operator stop raises ``RunInterrupted`` out of ``ask``, also
+  when the deadline passes or an answer is read at the same moment: it is checked
+  again after every read, before the answer is used.
 
 ``Asked`` reports the outcome, the answer as read, how many times the prompt
 was asked again, and whether typed-ahead input was discarded (None when stdin
@@ -62,6 +67,7 @@ from __future__ import annotations
 
 import os
 import queue
+import select
 import signal
 import sys
 import threading
@@ -69,6 +75,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Collection
 
+from op06d import interrupt
 from op06d.activity import ANSWER_CHARS, clean, clip_answer, say_answer
 from op06d.redaction import scrub_text
 from op06d.tools import ApprovalHook, ApprovalRequest
@@ -79,6 +86,7 @@ __all__ = ["ANSWER_CHARS", "Asked", "ConsoleApprover", "apply_erase", "ask", "cl
 APPROVE_ANSWERS = frozenset({"y", "yes", "n", "no"})
 _YES = {"y", "yes"}
 _SLICE_S = 0.25  # the longest wait between checks, so a stop or the deadline is seen promptly
+_TICK_S = 0.1  # the same, for a read of a POSIX terminal
 _line_editing: bool | None = None
 
 
@@ -147,11 +155,14 @@ class Asked:
 
 
 class _TimedOut(Exception):
-    """Raised by the prompt's SIGALRM handler to end ``input()`` at the deadline."""
+    """Raised between two slices of a POSIX terminal read, to end it at the deadline."""
 
 
-def _alarm(signum: int, frame: object) -> None:
-    raise _TimedOut
+def _check(deadline: float) -> None:
+    """Between two slices of a read: a stop first, then the deadline."""
+    interrupt.checkpoint()
+    if time.monotonic() >= deadline:
+        raise _TimedOut
 
 
 class _PosixTerminal:
@@ -159,11 +170,15 @@ class _PosixTerminal:
 
     terminal = True
 
-    def __init__(self, fd: int, write_newline: Callable[[], None]) -> None:
+    def __init__(self, fd: int, write: Callable[[str], None]) -> None:
         self._fd = fd
-        self._newline = write_newline
+        self._write = write
 
     def discard(self) -> bool:
+        with interrupt.polled():  # a stop never leaves the terminal's settings changed
+            return self._discard()
+
+    def _discard(self) -> bool:
         """Throw away what was typed before the prompt; True if there was anything.
         Pending bytes, including an unfinished line, are read without waiting (the
         canonical line buffer is opened up for that), then the input queue is flushed."""
@@ -194,28 +209,58 @@ class _PosixTerminal:
         return found
 
     def read(self, prompt: str | None, asked_at: float, deadline: float) -> tuple[str | None, str]:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if deadline - time.monotonic() <= 0:
             return None, "timeout"
-        state = _terminal_state()
-        previous = signal.signal(signal.SIGALRM, _alarm)
-        try:
+        with interrupt.polled():  # a stop is raised by the checks below, never during the clean-up
+            state = _terminal_state()
             try:
-                signal.setitimer(signal.ITIMER_REAL, remaining)
-                line = input(prompt) if prompt is not None else input()
+                line = self._edited(prompt, deadline) if _line_editing else self._plain(prompt, deadline)
+            except _TimedOut:
+                self._write("\n")
+                return None, "timeout"
+            except Exception:  # EOF, or the read failed: no answer
+                return None, "eof"
             finally:
-                signal.setitimer(signal.ITIMER_REAL, 0)
-        except _TimedOut:
-            self._newline()
-            return None, "timeout"
-        except Exception:  # EOF, or the read failed: no answer
-            return None, "eof"
+                # After an answer this changes nothing; after a timeout or a stop, readline may
+                # have left the terminal in its raw mode (no echo).
+                _restore_terminal(state)
+            return line, "line"
+
+    def _edited(self, prompt: str | None, deadline: float) -> str:
+        """``input()`` through readline, under the repeating timer."""
+        reading = True
+
+        def tick(signum: int, frame: object) -> None:
+            if reading:
+                _check(deadline)
+
+        previous = signal.signal(signal.SIGALRM, tick)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, _TICK_S, _TICK_S)
+            return input(prompt) if prompt is not None else input()
         finally:
+            reading = False  # first: a tick from here on raises nothing
+            signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
-            # After an answer this changes nothing; after a timeout or a stop, readline may
-            # have left the terminal in its raw mode (no echo).
-            _restore_terminal(state)
-        return line, "line"
+
+    def _plain(self, prompt: str | None, deadline: float) -> str:
+        """A line as the terminal delivers it, waited for in slices."""
+        if prompt is not None:
+            self._write(prompt)
+        sys.stdout.flush()
+        typed = b""
+        while b"\n" not in typed:
+            _check(deadline)
+            wait = max(0.0, min(_TICK_S, deadline - time.monotonic()))
+            if not select.select([self._fd], [], [], wait)[0]:
+                continue
+            chunk = os.read(self._fd, 4096)
+            if not chunk:  # Ctrl+D: ends the input, or the line if part of one was read
+                break
+            typed += chunk
+        if not typed:
+            raise EOFError
+        return typed.split(b"\n", 1)[0].decode(sys.stdin.encoding, sys.stdin.errors or "strict")
 
 
 class _WindowsConsole:
@@ -241,6 +286,7 @@ class _WindowsConsole:
             self._write(prompt)
         typed: list[str] = []
         while True:
+            interrupt.checkpoint()
             while self._con.kbhit():
                 ch = self._con.getwch()
                 if ch in ("\r", "\n"):
@@ -312,6 +358,7 @@ class _FunctionSource:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None, "timeout"
+            interrupt.checkpoint()
             try:
                 at, line, how = self._lines.get(timeout=min(remaining, _SLICE_S))
             except queue.Empty:
@@ -333,7 +380,7 @@ def _source(input_fn: Callable[..., str] | None, write: Callable[[str], None]) -
             if os.name == "nt":
                 return _WindowsConsole(write)
             if hasattr(signal, "setitimer"):
-                return _PosixTerminal(sys.stdin.fileno(), lambda: write("\n"))
+                return _PosixTerminal(sys.stdin.fileno(), write)
         return _FunctionSource.of(input)
     return _FunctionSource.of(input_fn)
 
@@ -365,6 +412,7 @@ def ask(text: str, *, accepted: Collection[str], again: str, timeout: float,
         else:
             write(shown)
             line, how = src.read(None, asked_at, deadline)
+        interrupt.checkpoint()  # a stop wins over the answer, EOF and the timeout
         if how != "line" or line is None:
             return Asked(how if how in ("eof", "timeout") else "eof", last, reasks, discarded)
         line = last = apply_erase(line)

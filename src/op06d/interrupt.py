@@ -12,7 +12,9 @@ signal:
   ``interruptible()`` region: a model call, an approval wait, a rate-limit
   sleep. Everywhere else it only sets the flag, and the next ``checkpoint()``
   raises. An audit entry or store write in progress is therefore never cut
-  in half by the first signal.
+  in half by the first signal. Inside ``polled()`` (a prompt changing or reading
+  the terminal) it is raised by the next check instead, at most a fraction of a
+  second later, so it cannot cut the terminal's clean-up short.
 
 A second signal while the run is shutting down exits the process at once
 (``os._exit``) with 130 (SIGINT) or 143 (SIGTERM), leaving the evidence
@@ -52,8 +54,8 @@ from op06d.activity import format_line, paint, use_colour
 
 __all__ = [
     "DEADLINE_STOP_LEAD_S", "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
-    "active", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "terminate_then_kill",
-    "tracking",
+    "active", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "polled",
+    "terminate_then_kill", "tracking",
 ]
 
 EXIT_CODES = {signal.SIGINT: 130, signal.SIGTERM: 143}
@@ -190,12 +192,24 @@ class StopController:
 
     @contextmanager
     def interruptible(self) -> Iterator[None]:
-        self.check()
+        # Raised before the check: a signal that lands between the two raises by itself.
         self._depth += 1
         try:
+            self.check()
             yield
         finally:
             self._depth -= 1
+
+    @contextmanager
+    def polled(self) -> Iterator[None]:
+        """Inside an ``interruptible()`` region: a signal only sets the flag, and
+        the code inside calls ``check()`` often. Leaving it checks once more."""
+        depth, self._depth = self._depth, 0
+        try:
+            yield
+        finally:
+            self._depth = depth
+        self.check()
 
     @contextmanager
     def tracking(self, proc: Process) -> Iterator[None]:
@@ -301,6 +315,12 @@ def checkpoint() -> None:
 def interruptible() -> ContextManager[None]:
     """A region a stop may cut short at once (nothing in it writes evidence)."""
     return _active.interruptible() if _active is not None else nullcontext()
+
+
+def polled() -> ContextManager[None]:
+    """A part of an ``interruptible()`` region where a stop is raised only by a
+    ``checkpoint()``, or on leaving it."""
+    return _active.polled() if _active is not None else nullcontext()
 
 
 @contextmanager
