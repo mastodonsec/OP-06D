@@ -158,7 +158,7 @@ The `latest` tag is not used anywhere. Step 5 records what is actually installed
         +---------------------------------------------------------------------------+
         |                                                                           |
         |   scanner  172.31.77.20  ----->  juice-shop 172.31.77.10  :3000           |
-        |   (nmap, httpx,          ----->  dvwa        172.31.77.11  :80            |
+        |   (nmap, httpx, ffuf,    ----->  dvwa        172.31.77.11  :80            |
         |    nuclei, OP-06D code)  ----->  redirect    172.31.77.12  :80            |
         +---------------------------------------------------------------------------+
               |  no route out, no NAT, no published ports, no other network

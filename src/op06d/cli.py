@@ -2004,7 +2004,8 @@ def build_parser() -> argparse.ArgumentParser:
     runs_p.add_argument("--db", required=True, help="path to the evidence store (.db)")
     runs_p.add_argument("--close", default=None, metavar="RUN_ID",
                         help="close this running run as crashed (check first that no op06d process "
-                             "is still using the store)")
+                             "is still using the store); on a closed run that still has remote "
+                             "tasks recorded, ask them to stop again")
     runs_p.add_argument("--yes", action="store_true",
                         help=f"with --close: close without asking for '{CLOSE_ANSWER}' (scripts)")
     runs_p.add_argument("--out", default=None,

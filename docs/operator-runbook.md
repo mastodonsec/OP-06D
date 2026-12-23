@@ -451,7 +451,7 @@ exactly as the run does, using the same network as the run (so use the same
 
 ```
 preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written
-window: open, closes in 3h59m (at 2026-12-13T11:15:23+00:00)
+window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14395s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
@@ -609,9 +609,9 @@ preflight: 5 checks, in order; the first that is not PASS stops the sequence
   client: OP-06D lab (self-owned, isolated)
   signed_scope_ref: LAB-INTERNAL-NOT-A-CLIENT
   authorized_by: operator@example.com
-  window: 2026-12-13T07:15:23+00:00 to 2026-12-13T11:15:23+00:00
-  sha256: 380415da5b8def1f66223e8eebbb0f82ffd9ae2e7b429e17d45cc39425896ab2
-  window now: open, closes in 3h59m (at 2026-12-13T11:15:23+00:00)
+  window: 2026-12-22T23:38:44+00:00 to 2026-12-23T03:43:44+00:00
+  sha256: 3b19ee2e42a6ab152ccc7fc27aa3460b4df2a25d162a430b2df88ab2e03033bb
+  window now: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 [2/5] output: the output folder is usable, its writer lock is free and its audit log verifies
   PASS
   output folder: /out is writable and on a mounted volume
@@ -628,7 +628,7 @@ preflight: 5 checks, in order; the first that is not PASS stops the sequence
   plan sha256: 163be2ea6e26300f78f49fc4453c48805166adfc575a244507f34eb3e11fa1d7 (the run brief shows the same value when the plan is the same)
   approvals the run will ask for: none
 result: PASS (exit 0)
-record: /out/launch/rc-lab-2026-11.preflight.20261213T071523825710Z.json
+record: /out/launch/rc-lab-2026-11.preflight.20261222T234348363058Z.json
 ```
 
 A check that is not PASS is followed by `next:` lines saying what to do. The checks by
@@ -1032,15 +1032,15 @@ the UTC time and the kind of event. This is how you monitor a run. The run brief
 printed as it is, without time or kind. A fixed-planner run in the lab, answered `run`:
 
 ```
-07:15:25Z  run      bd51af29-941a-41d9-b826-0abf4c4e99c8 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-13T11:15:23+00:00 max_rps=50
-07:15:25Z  dns      juice-shop.lab pinned to 172.31.77.10
-07:15:25Z  dns      dvwa.lab pinned to 172.31.77.11
-07:15:25Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-07:15:25Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
-07:15:25Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
+23:43:58Z  run      19e0b40c-6e47-405f-b007-997017c6a2d3 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-23T03:43:44+00:00 max_rps=50
+23:43:58Z  dns      juice-shop.lab pinned to 172.31.77.10
+23:43:58Z  dns      dvwa.lab pinned to 172.31.77.11
+23:43:58Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
-window: open, closes in 3h59m (at 2026-12-13T11:15:23+00:00)
-time left: 3h59m (14394s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
+window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
+time left: 3h59m (14382s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
 scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
@@ -1057,23 +1057,39 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-07:15:28Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
-07:15:25Z  gate     [1/8] allowed nmap juice-shop.lab
-07:15:25Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-07:15:57Z  done     [1/8] nmap ok 32s findings: info=1
-07:15:57Z  gate     [2/8] allowed httpx juice-shop.lab
-07:15:57Z  start    [2/8] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
-07:15:58Z  done     [2/8] httpx ok 1s findings: info=1
-07:15:58Z  gate     [3/8] allowed ffuf juice-shop.lab
-07:15:58Z  start    [3/8] ffuf juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
-07:16:58Z  running  [3/8] ffuf still running (1m)
-07:17:58Z  running  [3/8] ffuf still running (2m)
-07:18:26Z  done     [3/8] ffuf ok 2m29s findings: medium=1, low=3, info=13
-...
-07:22:17Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
-07:22:17Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
-07:22:17Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
-07:22:17Z  report   html /captures/quickstart/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
+23:44:01Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
+23:44:01Z  gate     [1/8] allowed nmap juice-shop.lab
+23:44:01Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
+23:44:32Z  done     [1/8] nmap ok 32s findings: info=1
+23:44:33Z  gate     [2/8] allowed httpx juice-shop.lab
+23:44:33Z  start    [2/8] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
+23:44:33Z  done     [2/8] httpx ok 1s findings: info=1
+23:44:33Z  gate     [3/8] allowed ffuf juice-shop.lab
+23:44:33Z  start    [3/8] ffuf juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
+23:45:33Z  running  [3/8] ffuf still running (1m)
+23:46:33Z  running  [3/8] ffuf still running (2m)
+23:47:02Z  done     [3/8] ffuf ok 2m28s findings: medium=1, low=3, info=13
+23:47:02Z  gate     [4/8] allowed nuclei juice-shop.lab
+23:47:02Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+23:47:08Z  done     [4/8] nuclei ok 6s findings: none
+23:47:08Z  gate     [5/8] allowed nmap dvwa.lab
+23:47:08Z  start    [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
+23:47:35Z  done     [5/8] nmap ok 27s findings: info=1
+23:47:35Z  gate     [6/8] allowed httpx dvwa.lab
+23:47:35Z  start    [6/8] httpx dvwa.lab (172.31.77.11) open_tcp_ports=80 risk=ACTIVE_RECON
+23:47:36Z  done     [6/8] httpx ok 1s findings: info=1
+23:47:36Z  gate     [7/8] allowed ffuf dvwa.lab
+23:47:36Z  start    [7/8] ffuf dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
+23:48:36Z  running  [7/8] ffuf still running (1m)
+23:49:36Z  running  [7/8] ffuf still running (2m)
+23:50:04Z  done     [7/8] ffuf ok 2m28s findings: info=15
+23:50:04Z  gate     [8/8] allowed nuclei dvwa.lab
+23:50:04Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
+23:50:54Z  done     [8/8] nuclei ok 49s findings: info=2
+23:50:54Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
+23:50:54Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
+23:50:54Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
+23:50:54Z  report   html /captures/quickstart/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
 ```
 
 The first line carries the `run_id`, before any action: note it, it names the run in the
@@ -1101,7 +1117,9 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `health` | target health: `TARGET DEGRADED <address> (<target>) during <step> <tool>: <signals>; <probe>. Quarantined: OP-06D sends it nothing more in this run. Call the client's stop contact now.` in red, or `target suspect: ...` in magenta when a confirmation probe found it still answering ([A target degrades during the run](#a-target-degrades-during-the-run)). In JSONL, `address` and `signals` (the signal codes) |
 | `probe` | the target health confirmation probe's gate decision: `allowed confirmation probe of <address> (tcp connect to <ports>)`, or `DENIED ...` with the reason. In red, a watchdog round that got no answer or a refusal while a long action ran: `[<step>] watchdog round <n> of <address> (<tool> running <time>): <port and HEAD results>` ([A target degrades during the run](#a-target-degrades-during-the-run)) |
-| `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted` |
+| `scan` | OpenVAS: `remote task <id> started` with its scan config and limits, and `remote task <id> finished` with its result count |
+| `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted`; also an OpenVAS scan stopped before it finished (at the deadline the kind is `deadline`) |
+| `warning` | gvmd did not confirm that an OpenVAS scan stopped: it may still be running; stop it in Greenbone ([OpenVAS scans](#openvas-scans)) |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
 | `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)` ([Merged findings](#merged-findings)) |
 | `audit` | any other audit entry: its event and reason. At close, `finding_adjusted` for each finding the HTTP-without-TLS rule changes (old and new severity and category, and the rule); during the run, `finding_rerecorded` when a later action records a finding again with different content (the fields that differ). In JSONL, `finding_id` names the finding |
@@ -1123,11 +1141,11 @@ below; nothing else is printed while the prompt waits.
 The run ends with a summary like this one (lab quick start, Docker Desktop):
 
 ```
-run_id: bd51af29-941a-41d9-b826-0abf4c4e99c8
+run_id: 19e0b40c-6e47-405f-b007-997017c6a2d3
 status: completed
 actions: executed=8 denied=0 declined=0 tool_errors=0
 findings by severity: info=31, low=4, medium=2
-report (html): /out/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html
+report (html): /out/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
 ```
@@ -1174,7 +1192,7 @@ closes it later ([Closing a run left running](#closing-a-run-left-running)), and
 run stays `running`.
 
 The exit statuses of `op06d run`: 0 for a run that finished (whatever its actions'
-outcomes, `completed` or `incomplete`), 1 for an internal error, 2 for a problem found
+outcomes: `completed`, `incomplete` or `targets_degraded`), 1 for an internal error, 2 for a problem found
 before any action, 3 for EXIT at the run brief, 130 or 143 for a stop.
 
 If the evidence store in `out` holds a run that is still recorded as `running`, `op06d
@@ -1434,17 +1452,28 @@ The events, in the order a run writes them:
 | `egress_check` | the egress check: once before the run brief (`phase` `brief`) and once per OpenVAS address after RUN NOW (`phase` `in_scope`), with the `verdict` and each probe's `result` |
 | `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only) and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
 | `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
-| `gate_decision` | the gate decides an action: `allowed` and `reason` |
+| `gate_decision` | the gate decides an action: `allowed` and `reason`. The target health probes go through the gate too: tool `target_health` for a confirmation probe, `watchdog` for a watchdog round |
 | `pre_approved` | a tool without a packets-per-second cap ran without asking, because the engagement lists it in `intensity.allow_uncapped`: `engagement`, `authorized_by`, `signed_scope_ref`, the target, the `limits` its `max_rps` maps to |
 | `approval` | you approve or decline an action; `parameters.answer_read` is your answer as read, `typed_ahead_discarded` whether input typed before the prompt was discarded, `reasks` how many times it was asked again |
+| `scan_started` | OpenVAS: the remote task was created and is being started: `task_id`, `config`, `endpoint`, `limits`, `deadline`, `credentials` (references only) and `facts` (the feed versions and the scan config) |
+| `scan_progress` | OpenVAS: the task's `state` and `percent`, on every change and at least every 60 seconds |
+| `scan_stopped` | OpenVAS: the scan was stopped before it finished: `by` (`operator`, `deadline`, `watchdog` or `error`), the partial `results` kept and `remote_stop` (`confirmed` or `not confirmed`) |
+| `scan_finished` | OpenVAS: the scan finished on its own: the `results` kept |
+| `watchdog_round` | the watchdog checked the target of a long action: each port's result, the HEAD's and the round's `verdict` ([A target degrades during the run](#a-target-degrades-during-the-run)) |
+| `watchdog_stop` | the watchdog stopped the action because the target stopped answering: the rounds that led to it |
+| `deadline_reached` | a tool was stopped at its deadline (an OpenVAS scan has `scan_stopped` with `by` `deadline` instead): the window end, or the LLM planner's wall-clock end |
 | `action_executed` | an allowed action has finished: `reason` starts with `ok` or the tool's error code |
+| `scan_cleanup` | OpenVAS, after the action is stored: what was `removed` from gvmd (the task, target and port list), or the `error` |
+| `target_degraded` | an address was quarantined for the rest of the run: `address`, `signals`, the thresholds file and the `probe`, if one was sent |
+| `target_suspect` | a soft signal on an address that the confirmation probe did not confirm; testing continues |
 | `finding_rerecorded` | a later action recorded a finding the run already has, with different content: `finding_id`, `previous_action_id`, `action_id` and `changed` (the fields that differ); the report shows the latest version, and the evidence store keeps the earlier one |
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
-| `action_interrupted` | a stop ended the action that was running or waiting for approval |
+| `action_interrupted` | a stop ended the action that was running or waiting for approval (a running OpenVAS scan has `scan_stopped` and `action_executed` instead) |
 | `loop_terminated` | LLM planner: why the loop stopped (`internal_error` when op06d itself failed) |
 | `run_interrupted` | a stop closed the run as `interrupted` |
 | `run_failed` | an internal error closed the run as `failed`: the error class and a one-line message |
 | `run_recovered` | `op06d runs --close` closed a run left `running` as `crashed`: how it was confirmed and, for each tool process recorded for the run, whether it was stopped |
+| `remote_tasks_recovered` | `op06d runs --close` on a run that is already closed asked its recorded remote tasks to stop again: `remote_tasks` with each outcome; the run's status stays as it was |
 | `log_recovered` | `op06d audit recover` started this segment beside a damaged one; it is the first entry of every segment after the first: `previous_segment`, its `previous_sha256` and `previous_size`, `last_valid_seq` and `last_valid_hash` (the chain continues from that entry), the `damage` (`kind`, `line`, and the `offset` and `length` of the unreadable part), the new `segment`, the `reason` and who ran it (`operator`: `user`, `host`, `pid`) |
 | `finding_adjusted` | the run is closed, before the merge: one entry for each finding the severity mapping's HTTP-without-TLS rule changes, written before the evidence store changes it: `finding_id`, `rule_id`, `severity` and `category` (each `[old, new]`) and `description_sha256` (`[old, new]`, null for no description); the evidence store keeps the finding as it was |
 | `egress_allowlist_cleared` | the run is closing, on every exit path, or `op06d runs --close` (`by` `runs --close`): whether the gateway's list of this run was cleared (`cleared`), and its `sha256` and `map` |
@@ -1459,14 +1488,14 @@ they still verify.
 An allowed action and its result, from the lab quick start:
 
 ```
-{"v":1,"seq":8,"ts":"2026-12-13T07:15:25.665Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"bd51af29-941a-41d9-b826-0abf4c4e99c8"},"allowed":true,"reason":"allow: host in scope; within authorized window; within rate cap of 50 rps","prev_hash":"11b3a32b32721c6917c8383c28472c6759db2c42fce1976b937cf07349f5f71b","hash":"b7f2c0ae72f1d92efa2fbecffdd72cc86a4e722fcfccbeef007d01c77b6048ce"}
-{"v":1,"seq":9,"ts":"2026-12-13T07:15:57.283Z","engagement":"rc-lab-2026-11","event":"action_executed","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"bd51af29-941a-41d9-b826-0abf4c4e99c8"},"allowed":null,"reason":"ok: risk=ACTIVE_RECON output=2244 chars sha256=92face0cd35eae0767810db349c47d1441f0c9a866fe17bbb01da2cea4db98e0 raw_sha256=161fff07415b1cdc73c035db19867d268c7e82d549b2ef44f715e1115f735e82 scanned_ip=172.31.77.10 deadline=2026-12-13T11:15:23+00:00 seconds_left=14394","prev_hash":"b7f2c0ae72f1d92efa2fbecffdd72cc86a4e722fcfccbeef007d01c77b6048ce","hash":"570e5112c076da7afb256992dde8547ac6f3d354354bca8ae1538ec751d423e4"}
+{"v":1,"seq":8,"ts":"2026-12-22T23:44:01.175Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"19e0b40c-6e47-405f-b007-997017c6a2d3"},"allowed":true,"reason":"allow: host in scope; within authorized window; within rate cap of 50 rps","prev_hash":"26d4d4efc33e63e7ca478e93634d657810141ebc1e8a3c9462ec276201d22ff7","hash":"ade43bff6e21bbf7959c22d1ccd1241a4f09a2197cd50921df9ffe3233f55821"}
+{"v":1,"seq":9,"ts":"2026-12-22T23:44:32.892Z","engagement":"rc-lab-2026-11","event":"action_executed","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"19e0b40c-6e47-405f-b007-997017c6a2d3"},"allowed":null,"reason":"ok: risk=ACTIVE_RECON output=2245 chars sha256=af8fe31e1d70c039a6a04c9c41883c6c4bc157eb51bd5ac7275079cb23fdec12 raw_sha256=f72070d81eaae3434c7534b9b5ca639ed8219582844a606d300ccd59f4b8b96a scanned_ip=172.31.77.10 deadline=2026-12-23T03:43:44+00:00 seconds_left=14379","prev_hash":"ade43bff6e21bbf7959c22d1ccd1241a4f09a2197cd50921df9ffe3233f55821","hash":"53c5ee23157a0dcaeaa10cf94408174be5cdbddce4997fd1f8d723b2e7f40dbf"}
 ```
 
-An action refused because the window is closed, from the example engagement:
+An action refused because the window is closed, from a lab run after its window:
 
 ```
-{"v":1,"seq":4,"ts":"2026-12-15T21:36:47.033Z","engagement":"acme-saas-external-2026-11","event":"gate_decision","target":"'app.acme.com'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"e0937d3e-288c-419e-afe9-9a1dbcaf415f"},"allowed":false,"reason":"deny: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)","prev_hash":"57334abbe511c07270ce9e9e65b2c375bdc792b9585f6e4855ed69b4233d345c","hash":"44971e91c930630640bd41ccc67d7043c47b487b378058ee42293bfddf7453f8"}
+{"v":1,"seq":4,"ts":"2026-12-22T23:43:58.170Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"5b8aa7ef-8348-4d8f-afe3-9c968f401c92"},"allowed":false,"reason":"deny: outside authorized window (at or after end 2026-11-10T00:00:00+00:00)","prev_hash":"390b551d1ec335c69255106daee5b5f91c5f6d1c9c675876b23be273a29eb80e","hash":"12431ac38e5550ac1f5b79468aac0a94ae99240afe315c509989765422e2ca7f"}
 ```
 
 Other refusals are `gate_decision` entries with `"allowed":false` and a `reason`
@@ -1501,6 +1530,12 @@ starting `deny:`, for example:
   `http_services=http://<address>:<port>,...` and its wordlist (`wordlist_entries=7411
   wordlist_files=<file>@SecLists:<commit>:sha256=<sha256>:entries=<n>,...`) in its
   `action_executed` reason.
+- a quarantined target: `deny: target_degraded: <address> was found degraded at <time> during <tool> on <target> (step <n>) and is quarantined for the rest of this run; ...`
+  ([A target degrades during the run](#a-target-degrades-during-the-run)).
+- OpenVAS without its pre-approval, or with a `max_rps` below its floor:
+  `deny: uncapped_not_authorized: openvas has no packets-per-second cap and the engagement does not list it in intensity.allow_uncapped`,
+  or `deny: rate_below_floor: ...`. OpenVAS without a working egress gateway: `deny: egress_not_configured: ...`
+  and the other `egress_` codes in [openvas-tool.md](openvas-tool.md#egress-gateway).
 - LLM planner, after the run's wall-clock end: `deny: deadline_passed: the run wall-clock end (<time>) has passed`.
 
 A declined approval is an `approval` entry with `"allowed":false`, the reason
@@ -1533,9 +1568,11 @@ handles both signals the same way, with either planner:
 1. The nmap, httpx, ffuf or nuclei process that is running is terminated (and killed if it has not
    exited 3 seconds later), together with any process it started, and no further
    action or model call starts. That action is
-   not stored in the evidence store, and its partial output is discarded.
+   not stored in the evidence store, and its partial output is discarded. A running
+   OpenVAS scan is asked to stop through gvmd instead; its action is stored with the
+   partial results it had ([OpenVAS scans](#openvas-scans)).
 2. The audit log gets an `action_interrupted` entry for that action (tool, target and
-   step) and a `run_interrupted` entry with the signal, the time and, for the fixed
+   step; for OpenVAS, `scan_stopped` and `action_executed`) and a `run_interrupted` entry with the signal, the time and, for the fixed
    planner, the actions of its plan that did not run. The LLM planner also writes
    `loop_terminated` with reason `interrupted`.
 3. The run is closed in the evidence store with status `interrupted` and the audit
@@ -1638,6 +1675,8 @@ The status is one of:
   the window (`window_expired`, `window_not_open`, `window_ending`), the model
   (`model_failure`, `model_refused`, `planner_failure`), the gate (`gate_unusable`) or
   the audit log (`audit_failure`);
+- `targets_degraded`: every in-scope address was quarantined as degraded, which ended
+  the run ([A target degrades during the run](#a-target-degrades-during-the-run));
 - `interrupted`: it was stopped as above;
 - `exited`: the run ended with EXIT at the run brief, before any action
   ([The run brief](#the-run-brief));
@@ -2119,31 +2158,31 @@ postflight: 6 checks, in order; the first that is not PASS stops the sequence
 [1/6] run: the run exists, belongs to the engagement and is closed
   PASS
   ...
-  run: bd51af29-941a-41d9-b826-0abf4c4e99c8
-  started: 2026-12-13T07:15:25.008810+00:00
-  ended: 2026-12-13T07:22:17.329687+00:00
+  run: 19e0b40c-6e47-405f-b007-997017c6a2d3
+  started: 2026-12-22T23:43:58.032567+00:00
+  ended: 2026-12-22T23:50:54.690491+00:00
   status: completed
 [2/6] audit_chain: every segment of the audit log verifies
   PASS
   audit log: /out/audit/rc-lab-2026-11.audit.jsonl
-  segment 1: rc-lab-2026-11.audit.jsonl 214 entries (seq 1-214) 168211 bytes sha256 bba9a09b0bcd31a02f04098ee410af23e88d5654d69c43d02c863660bed4bcc2
-  verified: 214 entries in 1 segment(s)
+  segment 1: rc-lab-2026-11.audit.jsonl 38 entries (seq 1-38) 25590 bytes sha256 784e9fc6e06a09911bf821da536307b3b85bc932df0852ef1722982f8dbc6c33
+  verified: 38 entries in 1 segment(s)
 [3/6] audit_hash: the audit log's SHA-256 equals the one stored for the run and shown in the report
   PASS
-  rc-lab-2026-11.audit.jsonl: sha256 bba9a09b0bcd31a02f04098ee410af23e88d5654d69c43d02c863660bed4bcc2 equals the one stored for the run
-  the report rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html shows the same value
+  rc-lab-2026-11.audit.jsonl: sha256 784e9fc6e06a09911bf821da536307b3b85bc932df0852ef1722982f8dbc6c33 equals the one stored for the run
+  the report rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html shows the same value
 [4/6] egress: not applicable: the run loaded no egress allowlist
 [5/6] report: the run's report exists and is not empty
   PASS
-  HTML report: /out/rc-lab-2026-11-bd51af29-941a-41d9-b826-0abf4c4e99c8.html (211972 bytes)
+  HTML report: /out/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html (51701 bytes)
   PDF report: none (none was asked for, or no PDF backend was available)
 [6/6] record: the manifest of the engagement record
   PASS
-  manifest: /out/launch/rc-lab-2026-11.manifest.20261213T072352431939Z.json (5 files, each with its size and sha256; the engagement file by its hash only)
+  manifest: /out/launch/rc-lab-2026-11.manifest.20261222T235107482993Z.json (4 files, each with its size and sha256; the engagement file by its hash only)
   evidence store: evidence.db (no pending -wal)
-  preflight record: rc-lab-2026-11.preflight.20261213T071523825710Z.json (PASS) checked the same engagement file
+  preflight record: rc-lab-2026-11.preflight.20261222T234348363058Z.json (PASS) checked the same engagement file
 result: PASS (exit 0)
-record: /out/launch/rc-lab-2026-11.postflight.20261213T072352395590Z.json
+record: /out/launch/rc-lab-2026-11.postflight.20261222T235107404373Z.json
 ```
 
 The two sections below are the same checks by hand.

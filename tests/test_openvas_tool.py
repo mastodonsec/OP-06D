@@ -1066,7 +1066,10 @@ def test_allow_uncapped_defaults_to_empty():
 def test_the_example_engagement_enables_openvas(tmp_path):
     data = yaml.safe_load((Path(__file__).resolve().parent.parent / "examples" / "engagement-openvas.yaml")
                           .read_text(encoding="utf-8"))
-    assert data["tool_options"]["openvas"] == {"gmp_socket": "/run/gvmd/gvmd.sock", "credential": "openvas"}
+    assert data["tool_options"]["openvas"] == {
+        "gmp_socket": "/run/gvmd/gvmd.sock", "credential": "openvas",
+        "egress_gateway_socket": "/run/op06d-egress/gateway.sock",
+        "egress_probe_socket": "/run/op06d-egress/probe.sock"}
     data["tool_credentials"]["openvas"]["source"] = f"env:{ENV}"
     eng = parse_engagement(yaml.safe_dump(data))
     assert eng.tool_options_for(openvas.NAME)["gmp_username"] == "admin"

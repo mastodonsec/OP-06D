@@ -64,6 +64,20 @@ tool_options:
 Any other key, or a bad value, fails the load with
 `tool_options.openvas: <why>`. A `file:` credential must be mode 0600 on Linux.
 
+The GMP password is read when the engagement file is loaded. If it cannot be
+read (an unset variable, a missing file, a wrong file mode), the load fails with
+`tool_credentials.openvas: <why>` and nothing runs: fix the `source` it names and
+run the command again.
+
+`deny: credential_unavailable: tool_credentials.openvas was not read` refuses an
+OpenVAS action before the gate when the engagement was loaded without reading its
+credentials; nothing reaches gvmd. `op06d plan`, `op06d preflight` and `op06d run`
+always read them, so they stop at the load error above instead. It can happen in
+code that calls `parse_engagement(..., read_credentials=False)`: load the
+engagement with its credentials before building the tools. If an `op06d` command
+shows it, check `tool_credentials.openvas` and its `source`, run the command again,
+and report it as a bug if it persists.
+
 Without `tool_options.openvas`, nothing changes: the plan, its `plan_sha256`,
 the plan line and the counts are the same as without the plugin.
 
@@ -109,6 +123,11 @@ of Greenbone's compose file, sets it up:
 forwards nothing from it to any other network, and ospd-openvas has no default
 route. Docker gives containers addresses only from 172.31.78.0/28. The gateway
 answers for the rest of the upper half, the stand-in pool 172.31.78.128/25.
+
+The egress check's `host` probe goes to the Docker host's address, which the gateway
+takes from its outside network's default gateway. Where that is not the host's address,
+or there is no default gateway, give the address to `op06d egress-gateway` with
+`--host-address <address>` in the overlay's `command`.
 
 **Stand-ins.** While a run's allowlist is loaded, each address its OpenVAS
 actions scan has a stand-in address from the pool. The gateway translates the
