@@ -12,8 +12,8 @@ for the detail. This operator runbook is separate from the lab runbook,
 Run the lab quick start ([lab/README.md](../lab/README.md)) once before your
 engagement work, so you know what a normal run, report and audit log look like.
 
-Every command below uses the v0.0.7 release image by digest:
-`ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5`.
+Every command below uses the v0.0.8 release image by digest:
+`ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53`.
 
 ## 1. Before you scan
 
@@ -99,7 +99,7 @@ below), with the image's capable nmap as the entrypoint:
 bash (Linux):
 
 ```bash
-docker run --rm --network host --cap-add NET_RAW --cap-add NET_ADMIN -e NMAP_PRIVILEGED=1 --entrypoint /usr/lib/op06d/nmap-raw ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 -Pn -sS -p <closed-port> --reason <in-scope-target>
+docker run --rm --network host --cap-add NET_RAW --cap-add NET_ADMIN -e NMAP_PRIVILEGED=1 --entrypoint /usr/lib/op06d/nmap-raw ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 -Pn -sS -p <closed-port> --reason <in-scope-target>
 ```
 
 Read the `REASON` column, for example `closed  reset ttl 52`, and the latency on the
@@ -119,13 +119,13 @@ Read the `REASON` column, for example `closed  reset ttl 52`, and the latency on
 PowerShell 7:
 
 ```powershell
-docker pull ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5
+docker pull ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53
 ```
 
 bash / zsh:
 
 ```bash
-docker pull ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5
+docker pull ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53
 ```
 
 **Verify its signature** with [cosign](https://github.com/sigstore/cosign). A valid
@@ -135,16 +135,16 @@ verification, and you do not use the image.
 PowerShell 7:
 
 ```powershell
-cosign verify ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
-  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v0.0.7" `
+cosign verify ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
+  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v0.0.8" `
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 bash / zsh:
 
 ```bash
-cosign verify ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
-  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v0.0.7" \
+cosign verify ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
+  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v0.0.8" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -157,19 +157,19 @@ Without cosign installed, run it from its own image, as in the README's
 PowerShell 7:
 
 ```powershell
-docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 version
+docker run --rm ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 version
 ```
 
 bash / zsh:
 
 ```bash
-docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 version
+docker run --rm ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 version
 ```
 
 **Expected output:**
 
 ```
-op06d 0.0.7
+op06d 0.0.8
 nmap 7.93
 httpx 1.13.1 (ProjectDiscovery)
 ffuf 2.3.0
@@ -190,14 +190,14 @@ when the image it is given has another one, so save it again for each new image.
 bash / zsh:
 
 ```bash
-docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 launcher > op06d_launcher.py
+docker run --rm ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 launcher > op06d_launcher.py
 ```
 
 PowerShell (through `cmd`, which writes the bytes as they are; PowerShell's own `>` can
 change the encoding and the line ends):
 
 ```powershell
-cmd /c "docker run --rm ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 launcher > op06d_launcher.py"
+cmd /c "docker run --rm ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 launcher > op06d_launcher.py"
 ```
 
 Check what it is:
@@ -214,7 +214,7 @@ PowerShell 7:
 python op06d_launcher.py --version
 ```
 
-**Expected output:** `op06d launcher 0.0.7`, the version the image prints.
+**Expected output:** `op06d launcher 0.0.8`, the version the image prints.
 
 **Make a fresh working directory for each run**, holding the run's `engagement.yaml`
 and an empty `out` directory owned by your user. If Docker creates `out`, it is owned by
@@ -425,7 +425,7 @@ window and just before `run`. It needs no `out` directory and writes nothing.
 bash (Linux):
 
 ```bash
-docker run --rm   --network host   --user "$(id -u):$(id -g)"   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro"   ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5   plan --engagement engagement.yaml
+docker run --rm   --network host   --user "$(id -u):$(id -g)"   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro"   ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53   plan --engagement engagement.yaml
 ```
 
 PowerShell 7:
@@ -433,14 +433,14 @@ PowerShell 7:
 ```powershell
 docker run --rm `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   plan --engagement engagement.yaml
 ```
 
 bash / zsh (macOS):
 
 ```bash
-docker run --rm   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro"   ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5   plan --engagement engagement.yaml
+docker run --rm   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro"   ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53   plan --engagement engagement.yaml
 ```
 
 It runs no tool, calls no model, takes no rate slot, asks for no approval and writes
@@ -571,7 +571,7 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   preflight --engagement engagement.yaml --out /out
 ```
 
@@ -581,7 +581,7 @@ PowerShell 7:
 docker run --rm `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   preflight --engagement engagement.yaml --out /out
 ```
 
@@ -591,7 +591,7 @@ bash / zsh (macOS):
 docker run --rm \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   preflight --engagement engagement.yaml --out /out
 ```
 
@@ -643,13 +643,13 @@ The host launcher (step 2) adds the checks only the Docker host can make, and ru
 bash / zsh:
 
 ```bash
-python3 op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+python3 op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
 PowerShell 7:
 
 ```powershell
-python op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+python op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
 It runs four checks in this order and stops at the first one that is not PASS:
@@ -692,7 +692,7 @@ With OpenVAS on Linux, name the password file:
 bash (Linux):
 
 ```bash
-python3 op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out --gmp-password gmp-password
+python3 op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out --gmp-password gmp-password
 ```
 
 On Docker Desktop for Windows a mounted file is readable by all inside the container, and op06d
@@ -725,13 +725,13 @@ nothing is sent.
 bash / zsh:
 
 ```bash
-python3 op06d_launcher.py run --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+python3 op06d_launcher.py run --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
 PowerShell 7:
 
 ```powershell
-python op06d_launcher.py run --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+python op06d_launcher.py run --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
 `all` runs the check, the run and postflight, in that order:
@@ -739,13 +739,13 @@ python op06d_launcher.py run --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8
 bash / zsh:
 
 ```bash
-python3 op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+python3 op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
 PowerShell 7:
 
 ```powershell
-python op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+python op06d_launcher.py all --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
 The run is attached to your terminal: you answer EXIT / RUN NOW, and any approval, as
@@ -774,7 +774,7 @@ docker run --rm -it \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   run --engagement engagement.yaml --out /out
 ```
 
@@ -784,7 +784,7 @@ PowerShell 7:
 docker run --rm -it `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   run --engagement engagement.yaml --out /out
 ```
 
@@ -794,7 +794,7 @@ bash / zsh (macOS):
 docker run --rm -it \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   run --engagement engagement.yaml --out /out
 ```
 
@@ -820,7 +820,7 @@ docker run --rm -it \
   --env-file anthropic.env \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider anthropic
 ```
 
@@ -831,7 +831,7 @@ docker run --rm -it `
   --env-file anthropic.env `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   run --engagement engagement.yaml --out /out --planner llm --llm-provider anthropic
 ```
 
@@ -842,7 +842,7 @@ docker run --rm -it \
   --env-file anthropic.env \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider anthropic
 ```
 
@@ -867,7 +867,7 @@ docker run --rm -it \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider local
 ```
 
@@ -887,7 +887,7 @@ docker run --rm -it \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider local \
   --llm-endpoint http://172.17.0.1:11434 --llm-allow-private 172.17.0.1
 ```
@@ -902,7 +902,7 @@ PowerShell 7:
 docker run --rm -it `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   run --engagement engagement.yaml --out /out --planner llm --llm-provider local `
   --llm-endpoint http://192.168.65.254:11434 --llm-allow-private 192.168.65.254
 ```
@@ -913,7 +913,7 @@ bash / zsh (macOS):
 docker run --rm -it \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   run --engagement engagement.yaml --out /out --planner llm --llm-provider local \
   --llm-endpoint http://192.168.65.254:11434 --llm-allow-private 192.168.65.254
 ```
@@ -990,7 +990,7 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   run --engagement engagement.yaml --out /out --run-now
 ```
 
@@ -1642,7 +1642,7 @@ bash (Linux):
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   runs --db /out/evidence.db
 ```
 
@@ -1651,7 +1651,7 @@ PowerShell 7:
 ```powershell
 docker run --rm `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   runs --db /out/evidence.db
 ```
 
@@ -1660,7 +1660,7 @@ bash / zsh (macOS):
 ```bash
 docker run --rm \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   runs --db /out/evidence.db
 ```
 
@@ -1703,7 +1703,7 @@ bash (Linux):
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   report --db /out/evidence.db --run "$RUN" --out /out
 ```
 
@@ -1712,7 +1712,7 @@ PowerShell 7:
 ```powershell
 docker run --rm `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   report --db /out/evidence.db --run $RUN --out /out
 ```
 
@@ -1721,7 +1721,7 @@ bash / zsh (macOS):
 ```bash
 docker run --rm \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   report --db /out/evidence.db --run "$RUN" --out /out
 ```
 
@@ -1770,7 +1770,7 @@ bash (Linux):
 ```bash
 docker run --rm -it --user "$(id -u):$(id -g)" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   runs --db /out/evidence.db --close "$RUN"
 ```
 
@@ -1779,7 +1779,7 @@ PowerShell 7:
 ```powershell
 docker run --rm -it `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   runs --db /out/evidence.db --close $RUN
 ```
 
@@ -1788,7 +1788,7 @@ bash / zsh (macOS):
 ```bash
 docker run --rm -it \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   runs --db /out/evidence.db --close "$RUN"
 ```
 
@@ -1955,7 +1955,7 @@ bash (Linux):
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   audit recover --out /out --engagement "$ENGAGEMENT" --reason "<why>"
 ```
 
@@ -1964,7 +1964,7 @@ PowerShell 7:
 ```powershell
 docker run --rm `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   audit recover --out /out --engagement $ENGAGEMENT --reason "<why>"
 ```
 
@@ -1973,7 +1973,7 @@ bash / zsh (macOS):
 ```bash
 docker run --rm \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   audit recover --out /out --engagement "$ENGAGEMENT" --reason "<why>"
 ```
 
@@ -2101,7 +2101,7 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   postflight --engagement engagement.yaml --out /out
 ```
 
@@ -2112,7 +2112,7 @@ docker run --rm `
   --network none `
   -v "${PWD}/engagement.yaml:/work/engagement.yaml:ro" `
   -v "${PWD}/out:/out" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   postflight --engagement engagement.yaml --out /out
 ```
 
@@ -2123,7 +2123,7 @@ docker run --rm \
   --network none \
   -v "$PWD/engagement.yaml:/work/engagement.yaml:ro" \
   -v "$PWD/out:/out" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   postflight --engagement engagement.yaml --out /out
 ```
 
@@ -2136,13 +2136,13 @@ With the host launcher, `all` runs postflight itself. On its own:
 bash / zsh:
 
 ```bash
-python3 op06d_launcher.py postflight --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+python3 op06d_launcher.py postflight --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
 PowerShell 7:
 
 ```powershell
-python op06d_launcher.py postflight --image ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 --engagement engagement.yaml --out out
+python op06d_launcher.py postflight --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
 It takes the same `--gmp-password` and `--env` as the run, and `-- --run <run_id>` to
@@ -2237,7 +2237,7 @@ bash (Linux):
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/out:/out:ro" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   audit verify --out /out --engagement "$ENGAGEMENT"
 ```
 
@@ -2246,7 +2246,7 @@ PowerShell 7:
 ```powershell
 docker run --rm `
   -v "${PWD}/out:/out:ro" `
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 `
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 `
   audit verify --out /out --engagement $ENGAGEMENT
 ```
 
@@ -2255,7 +2255,7 @@ bash / zsh (macOS):
 ```bash
 docker run --rm \
   -v "$PWD/out:/out:ro" \
-  ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 \
+  ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 \
   audit verify --out /out --engagement "$ENGAGEMENT"
 ```
 
@@ -2351,19 +2351,19 @@ evidence store, never the store itself. Replace `<run_id>`, `<finding id>` and
 bash (Linux):
 
 ```bash
-docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 -v "$PWD/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
+docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 -v "$PWD/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
 ```
 
 PowerShell 7:
 
 ```powershell
-docker run --rm --entrypoint python3 -v "${PWD}/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
+docker run --rm --entrypoint python3 -v "${PWD}/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
 ```
 
 bash / zsh (macOS):
 
 ```bash
-docker run --rm --entrypoint python3 -v "$PWD/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:d673152cc8bc547cf8addf080f3d48447117e1915897a721c1d97cdd5f3edbf5 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
+docker run --rm --entrypoint python3 -v "$PWD/out:/out:ro" ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 -c "import contextlib, sys; from op06d.audit import read_log; from op06d.evidence import EvidenceStore; run, fid, log = sys.argv[1:4]; keep = contextlib.ExitStack(); s = keep.enter_context(EvidenceStore.read_snapshot('/out/evidence.db')); e = {x.seq: x for x in read_log(log)}; a = {x.action_id: x for x in s.list_actions(run)}; [print(f'action {x.iteration} {x.tool} {x.target}: gate_decision seq {x.gate_seq}, action_executed seq {x.executed_seq}') for x in (a[r.action_id] for r in s.list_finding_actions(run, fid))]; [print(f'earlier version {h.n} ({h.kind}): {e[h.audit_seq].event} seq {h.audit_seq}: {e[h.audit_seq].reason}') for h in s.list_finding_history(run, fid)]" "<run_id>" "<finding id>" "/out/audit/<engagement>.audit.jsonl"
 ```
 
 **Expected output:** one `action` line per action that recorded the finding, then one
