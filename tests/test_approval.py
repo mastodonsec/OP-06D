@@ -478,15 +478,14 @@ STOP_CHILD = textwrap.dedent("""
         threading.Thread(target=signal_from_here, daemon=True).start()
     before = termios.tcgetattr(0)
     stop = interrupt.StopController(force_exit=lambda code: None)
-    how = "ANSWERED"
     def prompt():
-        approval.ask("ASK? ", accepted={"y"}, again="AGAIN? ", timeout=timeout, write=write)
+        return approval.ask("ASK? ", accepted={"y"}, again="AGAIN? ", timeout=timeout, write=write).outcome
     try:
         if case == "close":
-            prompt()
+            how = "OUTCOME " + prompt()
         else:
             with stop.active(), stop.interruptible():
-                prompt()
+                how = "OUTCOME " + prompt()
     except interrupt.RunInterrupted as exc:
         how = "STOPPED " + exc.stop.name
     except KeyboardInterrupt:
@@ -605,12 +604,16 @@ def test_pty_ctrl_c_during_a_prompt_stops_cleanly(pty_child):
 
 @posix_only
 @pytest.mark.parametrize("case, signum, ended", [
-    ("unwoken", "SIGINT", "STOPPED SIGINT"), ("unwoken", "SIGTERM", "STOPPED SIGTERM"),
-    ("discard", "SIGINT", "STOPPED SIGINT"), ("close", "SIGINT", "KEYBOARD"),
+    ("unwoken", "SIGINT", ("STOPPED SIGINT",)), ("unwoken", "SIGTERM", ("STOPPED SIGTERM",)),
+    ("discard", "SIGINT", ("STOPPED SIGINT",)),
+    # With line editing, input() turns the late Ctrl+C into EOF on Python 3.13 and later. Both
+    # mean "not closed" to op06d runs --close.
+    ("close", "SIGINT", ("KEYBOARD", "OUTCOME eof")),
 ])
 def test_pty_a_signal_that_does_not_wake_the_read_ends_the_prompt(pty_child, case, signum, ended):
     child = pty_child(code=STOP_CHILD, extra=(case, signum))
-    assert f"{ended} prompt=True terminal=True END" in child.until(" END")
+    out = child.until(" END")
+    assert any(f"{how} prompt=True terminal=True END" in out for how in ended), out
 
 
 @posix_only
