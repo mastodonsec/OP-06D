@@ -36,7 +36,6 @@ import html as _html
 import sys
 from pathlib import Path
 
-from op06d.evidence import EvidenceStore
 from op06d.report import (
     COVERAGE_INTRO,
     DEGRADED_APPENDIX,
@@ -50,7 +49,6 @@ from op06d.report import (
     MethodologySection,
     Report,
     ScopeSection,
-    build_report,
     member_rows,
     planner_rows,
 )
@@ -547,14 +545,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["html", "pdf", "both"], default="html")
     args = parser.parse_args(argv)
 
-    # Read a private copy: the store may belong to another user (a lab capture).
-    with EvidenceStore.read_snapshot(args.db) as store:
-        reconstructed = store.reconstruct_run(args.run)
-    report = build_report(reconstructed)
+    from op06d.run_report import load_report, report_stem  # imports this module
+
+    report = load_report(args.db, args.run)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{report.header.engagement}-{args.run}"
+    stem = report_stem(report, args.run)
 
     if args.format in ("html", "both"):
         html_path = out_dir / f"{stem}.html"

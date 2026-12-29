@@ -304,6 +304,7 @@ counters, and makes the probe's one TCP connect per request
 | `check_registry_loader_slot` | more than one registry-loader entry, or a malformed one |
 | `check_registry_binding` | `REGISTRY` bound anywhere but once at `registry.py`'s module level, `active_registry` anywhere but once at `toolplugin.py`'s, or either rebound on another object (`op06d.registry.REGISTRY = ...`, `setattr`, `vars()[...]`) |
 | `check_tools_module`, `check_toolbox_use`, `check_raw_tool_use` | a tool invoked from anywhere but `GatedToolbox.execute`, or the toolbox used beyond its public surface |
+| `test_the_read_modules_load_no_tool_code_and_build_no_toolbox` | `reader.py` or `evidence_read.py`, the read side frontends use, importing `tools.py`, `orchestrator.py`, the registry or a plugin at any depth; either of them or `run_report.py`, which builds reports with the plugins' wording, naming `GatedToolbox` or a function that builds tools |
 | `test_chokepoint_boundary.py` | a tool module imported by anything but its plugin module, or a plugin module imported by anything but `registry.py` (and other plugin modules) |
 | `test_registry.py` | a shipped plugin list other than nmap, httpx, ffuf, nuclei and openvas, a registry that can be changed after it is built, or a core module that must change for a new plugin (a test-only plugin must reach the toolbox, the plan, normalization, the report and the toolchain record) |
 | `test_container_image.py` | lab/ reachable from the image build |

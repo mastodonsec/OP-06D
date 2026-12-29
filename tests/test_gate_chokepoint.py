@@ -1468,7 +1468,56 @@ def test_orchestrator_uses_the_toolbox_only_through_execute():
 
 def test_new_modules_are_where_the_chokepoint_scan_covers_them():
     assert (SRC / "llm.py").exists() and (SRC / "redaction.py").exists()
+    assert all((SRC / name).exists() for name in (*READ_MODULES, REPORT_READ_MODULE))
     assert not check_layout(SRC)
+
+
+# --- the read side: what a frontend uses never reaches the tools -----------------------
+
+# The read API and the store's read side: no import, at any depth, of a module that runs or describes tools.
+READ_MODULES = ("reader.py", "evidence_read.py")
+# Report building for frontends: it needs the plugins' wording, through the registry, and nothing that runs them.
+REPORT_READ_MODULE = "run_report.py"
+READ_SIDE_FORBIDDEN = frozenset({"tools.py", "orchestrator.py", "registry.py", "nmap_tool.py", "nuclei_tool.py"})
+TOOLBOX_NAMES = frozenset({"GatedToolbox", "default_tools", BUILD_TOOLS, "run_engagement"})
+
+
+def module_level_imports(modules: dict[str, ast.Module], start: str) -> set[str]:
+    """The files of ``modules`` that importing ``start`` loads, itself included."""
+    seen: set[str] = set()
+    todo = [start]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for node in ast.walk(modules[name]):
+            if node._scope == "" and isinstance(node, (ast.Import, ast.ImportFrom)):  # type: ignore[attr-defined]
+                for module in imported_modules(node, name):
+                    path = module.removeprefix("op06d.").replace(".", "/") + ".py"
+                    if module.startswith("op06d.") and path in modules:
+                        todo.append(path)
+    return seen
+
+
+def names_used(tree: ast.Module) -> set[str]:
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} \
+        | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} \
+        | {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+
+
+def test_the_read_modules_load_no_tool_code_and_build_no_toolbox():
+    modules = src_modules()
+    for name in READ_MODULES:
+        loaded = module_level_imports(modules, name)
+        assert not loaded & READ_SIDE_FORBIDDEN and not any(is_plugin_module(m) for m in loaded), (name, loaded)
+        assert REPORT_READ_MODULE not in loaded and "report.py" not in loaded
+    for name in (*READ_MODULES, REPORT_READ_MODULE):
+        assert not names_used(modules[name]) & TOOLBOX_NAMES, name
+        assert name not in SUBPROCESS_USE_ALLOWLIST and name not in NETWORK_USE_ALLOWLIST
+    # Not vacuous: the store's write side does load the tool runner.
+    assert "tools.py" in module_level_imports(modules, "evidence.py")
+    assert "GatedToolbox" in names_used(modules["cli.py"])
 
 
 # --- health_signals hooks are data only ----------------------------------------------
