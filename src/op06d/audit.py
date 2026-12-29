@@ -3,8 +3,9 @@
 One append-only JSONL log per engagement, keyed to the engagement ID from the
 engagement model, so a client's trail is self-contained and handoverable as evidence.
 What reads it: ``op06d`` verifies the chain with ``read_log`` / ``verify_log``
-before it extends a log and on request, and the live activity stream
-(``op06d.activity``) observes each entry as it is written. The report does not
+before it extends a log and on request, ``op06d.reader`` reads new entries while
+a run writes them, and the live activity stream (``op06d.activity``) observes
+each entry as it is written. The report does not
 read its content: closing a run records the SHA-256 of the log file it wrote to
 in the evidence store (``runs.audit_log_sha256``) and the report shows that hash.
 
@@ -297,23 +298,35 @@ class LogState:
         return self.segments[-1]
 
 
-def _scan(number: int, path: Path, raw: bytes, seq: int, prev: str, engagement: str | None) -> Segment:
-    """Read one segment's entries, continuing the chain at ``seq`` / ``prev``,
-    up to the first line that does not verify."""
-    entries: list[AuditEntry] = []
-    offset = 0
-    n = 0
-    sha = hashlib.sha256(raw).hexdigest()
+@dataclass(frozen=True)
+class Scan:
+    """The entries read from a part of a segment, the byte offset in the file
+    where each starts, and the damage that ended the read, if any."""
 
-    def damaged(kind: str, detail: str) -> Segment:
-        hurt = AuditLogDamaged(path, n, kind, detail, offset=offset, length=len(raw) - offset)
-        return Segment(number, path, len(raw), sha, tuple(entries), hurt)
+    entries: tuple[AuditEntry, ...]
+    offsets: tuple[int, ...]
+    damage: AuditLogDamaged | None = None
+
+
+def scan_entries(path: Path, raw: bytes, seq: int, prev: str, engagement: str | None, *, start: int = 0,
+                 lines: int = 0) -> Scan:
+    """Read the entries in ``raw``, which begins at byte ``start`` of ``path``
+    after ``lines`` lines, continuing the chain at ``seq`` / ``prev``, up to the
+    first line that does not verify."""
+    entries: list[AuditEntry] = []
+    offsets: list[int] = []
+    offset = 0
+    n = lines
+
+    def damaged(kind: str, detail: str) -> Scan:
+        hurt = AuditLogDamaged(path, n, kind, detail, offset=start + offset, length=len(raw) - offset)
+        return Scan(tuple(entries), tuple(offsets), hurt)
 
     while offset < len(raw):
         n += 1
         end = raw.find(b"\n", offset)
         if end < 0:
-            return damaged(DAMAGE_TORN, f"{len(raw) - offset} byte(s) at offset {offset} without a line end")
+            return damaged(DAMAGE_TORN, f"{len(raw) - offset} byte(s) at offset {start + offset} without a line end")
         line = raw[offset:end]
         try:
             entry = AuditEntry.model_validate_json(line)
@@ -333,11 +346,18 @@ def _scan(number: int, path: Path, raw: bytes, seq: int, prev: str, engagement: 
         engagement = entry.engagement
         seq, prev = entry.seq, entry.hash
         entries.append(entry)
+        offsets.append(start + offset)
         offset = end + 1
-    return Segment(number, path, len(raw), sha, tuple(entries))
+    return Scan(tuple(entries), tuple(offsets))
 
 
-def _link_problem(before: Segment, after: Segment) -> str | None:
+def _scan(number: int, path: Path, raw: bytes, seq: int, prev: str, engagement: str | None) -> Segment:
+    """Read one whole segment, continuing the chain at ``seq`` / ``prev``."""
+    scan = scan_entries(path, raw, seq, prev, engagement)
+    return Segment(number, path, len(raw), hashlib.sha256(raw).hexdigest(), scan.entries, scan.damage)
+
+
+def link_problem(before: Segment, after: Segment) -> str | None:
     """Why ``after`` does not continue ``before`` with a ``log_recovered`` that
     seals ``before``'s damaged tail; None when it does."""
     if not after.entries:
@@ -392,7 +412,7 @@ def inspect_log(path: str | Path) -> LogState:
             raise AuditError(f"cannot read audit log {p}: {exc}") from None
         segment = _scan(number, p, raw, seq, prev, engagement)
         if segments:
-            why = _link_problem(segments[-1], segment)
+            why = link_problem(segments[-1], segment)
             if why is not None:
                 problem = AuditLogDamaged(p, 1, DAMAGE_SEGMENT, f"{p.name} does not continue "
                                           f"{segments[-1].path.name}: {why}", recoverable=False)

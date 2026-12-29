@@ -936,7 +936,8 @@ src/op06d/
   egress.py              the OpenVAS egress gateway's client: loads and clears a run's allowlist, and the egress check
   egress_service.py      the egress gateway and the egress probe (op06d egress-gateway, op06d egress-probe)
   engagement.py          engagement-file schema and loader (the authorization boundary)
-  evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups
+  evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups (the writes)
+  evidence_read.py       the evidence store's schema, rows and queries, and the verified private copy it is read from while a run writes
   finding_merge.json     bundled finding merge rules: same product by CPE (OpenVAS by NVT OID), version checks per product
   finding_merge.py       loads and checks the merge rules (fail closed) and merges duplicate findings for the report
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
@@ -964,12 +965,14 @@ src/op06d/
   plugins/openvas.py     the openvas plugin (OpenVAS scans driven over GMP on gvmd's socket; opt-in, fixed plan only)
   plugins/openvas_families.json  the families of the OP-06D active scan config (never brute force, default accounts or DoS)
   preflight.py           op06d plan and the run brief: every action of the plan and what the run would decide for it
+  reader.py              the read API for frontends: runs, one run, audit entries after a cursor, the full audit check; loads no tool code
   redaction.py           secret scrubbing for the audit log, evidence store and CLI errors
   remote.py              long-running remote tools: the remote handle, its stop workers, the scan driver and crash recovery
   registry.py            the pinned tuple of shipped tool plugins (frozen) and build_tools, which builds every tool
   report.py              client report model and Markdown rendering
   report_render.py       self-contained HTML report, optional PDF
   resolve.py             resolve-once DNS pinning (the only place DNS lookups happen)
+  run_report.py          builds a stored run's HTML and PDF report, for op06d report and frontends
   sanitize.py            tool-output sanitization against prompt injection
   scope.py               scope decision logic (deny wins, fail closed)
   severity_mapping.json  bundled severity mapping: raise-only rules for common hardening findings and for web services served over HTTP without TLS, nuclei tag categories

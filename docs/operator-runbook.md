@@ -1876,7 +1876,12 @@ lock on `out/op06d.lock` before it opens the audit log, so before anything is se
 a target or to the OpenVAS egress gateway, and holds it until the run is closed and its
 report written. `op06d runs --close` and `op06d audit recover` take the same lock.
 Reading needs no lock: `op06d audit verify`, `op06d runs` and `op06d report` work while
-a run is going.
+a run is going. `op06d runs` and `op06d report` read a private copy of the evidence store
+(`evidence.db` and its `-wal`), which they check is from one moment, and write nothing
+beside the original. If the run keeps writing to the store for the few seconds they try,
+they stop with `the evidence store ... is busy`: run the command again.
+`op06d audit verify` reads the log where it is, so an entry the run is writing at that
+moment shows as a torn last line: run it again before treating it as damage.
 
 A second run with the same `out` is refused at once, with exit status 2:
 

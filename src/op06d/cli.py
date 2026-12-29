@@ -60,7 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from op06d import __version__, children, remote, writer_lock
+from op06d import __version__, children, reader, remote, writer_lock
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
 from op06d.approval import Asked, ConsoleApprover, ask, enable_line_editing
 from op06d.audit import (
@@ -1660,17 +1660,16 @@ def _close_held(args: argparse.Namespace, store: EvidenceStore, run, leftover: l
 
 
 def _cmd_runs(args: argparse.Namespace) -> int:
-    """One line per run in an evidence store, oldest first. Reads a private
-    copy of the store, as ``op06d report --db`` does. With ``--close``, closes
-    one run whose process died (``_cmd_close``)."""
+    """One line per run in an evidence store, oldest first, read through
+    ``op06d.reader`` from a private copy, as ``op06d report --db`` does. With
+    ``--close``, closes one run whose process died (``_cmd_close``)."""
     if args.close is not None:
         return _cmd_close(args)
     if args.yes or args.out:
         print("error: --yes and --out apply to --close only", file=sys.stderr)
         return 2
     try:
-        with EvidenceStore.read_snapshot(args.db) as store:
-            runs, counts = store.list_runs(), store.run_counts()
+        runs = reader.runs_in(args.db)
     except EvidenceError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1678,12 +1677,11 @@ def _cmd_runs(args: argparse.Namespace) -> int:
         print(f"no runs in {args.db}")
         return 0
     for r in runs:
-        c = counts.get(r.run_id)
-        c = c.model_dump() if c else {}
+        c = r.counts
         print(f"{r.run_id}  {r.engagement}  started={r.started_at}  finished={r.ended_at or '-'}  "
-              f"status={r.status}  executed={c.get('executed', 0)} denied={c.get('denied', 0)} "
-              f"declined={c.get('declined', 0)} tool_errors={c.get('tool_errors', 0)} "
-              f"findings={c.get('findings', 0)}")
+              f"status={r.status}  executed={c.executed} denied={c.denied} "
+              f"declined={c.declined} tool_errors={c.tool_errors} "
+              f"findings={c.findings}")
     return 0
 
 
