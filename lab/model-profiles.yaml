@@ -1,0 +1,16 @@
+# Model profiles for a lab run through the local model relay (lab/model-relay.md):
+#   uv run python lab/model_relay.py run local --planner-profile <name>
+# 172.31.78.2 is the relay, which forwards to Ollama on the host.
+
+profiles:
+  relay-ollama:
+    format: ollama
+    base_url: http://172.31.78.2:11434
+    allow_private: [172.31.78.2]
+    model: llama3.1:8b-instruct-q5_K_M
+
+  relay-openai:
+    format: openai
+    base_url: http://172.31.78.2:11434/v1
+    allow_private: [172.31.78.2]
+    model: llama3.1:8b-instruct-q5_K_M

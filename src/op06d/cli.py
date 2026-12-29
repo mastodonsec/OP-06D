@@ -113,9 +113,11 @@ from op06d.llm import (
     PROVIDERS,
     LLMConfigError,
     LLMSettings,
+    action_reply,
     build_llm,
-    validate_local_endpoint,
+    check_settings,
 )
+from op06d.model_profiles import ModelProfile, ProfileError, load_model_profiles
 from op06d.normalize import SeverityMapping, normalize_execution_result
 from op06d.orchestrator import LLM, Orchestrator, RunLimits, CHARS_PER_TOKEN, status_for
 from op06d.preflight import (
@@ -319,20 +321,16 @@ def _planner_settings(eng: Engagement, planner_mode: str,
     if planner_mode != "llm":
         return None
     if llm_settings is None:
-        raise PlannerPolicyError("--planner llm needs an LLM provider (--llm-provider)")
-    if not eng.provider_allowed(llm_settings.provider):
-        allowed = (
-            f"planner.allowed_providers: {list(eng.planner.allowed_providers)}" if eng.planner
-            else "no planner block, so only 'local' is allowed; add it to "
-                 "planner.allowed_providers in the engagement file"
-        )
-        raise PlannerPolicyError(
-            f"the engagement does not allow the {llm_settings.provider!r} LLM provider ({allowed})"
-        )
+        raise PlannerPolicyError("--planner llm needs an LLM provider (--llm-provider or --planner-profile)")
+    refusal = eng.provider_refusal(llm_settings.provider, "planner")
+    if refusal is not None:
+        raise PlannerPolicyError(refusal)
     try:
-        return llm_settings.resolved()
+        resolved = llm_settings.resolved()
+        check_settings(resolved)
     except LLMConfigError as exc:
-        raise PlannerPolicyError(str(exc)) from None
+        raise PlannerPolicyError(scrub_text(str(exc))) from None
+    return resolved
 
 
 @dataclass(frozen=True)
@@ -401,11 +399,6 @@ def preflight_engagement(
         raise PlannerPolicyError(f"planner must be one of {PLANNERS}")
     eng = load_engagement(engagement_path)
     settings = _planner_settings(eng, planner_mode, llm_settings)
-    if settings is not None and settings.provider == "local":
-        try:  # the check the run's local model adapter makes; it sends nothing
-            validate_local_endpoint(settings.endpoint or "", settings.allowed_private)
-        except LLMConfigError as exc:
-            raise PlannerPolicyError(scrub_text(str(exc))) from None
     toolset = list(tools) if tools is not None else default_tools(
         eng, nuclei_template_dir=template_dir, nuclei_templates_pin=templates_pin, planner=planner_mode,
     )
@@ -617,11 +610,12 @@ def run_engagement(
             egress = None
         box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity, egress=egress,
                            health=health_rules)
-        if hasattr(llm, "set_tool_parameters"):
+        if hasattr(llm, "set_reply_format"):
             # The same description the planner prompt is built from. The toolbox is the only
             # reader of the tools, so the model adapter gets their parameter schemas from it.
             try:
-                llm.set_tool_parameters({t["name"]: t["parameter_schema"] for t in box.describe()})
+                parameters = {t["name"]: t["parameter_schema"] for t in box.describe()}
+                llm.set_reply_format(action_reply(list(parameters), parameters))
             except LLMConfigError as exc:
                 raise PlannerPolicyError(scrub_text(str(exc))) from None
 
@@ -917,11 +911,10 @@ def run_engagement(
                 else:
                     assert llm is not None and run_limits is not None
                     planner_info = {
-                        "planner": "llm", "provider": settings.provider, "model": settings.model,
-                        "endpoint_class": settings.endpoint_class, "context_tokens": settings.context_tokens,
+                        "planner": "llm", **settings.identity("planner"), "context_tokens": settings.context_tokens,
                         "limits": {"max_iterations": max_iterations, **run_limits.as_dict()},
                     }
-                    if settings.provider == "local":
+                    if settings.provider == "local" and settings.profile is None:
                         planner_info["runtime"] = settings.runtime
                     log.record(EVENT_PLANNER_CONFIG, tool="orchestrator", parameters=planner_info,
                                reason=f"llm planner: {settings.provider} ({settings.endpoint_class})")
@@ -1283,8 +1276,9 @@ def _cmd_launch_info(args: argparse.Namespace) -> int:
     from op06d.launch_info import info_lines, launch_info
 
     try:
-        info = launch_info(args.engagement, egress_status=args.egress_status)
-    except EngagementError as exc:
+        info = launch_info(args.engagement, egress_status=args.egress_status,
+                           model_profiles=args.model_profiles, planner_profile=args.planner_profile)
+    except (EngagementError, ProfileError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
     if args.json:
@@ -1316,19 +1310,43 @@ def _cmd_launcher(args: argparse.Namespace) -> int:
     return 0
 
 
+_PROFILE_ARGS = ("model_profiles", "planner_profile")
+# A profile gives these, so they are refused beside one.
+_ENDPOINT_ARGS = (
+    "llm_provider", "model", "llm_endpoint", "llm_runtime", "llm_allow_private", "context_tokens",
+    "max_output_tokens", "llm_timeout", "price_input_per_mtok", "price_output_per_mtok",
+)
 _LLM_ONLY_ARGS = (
+    *_PROFILE_ARGS,
     "llm_provider", "model", "llm_endpoint", "llm_runtime", "llm_allow_private", "context_tokens",
     "max_output_tokens", "llm_timeout", "max_iterations", "max_actions", "max_wall_clock",
     "max_tokens", "max_cost_usd", "price_input_per_mtok", "price_output_per_mtok",
 )
 
 
+def _chosen_profile(args: argparse.Namespace) -> ModelProfile | None:
+    """The profile the options name, from its validated file; None without one."""
+    if all(getattr(args, a) is None for a in _PROFILE_ARGS):
+        return None
+    if any(getattr(args, a) is None for a in _PROFILE_ARGS):
+        raise PlannerPolicyError("--model-profiles and --planner-profile go together")
+    given = [f"--{a.replace('_', '-')}" for a in _ENDPOINT_ARGS if getattr(args, a) is not None]
+    if given:
+        raise PlannerPolicyError(f"{', '.join(given)} cannot be used with --planner-profile: set it in the profile")
+    try:
+        return load_model_profiles(args.model_profiles).get(args.planner_profile)
+    except ProfileError as exc:
+        raise PlannerPolicyError(str(exc)) from None
+
+
 def _llm_options(args: argparse.Namespace) -> dict:
-    if args.llm_provider is None:
-        raise PlannerPolicyError("--planner llm needs --llm-provider {anthropic,local}")
+    profile = _chosen_profile(args)
+    if profile is None and args.llm_provider is None:
+        raise PlannerPolicyError("--planner llm needs --llm-provider {anthropic,local}, or --model-profiles and "
+                                 "--planner-profile")
     if args.llm_provider == "anthropic" and (args.llm_runtime or args.llm_allow_private):
         raise PlannerPolicyError("--llm-runtime/--llm-allow-private apply to the local provider only")
-    settings = LLMSettings(
+    settings = LLMSettings.from_profile(profile) if profile is not None else LLMSettings(
         provider=args.llm_provider, model=args.model, endpoint=args.llm_endpoint,
         runtime=args.llm_runtime or "ollama", context_tokens=args.context_tokens,
         max_output_tokens=args.max_output_tokens, timeout=args.llm_timeout,
@@ -1338,11 +1356,12 @@ def _llm_options(args: argparse.Namespace) -> dict:
         resolved = settings.resolved()
     except LLMConfigError as exc:
         raise PlannerPolicyError(str(exc)) from None
-    price_in, price_out = args.price_input_per_mtok, args.price_output_per_mtok
+    prices = args if profile is None else profile
+    price_in, price_out = prices.price_input_per_mtok, prices.price_output_per_mtok
     if resolved.provider == "local":
         price_in = 0.0 if price_in is None else price_in
         price_out = 0.0 if price_out is None else price_out
-    elif price_in is None and price_out is None and resolved.model in ANTHROPIC_PRICES_PER_MTOK:
+    elif resolved.provider == "anthropic" and price_in is None and price_out is None and resolved.model in ANTHROPIC_PRICES_PER_MTOK:
         price_in, price_out = ANTHROPIC_PRICES_PER_MTOK[resolved.model]
     try:
         limits = RunLimits(
@@ -1813,6 +1832,10 @@ def _add_planner_options(p: argparse.ArgumentParser) -> None:
     plan = p.add_argument_group("planner (see docs/llm-planner.md)")
     plan.add_argument("--planner", choices=PLANNERS, default="fixed",
                       help="fixed: deterministic recon plan (default); llm: model-driven orchestrator")
+    plan.add_argument("--model-profiles", default=None, metavar="FILE",
+                      help="the model profiles file (YAML); used with --planner-profile, instead of the --llm-* options")
+    plan.add_argument("--planner-profile", default=None, metavar="NAME",
+                      help="the profile in --model-profiles that plans this run")
     plan.add_argument("--llm-provider", choices=PROVIDERS, default=None,
                       help="anthropic (hosted; key from ANTHROPIC_API_KEY) or local")
     plan.add_argument("--model", default=None, help="model name (provider default if omitted)")
@@ -1970,6 +1993,11 @@ def build_parser() -> argparse.ArgumentParser:
     info_p.add_argument("--engagement", required=True, help="path to the engagement YAML file")
     info_p.add_argument("--egress-status", action="store_true",
                         help="with openvas enabled, also ask the egress gateway for its status, on its socket")
+    info_p.add_argument("--model-profiles", default=None, metavar="FILE",
+                        help="with --planner-profile, also check the model profiles file and report the profile")
+    info_p.add_argument("--planner-profile", default=None, metavar="NAME",
+                        help="the profile to report: its provider, whether the engagement allows it, and where its key "
+                             "comes from (never the key)")
     info_p.add_argument("--json", action="store_true", help="one JSON object on stdout, and nothing else")
     info_p.set_defaults(func=_cmd_launch_info)
 

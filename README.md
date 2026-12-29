@@ -675,8 +675,11 @@ segment. See [One run per output folder](docs/operator-runbook.md#one-run-per-ou
 and [Recover a damaged audit log](docs/operator-runbook.md#recover-a-damaged-audit-log).
 
 To let a model propose the actions instead (through the same gate), add
-`--planner llm --llm-provider local` (or `anthropic`); see
-[docs/llm-planner.md](docs/llm-planner.md). The brief then shows the window, scope,
+`--planner llm --llm-provider local` (or `anthropic`), or choose a model by name from a
+model profiles file with `--planner llm --model-profiles FILE --planner-profile NAME`
+([`examples/model-profiles.yaml`](examples/model-profiles.yaml)); see
+[docs/llm-planner.md](docs/llm-planner.md). The engagement file decides which providers
+may receive its data. The brief then shows the window, scope,
 limits and the tools offered to the model, and RUN NOW starts the planner loop. Keep
 `-it` on `docker run` so the run can also prompt for approvals (without a terminal every action that
 needs approval is declined; intrusive actions and nmap scans of more than
@@ -709,7 +712,7 @@ intensity:
   allow_uncapped: []      # optional; tools without a packets-per-second cap the client authorized (openvas)
 objective: "External attack surface recon"
 planner:                  # optional; without it only the local LLM provider may plan
-  allowed_providers: [local]   # local and/or anthropic (hosted: findings leave the host)
+  allowed_providers: [local]   # local, anthropic or a service's host name (not local: findings leave the host)
 target_health:            # optional; stricter thresholds for a target that degrades during the run
   request_errors_min: 10
 ```
@@ -873,13 +876,13 @@ Run the tests:
 PowerShell 7:
 
 ```powershell
-uv run --extra dev pytest
+uv run --extra dev --extra llm-anthropic pytest
 ```
 
 bash / zsh:
 
 ```bash
-uv run --extra dev pytest
+uv run --extra dev --extra llm-anthropic pytest
 ```
 
 On Windows, pointing `--basetemp` at a directory outside the repository (for example
@@ -946,9 +949,10 @@ src/op06d/
   interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
   launch.py              the launch checks' core: a fixed sequence of checks, PASS / FAIL / INCONCLUSIVE, events and records
   launch_checks.py       the checks of op06d preflight and op06d postflight, and postflight's manifest
-  launch_info.py         op06d launch-info: the facts about an engagement file the host launcher asks for
+  launch_info.py         op06d launch-info: the facts about an engagement file and a model profile the host launcher asks for
   limits.py              time-window and rate-cap primitives used by the gate
-  llm.py                 LLM planner adapters: hosted Anthropic, local Ollama / llama.cpp / OpenAI-compatible
+  llm.py                 LLM adapters: the Anthropic format, and the Ollama, llama.cpp and OpenAI-compatible chat formats
+  model_profiles.py      loads and checks the operator's model profiles file, and reads the chosen profile's key
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)
   normalize.py           maps every tool's output to one findings schema; the severity rules
   nuclei_method_audit.py finds nuclei templates that declare an HTTP write method
@@ -965,6 +969,7 @@ src/op06d/
   plugins/openvas.py     the openvas plugin (OpenVAS scans driven over GMP on gvmd's socket; opt-in, fixed plan only)
   plugins/openvas_families.json  the families of the OP-06D active scan config (never brute force, default accounts or DoS)
   preflight.py           op06d plan and the run brief: every action of the plan and what the run would decide for it
+  providers.py           names the provider an endpoint URL goes to: local, anthropic or its host
   reader.py              the read API for frontends: runs, one run, audit entries after a cursor, the full audit check; loads no tool code
   redaction.py           secret scrubbing for the audit log, evidence store and CLI errors
   remote.py              long-running remote tools: the remote handle, its stop workers, the scan driver and crash recovery
@@ -988,6 +993,7 @@ examples/
   demo_gate.py           the scope-check demo above
   engagement.yaml        example engagement file
   engagement-openvas.yaml  example engagement file with OpenVAS enabled
+  model-profiles.yaml    example model profiles file, one profile per format
 scripts/
   check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only, tini entrypoint, the host launcher
   check_repo_hygiene.py  repository hygiene guard (ticket keys, history and status wording in Markdown)

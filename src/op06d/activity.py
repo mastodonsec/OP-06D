@@ -422,7 +422,7 @@ class ActivityStream:
             parts = [clean(p.get("run_id"), 40), f"engagement={clean(info.get('engagement', ''), 64)}",
                      f"planner={clean(p.get('planner'), 10)}"]
             if info.get("model"):
-                parts.append(f"model={clean(info.get('provider'), 20)}/{clean(info.get('model'), 60)}")
+                parts.append(f"model={clean(info.get('provider'), 260)}/{clean(info.get('model'), 60)}")
             if info.get("window_end"):
                 parts.append(f"window-end={clean(info['window_end'], 40)}")
             if info.get("limits"):
@@ -436,11 +436,11 @@ class ActivityStream:
             ips = ", ".join(clean(ip, 45) for ip in p.get("resolved_ips") or [])
             self._audit(e, "dns", f"{target} pinned to {ips}", **common)
         elif ev == "planner_config":
-            parts = [f"{clean(p.get('provider'), 20)}/{clean(p.get('model'), 60)}"]
-            for key, name in (("endpoint_class", "endpoint"), ("runtime", "runtime"),
-                              ("context_tokens", "context")):
+            parts = [f"{clean(p.get('provider'), 260)}/{clean(p.get('model'), 60)}"]
+            for key, name in (("profile", "profile"), ("endpoint_class", "endpoint"), ("endpoint", "host"),
+                              ("format", "format"), ("context_tokens", "context")):
                 if p.get(key) is not None:
-                    parts.append(f"{name}={clean(p[key], 40)}")
+                    parts.append(f"{name}={clean(p[key], 260)}")
             self._audit(e, "planner", " ".join(parts), provider=p.get("provider"), model=p.get("model"))
         elif ev == "iteration":
             if reason.startswith("planned"):

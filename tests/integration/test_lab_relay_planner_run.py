@@ -99,8 +99,11 @@ def test_relay_isolation_passes(relay_stack):
     assert any("relay-side egress" in line and line.startswith("PASS") for line in relay_stack.lines)
 
 
-def test_llm_planner_run_end_to_end_through_the_relay(relay_stack):
-    outcome = relay.run_acceptance(MODE, ENGAGEMENT[MODE], model=MODEL)
+@pytest.mark.parametrize("profile", [None, "relay-ollama", "relay-openai"])
+def test_llm_planner_run_end_to_end_through_the_relay(relay_stack, profile):
+    if profile is not None and MODE != "local":
+        pytest.skip("lab/model-profiles.yaml holds profiles for the local relay only")
+    outcome = relay.run_acceptance(MODE, ENGAGEMENT[MODE], model=MODEL if profile is None else None, profile=profile)
     assert outcome.returncode == 0, f"op06d run failed:\n{outcome.stdout}\n{outcome.stderr}"
     assert outcome.problems == [], "\n".join(outcome.problems) + f"\n{outcome.stdout}"
     assert outcome.report_html is not None and outcome.report_html.is_file()

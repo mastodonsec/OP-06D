@@ -5,7 +5,8 @@ repository root with the project venv (it imports op06d from src/):
     uv run python lab/model_relay.py build  <local|anthropic>
     uv run python lab/model_relay.py up     <local|anthropic> [--engagement lab/<file>.yaml]
     uv run python lab/model_relay.py check  <local|anthropic>
-    uv run python lab/model_relay.py run    <local|anthropic> [--engagement ...] [--model ...]
+    uv run python lab/model_relay.py run    <local|anthropic> [--engagement ...]
+                                            [--model ... | --planner-profile <name in lab/model-profiles.yaml>]
     uv run python lab/model_relay.py down
     uv run python lab/model_relay.py status
 
@@ -56,8 +57,10 @@ from op06d.audit import verify_log  # noqa: E402
 from op06d.engagement import Engagement, EngagementError, load_engagement  # noqa: E402
 from op06d.evidence import EvidenceStore  # noqa: E402
 from op06d.llm import DEFAULT_LOCAL_MODEL, LLMConfigError, validate_anthropic_key  # noqa: E402
+from op06d.model_profiles import ModelProfile, ProfileError, load_model_profiles  # noqa: E402
 
 MODES = ("local", "anthropic")
+PROFILES = LAB / "model-profiles.yaml"
 PROJECT = "rc-lab"
 COMPOSE_BASE = LAB / "docker-compose.yml"
 OVERLAYS = {mode: LAB / f"model-relay.{mode}.yml" for mode in MODES}
@@ -512,17 +515,36 @@ def ollama_has_model(model: str, base: str | None = None, timeout: float = 5.0) 
     return model in names or f"{model}:latest" in names
 
 
+def lab_profile(mode: str, name: str) -> ModelProfile:
+    """The profile ``name`` of ``lab/model-profiles.yaml``, which must go to this mode's provider."""
+    try:
+        profile = load_model_profiles(PROFILES).get(name)
+    except ProfileError as exc:
+        raise RelayError(str(exc)) from None
+    if profile.provider != mode:
+        raise PolicyRefused(f"profile {name} goes to {profile.provider}, not to the {mode} relay")
+    return profile
+
+
 def op06d_run_argv(mode: str, engagement_in_scanner: str, out_in_scanner: str, *, model: str | None,
-                   limits: dict[str, int]) -> list[str]:
+                   limits: dict[str, int], profile: str | None = None) -> list[str]:
     argv = [
         "python3", "-m", "op06d.cli", "run",
         "--engagement", engagement_in_scanner, "--out", out_in_scanner,
         "--template-dir", "/opt/nuclei-templates", "--templates-pin", "v10.5.1",
         "--nmap-version", "7.93", "--nuclei-version", "3.11.1",
-        "--non-interactive", "--run-now", "--planner", "llm", "--llm-provider", mode,
+        "--non-interactive", "--run-now", "--planner", "llm",
+    ]
+    if profile:
+        argv += ["--model-profiles", container_path(PROFILES), "--planner-profile", profile]
+    else:
+        argv += ["--llm-provider", mode]
+    argv += [
         "--max-iterations", str(limits["max_iterations"]), "--max-actions", str(limits["max_actions"]),
         "--max-wall-clock", str(limits["max_wall_clock"]), "--max-tokens", str(limits["max_tokens"]),
     ]
+    if profile:
+        return argv
     if mode == "local":
         argv += ["--llm-endpoint", f"http://{RELAY_IP}:11434", "--llm-allow-private", RELAY_IP]
     if model:
@@ -532,9 +554,13 @@ def op06d_run_argv(mode: str, engagement_in_scanner: str, out_in_scanner: str, *
 
 def run_acceptance(mode: str, engagement: str | None = None, *, model: str | None = None,
                    limits: dict[str, int] | None = None, run: Runner = default_runner,
-                   environ: dict[str, str] | None = None) -> RunOutcome:
+                   environ: dict[str, str] | None = None, profile: str | None = None) -> RunOutcome:
     env = os.environ if environ is None else environ
     path, _ = check_policy(mode, engagement)
+    if profile is not None:
+        if model is not None:
+            raise RelayError("--model and --planner-profile cannot be used together: the profile names the model")
+        model = lab_profile(mode, profile).model
     require_key(mode, env)
     if mode == "local":
         wanted = model or DEFAULT_LOCAL_MODEL
@@ -553,7 +579,7 @@ def run_acceptance(mode: str, engagement: str | None = None, *, model: str | Non
 
     exec_args = ["exec", "-T"] + (["-e", KEY_ENV] if mode == "anthropic" else []) + ["scanner"]
     cp = run(compose_argv(mode, *exec_args,
-                          *op06d_run_argv(mode, gen, f"{base}/run", model=model, limits=limits)),
+                          *op06d_run_argv(mode, gen, f"{base}/run", model=model, limits=limits, profile=profile)),
              float(limits["max_wall_clock"]) + 600)
     out_dir = LAB / "captures" / CAPTURE_SUBDIR / mode
     m = re.search(r"report \(html\):\s*(\S+)", cp.stdout or "")
@@ -562,12 +588,12 @@ def run_acceptance(mode: str, engagement: str | None = None, *, model: str | Non
     secret = env.get(KEY_ENV) or None
     if mode != "anthropic" and secret is not None and len(secret) < LEAK_SCAN_MIN_SECRET_CHARS:
         secret = None  # a local run does not use the key; the key-shape scan still runs
-    problems += verify_run(mode, out_dir / "run", report, secret=secret)
+    problems += verify_run(mode, out_dir / "run", report, secret=secret, profile=profile)
     return RunOutcome(mode, cp.returncode, cp.stdout or "", cp.stderr or "", out_dir, report, problems)
 
 
 def verify_run(mode: str, run_dir: pathlib.Path, report: pathlib.Path | None, *,
-               secret: str | None = None) -> list[str]:
+               secret: str | None = None, profile: str | None = None) -> list[str]:
     """What a finished acceptance run must show. Returns the problems found.
 
     Raises ``RelayError`` instead of passing or failing when ``secret`` is too
@@ -600,6 +626,8 @@ def verify_run(mode: str, run_dir: pathlib.Path, report: pathlib.Path | None, *,
     if planner.get("provider") != mode or planner.get("endpoint_class") != want_class:
         problems.append(f"planner record is {planner.get('provider')}/{planner.get('endpoint_class')}, "
                         f"expected {mode}/{want_class}")
+    if planner.get("profile") != profile:
+        problems.append(f"the planner record names profile {planner.get('profile')}, expected {profile}")
     termination = planner.get("termination")
     if termination in BAD_TERMINATIONS or not termination:
         problems.append(f"the run ended with termination {termination!r}")
@@ -647,6 +675,8 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--engagement", default=None, help="lab/ engagement template (anthropic: required)")
         if name == "run":
             sp.add_argument("--model", default=None)
+            sp.add_argument("--planner-profile", default=None, metavar="NAME",
+                            help="a profile of lab/model-profiles.yaml, instead of the relay's default options")
             for k, v in ACCEPTANCE_LIMITS.items():
                 sp.add_argument(f"--{k.replace('_', '-')}", type=int, default=v)
     sub.add_parser("down")
@@ -668,7 +698,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("isolation check did not PASS; refusing to run:")
                 return _print_check(report) or 1
             limits = {k: getattr(args, k) for k in ACCEPTANCE_LIMITS}
-            outcome = run_acceptance(args.mode, args.engagement, model=args.model, limits=limits)
+            outcome = run_acceptance(args.mode, args.engagement, model=args.model, limits=limits,
+                                     profile=args.planner_profile)
             print(outcome.stdout)
             if outcome.problems:
                 print("ACCEPTANCE: FAIL")

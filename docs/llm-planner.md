@@ -24,14 +24,15 @@ as `deny: unknown tool` ([plugin-boundary.md](plugin-boundary.md#what-a-plugin-d
 To preview an LLM run, give `op06d plan` the same planner options as `run`. It
 checks them as `run` does, but builds no model adapter, calls no model and needs no
 API key; it shows what the model will be offered, and says the actions are chosen
-at run time. In the lab:
+at run time. For a provider that is not local, the plan and the run brief also say
+`data: findings about the client's systems will be sent to <provider>`. In the lab:
 
 ```
 preflight: rc-lab-2026-11, llm planner; the model is not called, nothing is sent to the targets and nothing is written
 window: open, closes in 3h57m (at 2026-12-02T06:33:54+00:00)
 time left: 3h57m (14260s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
-planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint http://127.0.0.1:11434), context 8192 tokens
+planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint 127.0.0.1:11434, format ollama), context 8192 tokens
 limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
 scope: in scope juice-shop.lab, dvwa.lab, 172.31.77.10, 172.31.77.11; out of scope 172.31.77.20
 tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); httpx (risk ACTIVE_RECON; parameters: none); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
@@ -52,7 +53,7 @@ brief: rc-lab-2026-11, llm planner; nothing has been sent to the targets yet and
 window: open, closes in 3h57m (at 2026-12-02T07:45:48+00:00)
 time left: 3h57m (14260s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
-planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint http://127.0.0.1:11434), context 8192 tokens
+planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint 127.0.0.1:11434, format ollama), context 8192 tokens
 limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
 scope: in scope juice-shop.lab, dvwa.lab, 172.31.77.10, 172.31.77.11; out of scope 172.31.77.20
 tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); httpx (risk ACTIVE_RECON; parameters: none); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
@@ -179,12 +180,115 @@ op06d run ... --planner llm --llm-provider local --llm-runtime openai \
   --llm-endpoint http://127.0.0.1:1234/v1 --model <name>
 ```
 
+To choose a model by name instead, put it in a [model profiles](#model-profiles)
+file:
+
+bash / zsh:
+
+```bash
+op06d run --engagement eng.yaml --out out/ --planner llm \
+  --model-profiles model-profiles.yaml --planner-profile local-ollama
+```
+
+## Model profiles
+
+A model profiles file is the operator's own list of model endpoints, by name. It is
+separate from the engagement file: the profile says which model plans the run, and the
+engagement's [`allowed_providers`](#engagement-policy) says whether that model's
+provider may receive the engagement's data. `run`, `plan` and `preflight` take it with
+`--model-profiles FILE` and `--planner-profile NAME`, together with `--planner llm`.
+[`examples/model-profiles.yaml`](../examples/model-profiles.yaml) has one profile per
+format.
+
+```yaml
+profiles:
+  local-ollama:
+    format: ollama
+    base_url: http://127.0.0.1:11434
+    model: llama3.1:8b-instruct-q5_K_M
+  some-cloud:
+    format: openai
+    base_url: https://api.example.com/v1
+    model: some-model
+    key: env:SOME_API_KEY
+```
+
+The whole file is validated before anything runs, the profiles that are not chosen
+included. An unknown field, a field given twice or a value of the wrong type is refused.
+Errors name the profile and the field, and never show a key.
+
+| Field | Default | Rule |
+|---|---|---|
+| `format` | required | `anthropic`, `openai`, `ollama` or `llamacpp` |
+| `base_url` | required | used as written; see below |
+| `model` | required | the model's name at that endpoint |
+| `key` | none | `env:NAME` or `file:/absolute/path`, never the key itself. Required when the endpoint is not local, and for the `anthropic` format |
+| `allow_private` | none | list of private IP addresses that `base_url` may use as a local endpoint |
+| `context_tokens` | local 8192, `anthropic` provider 200000, others 32000 | the context size the model is served with |
+| `max_output_tokens` | local 1024, `anthropic` provider 16000, others 4096 | per-reply cap; smaller than `context_tokens` |
+| `timeout` | local 300, others 120 | seconds per request |
+| `price_input_per_mtok`, `price_output_per_mtok` | local 0; built in for the known Anthropic models; otherwise unknown | US dollars per million tokens, both or neither. `--max-cost-usd` is refused without them |
+| `output` | `json_schema` | `openai` and `ollama` only: `json_schema`, `json_object` or `none` |
+| `token_limit_field` | `max_tokens` | `openai` only: `max_tokens` or `max_completion_tokens` |
+| `temperature` | `0` | `0`, or `omit` to leave it out of the request; not for `anthropic` |
+
+**`base_url`.** OP-06D adds the format's own path to `base_url` and changes nothing else:
+
+| `format` | Added path | `base_url` is |
+|---|---|---|
+| `anthropic` | `/v1/messages` (added by the SDK) | the address without `/v1` |
+| `openai` | `/chat/completions` | everything before that, usually ending in `/v1` |
+| `ollama` | `/api/chat` | the server's address |
+| `llamacpp` | `/v1/chat/completions` | the server's address |
+
+A `base_url` that already ends in the added path, or in the start of it, is refused.
+The URL holds no user name, password, query or fragment.
+
+**What the endpoint accepts.** Services with an OpenAI-compatible API differ in
+`response_format`, in the name of the token limit and in the temperatures they take. Set
+`output`, `token_limit_field` and `temperature` from the service's own documentation.
+`json_schema` sends the action schema with `strict: false`; `json_object` asks for any
+JSON object; `none` sends no constraint. `llamacpp` always sends its grammar, and the
+`anthropic` format sends no constraint. The setting is recorded as the run's
+`output_mode` and never changes during the run: an endpoint that refuses the request ends
+the run as `model_failure`. Every reply is validated strictly, whatever the setting.
+
+**Provider.** The provider is where the data goes, from `base_url` alone. The profile's
+name and format play no part in it.
+
+| `base_url` host | Provider |
+|---|---|
+| `localhost`, a loopback IP, or a private IP listed in `allow_private` | `local` |
+| `api.anthropic.com` | `anthropic` |
+| any other host name | the host in lower case, with `:port` when it is not 443 |
+
+An endpoint that is not local needs `https://`, and its certificate is checked. Refused:
+public IP addresses, private addresses that `allow_private` does not list, `http://` to
+a host that is not local, a trailing dot, and numeric forms such as `127.1`. OP-06D does
+not resolve the name to decide: a DNS name is never `local`, even when it points to a
+private address.
+
+**Key.** Only the chosen profile's key is read, by `run` and `preflight`, and only once
+the engagement allows its provider. It is sent to that profile's endpoint and nowhere
+else; over plain `http://` it is sent to a loopback address only. A key is refused when
+it is shorter than 8 characters, contains whitespace or is not plain ASCII. A key file
+must be mode 0600 on POSIX. A key cannot be kept in a variable that tool processes
+inherit (`PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, `TEMP`, `TMP`,
+`SYSTEMROOT`, `WINDIR`, `PATHEXT`).
+
+**With other options.** A profile replaces the `--llm-*` options, `--model`,
+`--context-tokens`, `--max-output-tokens` and the `--price-*` options, and using one of
+them beside it is refused. The run limits (`--max-iterations`, `--max-actions`,
+`--max-wall-clock`, `--max-tokens`, `--max-cost-usd`) still apply. One profile plans the
+whole run: there is no failover to another.
+
 ## Flags
 
 | Flag | Default | Notes |
 |---|---|---|
 | `--planner {fixed,llm}` | `fixed` | the LLM flags below are refused unless this is `llm` |
-| `--llm-provider {anthropic,local}` | required for `llm` | |
+| `--model-profiles FILE`, `--planner-profile NAME` | none | choose the model by name, instead of the flags down to `--llm-timeout` ([Model profiles](#model-profiles)) |
+| `--llm-provider {anthropic,local}` | required for `llm` without a profile | |
 | `--model` | `claude-opus-5-5` / `llama3.1:8b-instruct-q5_K_M` | |
 | `--llm-endpoint` | local: `http://127.0.0.1:11434` | local only; the anthropic provider always uses `https://api.anthropic.com` |
 | `--llm-runtime {ollama,llamacpp,openai}` | `ollama` | local only; selects the constrained-output mechanism |
@@ -235,24 +339,37 @@ shrink the output cap.
 
 ## Engagement policy
 
-The engagement file decides which providers may plan it:
+The engagement file decides which providers may receive its data:
 
 ```yaml
 planner:
-  allowed_providers: [local, anthropic]   # anthropic | local, at least one
+  allowed_providers: [local, anthropic, api.example.com]   # at least one
 ```
 
-Without a `planner:` block, only `local` is allowed. The hosted provider sends
-findings to a third party, so `anthropic` must be listed explicitly. A
-disallowed provider is refused before anything runs: no output directory, no
-audit log, no evidence.
+An entry is `local`, `anthropic` or a [provider's](#model-profiles) host name, with
+`:port` when the port is not 443. There are no wildcards, and each host is listed by its
+full name. Without a `planner:` block, only `local` is allowed. Any other provider sends
+findings to a third party, so it must be listed explicitly. A disallowed provider is
+refused before anything runs: no output directory, no audit log, no evidence. The error
+names the provider and the block to edit.
+
+A `console:` block with the same `allowed_providers` list holds the policy for the
+console role. Each role has its own block: allowing a provider for one never allows it
+for the other, and without its block a role gets `local` only. `op06d run` uses the
+planner role.
 
 ## Egress and data handling
 
-### Hosted (`--llm-provider anthropic`)
+### Not local (`--llm-provider anthropic`, or a profile of another provider)
 
-- **Egress:** HTTPS to `api.anthropic.com` only. The endpoint cannot be
-  overridden. Standard `HTTPS_PROXY` settings are honoured.
+- **Egress:** HTTPS to one endpoint only: `api.anthropic.com` for
+  `--llm-provider anthropic`, or the profile's `base_url`. A redirect is an
+  error and is not followed. No environment variable of the SDK
+  (`ANTHROPIC_BASE_URL` and the rest) changes the address or the credential.
+  With `ANTHROPIC_CUSTOM_HEADERS` set, a run in the `anthropic` format is
+  refused before it starts, because the SDK would add those headers to every
+  request; other runs are not affected. Standard `HTTPS_PROXY` settings are
+  honoured.
 - **What leaves the host:** the system prompt (engagement ID, objective,
   in-scope and out-of-scope lists, window, rate cap, tool list) and every
   observation. Observations are the sanitized tool findings, such as open
@@ -260,16 +377,17 @@ audit log, no evidence.
   `UNTRUSTED_TOOL_OUTPUT`. **Findings about the client's systems are sent to the
   provider** and handled under the provider's data-retention terms. Raw tool
   output is not sent; it stays local as evidence.
-- List `anthropic` in `planner.allowed_providers` only when the engagement's
-  authorization allows third-party processing.
+- List a provider other than `local` in `planner.allowed_providers` only when
+  the engagement's authorization allows third-party processing.
 - Refusal fallbacks are not used: only the configured model ever answers. If it
   declines a request, the run ends as `model_refused`, recorded in the audit
   log and the report.
 
-### Local (`--llm-provider local`)
+### Local (`--llm-provider local`, or a profile of the `local` provider)
 
 - **Egress:** none beyond the endpoint, which must be `localhost`, a loopback
-  IP, or a private IP literal you list with `--llm-allow-private`. Any other
+  IP, or a private IP literal you list with `--llm-allow-private` (in a
+  profile, `allow_private`). Any other
   endpoint is refused, including DNS names, public addresses and
   `0.0.0.0`. The adapter ignores proxy environment variables and does not
   follow redirects.
@@ -293,12 +411,13 @@ audit log, no evidence.
   ranges or list length limits. The OpenAI-compatible request sends the
   schema with `strict: false`, because strict mode requires every property
   to be required and a tool's parameters are all optional.
-- If an Ollama server rejects the schema `format` (HTTP 400, as older versions
-  do), the adapter switches to plain JSON mode (`format: "json"`) for the rest
+- With the `--llm-*` flags, if an Ollama server rejects the schema `format`
+  (HTTP 400, as older versions do), the adapter switches to plain JSON mode (`format: "json"`) for the rest
   of the run and relies on strict validation alone. The mode in use is stored
   with the run's planner record (`output_mode`) and shown in the report's
   Planner section ("Output mode"). The llama.cpp and
-  OpenAI-compatible runtimes do not drop their constraint.
+  OpenAI-compatible runtimes do not drop their constraint, and neither does a
+  model profile of any format: set its `output` instead.
 - Ollama receives `num_ctx = --context-tokens`. For llama.cpp, LM Studio and
   vLLM, the context size is set when the server is launched, so pass the same
   value as `--context-tokens`.
@@ -335,7 +454,8 @@ audit log, no evidence.
   timeouts) are retried with exponential backoff and jitter, honouring
   `retry-after` up to 60 s. There are 4 attempts. The SDK's own retries are
   disabled, so this is the only retry layer. Anything else, or exhausted
-  retries, ends the run as `model_failure`. A failure never bypasses the gate,
+  retries, ends the run as `model_failure`, recorded with its HTTP status or
+  error type; the response body is never logged or stored. A failure never bypasses the gate,
   because the model has no path to the tools except `GatedToolbox.execute()`.
 - **Context budget:** `--context-tokens` × 3 characters, minus the system
   prompt and the output reserve, bounds the message history. Each tool
@@ -391,8 +511,11 @@ To end the run instead of declining step by step, press Ctrl+C
 
 ## Secrets
 
-- `ANTHROPIC_API_KEY` is read from the environment only. It is never accepted
-  as a flag, never written to the engagement or config, and never logged.
+- With `--llm-provider anthropic`, `ANTHROPIC_API_KEY` is read from the
+  environment only. A profile's key is read from the variable or the file that
+  its `key` names. A key is never accepted as a flag, never written to the
+  engagement or profiles file, and never logged.
+- Tool processes get a fixed list of environment variables, and no key is in it.
 - The key is registered with `op06d.redaction`, which scrubs it from every
   audit entry, from every evidence-store row (and therefore from the report)
   and from CLI error output. Anything shaped like an Anthropic key
@@ -403,10 +526,13 @@ To end the run instead of declining step by step, press Ctrl+C
 
 ## Report
 
-LLM runs add a **Planner** section: planner, provider, model, endpoint class
-(hosted or local), configured context size, iterations, tool actions,
+LLM runs add a **Planner** section: planner, role, profile name (with a
+profile), provider, model, endpoint class (hosted or local), endpoint host,
+format, output mode, configured context size, iterations, tool actions,
 termination reason, input and output tokens, and the limits in force. The
-audit log carries the same configuration as a `planner_config` entry.
+audit log carries the same configuration as a `planner_config` entry, and
+`op06d preflight` records it with its options. None of them holds the key,
+where it is read from, or the endpoint's path.
 A `--planner fixed` report has no Planner section.
 
 ## Model choice

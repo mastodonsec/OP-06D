@@ -67,7 +67,9 @@ from op06d.egress import GATEWAY_SOCKET_OPTION, PROBE_SOCKET_OPTION, EgressUnava
 from op06d.engagement import Engagement, EngagementError, parse_engagement
 from op06d.evidence import STATUS_COMPLETED, STATUS_RUNNING, EvidenceError, EvidenceStore, RunRow
 from op06d.launch import Check, SequenceResult, Verdict, run_sequence, save_record
+from op06d.llm import LLMConfigError, profile_key
 from op06d.preflight import WINDOW_OPEN, Preflight, plan_sha256, render_preflight, window_state
+from op06d.providers import endpoint_host
 from op06d.remote import NOT_READY, READY
 from op06d.targets import opted_in_for
 from op06d.toolplugin import active_registry
@@ -267,7 +269,9 @@ class PreflightOptions:
         return {"planner": self.planner_mode, "template_dir": self.template_dir,
                 "templates_pin": self.templates_pin, "accept_refused": self.accept_refused,
                 "require_output_volume": self.require_volume,
-                **({"llm_provider": llm.provider, "model": llm.model, "llm_endpoint": llm.endpoint}
+                **({"llm_provider": llm.provider, "model": llm.model, "llm_role": "planner",
+                    "llm_profile": llm.profile.name if llm.profile is not None else None, "llm_format": llm.format,
+                    "llm_endpoint": endpoint_host(llm.endpoint) if llm.endpoint else None}
                    if llm is not None else {})}
 
 
@@ -435,6 +439,16 @@ def preflight_checks(opts: PreflightOptions, state: dict[str, Any]) -> list[Chec
             return Verdict.failed(["the engagement file changed while preflight ran"],
                                   ["run preflight again on the engagement file the run will use"])
         lines = list(render_preflight(p, launch=True))
+        profile = opts.llm_settings.profile if opts.llm_settings is not None else None
+        if profile is not None:  # allowed by the engagement (preview), so its key may be read
+            try:
+                key = profile_key(profile)
+            except LLMConfigError as exc:
+                return Verdict.failed([*lines, f"the planner's key cannot be used: {exc}"],
+                                      ["set the variable or the file that the profile's key names, then run "
+                                       "preflight again"])
+            lines.append("the profile's key is there and can be used; it was not sent" if key is not None
+                         else "the profile has no key")
         if p.planner != "fixed":
             lines.append("the planner settings validate; the actions are chosen by the model at run time, "
                          "and each is decided when it is proposed")

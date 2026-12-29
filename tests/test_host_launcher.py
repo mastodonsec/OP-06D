@@ -24,6 +24,7 @@ import yaml
 import op06d.cli as cli
 from op06d import __version__, engagement as engagement_module, host_launcher as hl, launch, launch_info
 from op06d.engagement import EngagementError
+from op06d.model_profiles import ProfileError
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "op06d" / "host_launcher.py"
@@ -195,9 +196,12 @@ class FakeHost(hl.Host):
         return "bridge privileged=false"
 
     def launch_info(self, argv):
+        name = next((w.partition("=")[2] for w in argv if w.startswith("--planner-profile=")), None)
+        assert (name is None) == (not any(w.startswith("--model-profiles=") for w in argv))
         try:
-            info = launch_info.launch_info(self.engagement)
-        except EngagementError as exc:
+            info = launch_info.launch_info(self.engagement, planner_profile=name,
+                                           model_profiles=self.profiles if name else None)
+        except (EngagementError, ProfileError) as exc:
             return 2, "", f"error: {exc}\n"
         mounted = " ".join(argv)
         if info["openvas"]["enabled"]:
@@ -207,6 +211,9 @@ class FakeHost(hl.Host):
             cred = info["openvas"]["credential"]
             if cred["source"] == "file" and cred["path"] in mounted:
                 cred.update(state="file", mode=f"{self.password_mode:04o}", readable=True)
+        key = (info.get("planner_profile") or {}).get("key") or {}
+        if key.get("source") == "file" and f"target={key['path']}" in mounted:
+            key.update(state="file", mode=f"{self.password_mode:04o}", readable=True)
         info.update(copy.deepcopy(self.info_changes))
         if "--egress-status" in argv:
             info["egress_status"] = {"answered": True, "run_id": None, "count": 0, "expires": None,
@@ -379,7 +386,8 @@ def test_the_option_lists_match_the_cli_parser():
     assert {k: v for k, v in run.items() if k in preflight and k not in refused} == hl.SHARED_OPTIONS
     assert {k: v for k, v in preflight.items() if k not in run and k not in refused} == hl.PREFLIGHT_ONLY_OPTIONS
     assert {k: v for k, v in postflight.items() if k not in refused} == hl.POSTFLIGHT_ONLY_OPTIONS
-    assert "--run-now" in run and refused == {"--engagement", "--out", "--json", "--run-now"}
+    assert "--run-now" in run and refused == {
+        "--engagement", "--out", "--json", "--run-now", "--model-profiles", "--planner-profile"}
 
 
 def test_both_sides_use_one_vocabulary():
@@ -1215,6 +1223,132 @@ def test_the_stand_in_overlay_changes_only_the_gateways_outside_leg():
     assert gateway["networks"] == {"op06d-egress-inside": {"ipv4_address": GW},
                                    "op06d-egress-outside": {"ipv4_address": "172.31.77.30"}}
     assert overlay["networks"] == {"op06d-egress-outside": {"name": "rc-lab_labnet", "external": True}}
+
+
+# --- the planner profile ----------------------------------------------------------------------------------------------
+
+MODEL_KEY = "distinctive-fake-key-9f3b7c"
+LLM = ("--planner", "llm")
+
+
+@pytest.fixture
+def model(plain, tmp_path):
+    """An engagement that allows api.example.com, a profiles file and a key file."""
+    plain.write(planner={"allowed_providers": ["local", "api.example.com"]})
+    plain.profiles = plain.host.profiles = tmp_path / "profiles.yaml"
+    cloud = {"format": "openai", "base_url": "https://api.example.com/v1", "model": "m"}
+    plain.profiles.write_text(yaml.safe_dump({"profiles": {
+        "cloud": {**cloud, "key": "env:MODEL_KEY"}, "file": {**cloud, "key": "file:/run/secrets/model"},
+        "other": {**cloud, "base_url": "https://api.example.org/v1", "key": "env:MODEL_KEY"},
+        "home": {"format": "ollama", "base_url": "http://127.0.0.1:11434", "model": "m"}}}), encoding="utf-8")
+    plain.key = tmp_path / "model_key"
+    plain.key.write_text(MODEL_KEY, encoding="ascii")
+    plain.host.env["MODEL_KEY"] = MODEL_KEY
+
+    def call(stage, name, *extra, options=LLM):
+        return plain(stage, "--model-profiles", str(plain.profiles), "--planner-profile", name, *extra,
+                     options=options)
+
+    plain.call = call
+    return plain
+
+
+def test_an_env_key_is_passed_by_name_to_preflight_and_the_run_only(model):
+    assert model.call("all", "cloud", "--env", "MODEL_KEY") == 0, model.stdout
+    assert "will be sent to api.example.com" in model.text("planner")
+    for verb in ("preflight", "run"):
+        argv = model.host.container(verb)
+        assert argv[argv.index("-e") + 1] == "MODEL_KEY"
+        assert "--model-profiles=model-profiles.yaml" in argv and "--planner-profile=cloud" in argv
+        assert (f"type=bind,source={model.profiles.resolve()},target=/work/model-profiles.yaml,readonly") in argv
+    after = model.host.container("postflight")
+    assert "-e" not in after and "profile" not in " ".join(after)
+    assert MODEL_KEY not in model.stdout + repr(model.host.calls)
+    for path in model.records("launcher-*"):
+        text = path.read_text(encoding="ascii")
+        assert MODEL_KEY not in text and "/v1" not in text
+
+
+def test_a_file_key_is_mounted_read_only_where_the_profile_names_it(model):
+    assert model.call("check", "file", "--planner-key", str(model.key)) == 0, model.stdout
+    mount = f"type=bind,source={model.key.resolve()},target=/run/secrets/model,readonly"
+    assert mount in model.host.container("preflight")
+    assert model.call("run", "file", "--planner-key", str(model.key)) == 0
+    assert mount in model.host.container("run")
+
+
+@pytest.mark.parametrize("name, extra, arrange, says", [
+    ("cloud", (), None, "--env MODEL_KEY"),
+    ("file", (), None, "add --planner-key"),
+    ("file", ("--planner-key", "none-here"), None, "no key file"),
+    ("cloud", ("--env", "MODEL_KEY", "--planner-key", "KEY"), None, "leave --planner-key out"),
+    ("file", ("--planner-key", "KEY"), lambda r: setattr(r.host, "password_mode", 0o644), "0600"),
+    ("other", ("--env", "MODEL_KEY"), None, "does not allow the 'api.example.org'"),
+])
+def test_a_key_or_a_provider_problem_fails_the_check_before_preflight(model, name, extra, arrange, says):
+    if arrange:
+        arrange(model)
+    extra = [str(model.key) if e == "KEY" else e for e in extra]
+    assert model.call("all", name, *extra) == 1
+    assert says in model.text("planner") and "preflight" in model.not_run()
+    assert "preflight" not in model.host.verbs() and "run" not in model.host.verbs()
+
+
+def test_on_docker_desktop_a_key_file_others_may_read_fails_and_points_to_env(model):
+    model.host.platform, model.host.password_mode = "win32", 0o777
+    assert model.call("check", "file", "--planner-key", str(model.key)) == 1
+    assert "0777" in model.text("planner") and "--env NAME" in model.text("planner")
+
+
+def test_a_bad_profiles_file_or_name_fails_the_check(model):
+    assert model.call("check", "nobody") == 1
+    assert "it has: cloud" in model.text("engagement")
+    model.profiles.write_text(f"profiles: {{p: {{key: {MODEL_KEY}}}}}", encoding="utf-8")
+    assert model.call("check", "p") == 1
+    assert MODEL_KEY not in model.stdout
+    model.profiles.unlink()
+    assert model.call("check", "p") == 1 and "--model-profiles" in model.text("engagement")
+
+
+def test_the_run_needs_the_profile_and_the_file_that_were_checked(model):
+    assert model.call("check", "home") == 0, model.stdout
+    assert model.call("run", "cloud", "--env", "MODEL_KEY") == 1
+    assert "container settings" in model.text("record")
+    model.profiles.write_text(model.profiles.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    assert model.call("run", "home") == 1
+    assert "model_profiles_sha256" in model.text("record") and "run" not in model.host.verbs()
+
+
+@pytest.mark.parametrize("extra, options, says", [
+    (("--planner-profile", "p"), LLM, "go together"),
+    (("--model-profiles", "f"), LLM, "go together"),
+    (("--planner-key", "f"), LLM, "needs --model-profiles"),
+    (("--model-profiles", "f", "--planner-profile", "p"), (), "needs --planner llm"),
+    (("--model-profiles", "f", "--planner-profile", "a b"), LLM, "not a profile name"),
+    ((), (*LLM, "--model-profiles", "f"), "before --"),
+    ((), (*LLM, "--planner-profile=p"), "before --"),
+])
+def test_bad_profile_arguments_exit_3(plain, extra, options, says):
+    assert plain("check", *extra, options=options) == 3
+    assert says in plain.err and plain.host.calls == []
+
+
+def test_without_a_profile_there_is_no_planner_check(plain):
+    assert plain("check", options=[*LLM, "--llm-provider", "local"]) == 0
+    assert "planner" not in [e.get("id") for e in plain.events]
+    [record] = plain.records("launcher-check")
+    assert "planner_profile" not in json.loads(record.read_text(encoding="ascii"))["container"]
+
+
+def test_the_lab_gets_the_profile_by_its_path_in_the_scanner(lab):
+    path = lab.path.parent / "profiles.yaml"
+    path.write_text(yaml.safe_dump({"profiles": {"home": {
+        "format": "ollama", "base_url": "http://127.0.0.1:11434", "model": "m"}}}), encoding="utf-8")
+    lab.host.profiles = path
+    assert lab.call("check", "--model-profiles", "lab/captures/profiles.yaml", "--planner-profile", "home",
+                    "--", *LLM) == 0, lab.stdout
+    argv = next(a for a in lab.host.calls if "op06d" in a and a[a.index("op06d") + 1] == "preflight")
+    assert "--model-profiles=/captures/profiles.yaml" in argv
 
 
 # --- op06d launch-info --------------------------------------------------------------------------------------------------

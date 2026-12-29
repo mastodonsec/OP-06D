@@ -185,6 +185,16 @@ PowerShell 7 or bash / zsh:
 uv run python lab/model_relay.py run local
 ```
 
+To plan with a [model profile](../docs/llm-planner.md#model-profiles) instead, name one
+from `lab/model-profiles.yaml`: `relay-ollama` uses Ollama's own API and `relay-openai`
+its `/v1` endpoint, both through the relay:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+uv run python lab/model_relay.py run local --planner-profile relay-openai
+```
+
 PowerShell 7 or bash / zsh:
 
 ```bash
@@ -292,7 +302,8 @@ two interfaces). After `down`, rerun [Step 4](RUNBOOK.md#step-4-isolation-gate-b
 
 ## Automated acceptance and the live-model gate
 
-Lab acceptance, one upstream per invocation. Local:
+Lab acceptance, one upstream per invocation. Local, with the relay's default options
+and with each profile of `lab/model-profiles.yaml`:
 
 PowerShell 7:
 

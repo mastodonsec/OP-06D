@@ -334,11 +334,12 @@ nmap scans the shared address once in both modes.
 and, for the LLM planner, in the model's instructions.
 
 **`planner:`** matters only for `--planner llm` ([llm-planner.md](llm-planner.md)).
-Without the block only the local provider may plan. Listing `anthropic` lets the
-hosted model plan, and then the engagement ID, objective, scope lists, window, rate
+Without the block only the local provider may plan. Listing `anthropic`, or the host
+name of another model service, lets that provider's model plan, and then the engagement ID, objective, scope lists, window, rate
 cap and every sanitized tool finding (open ports, banners, nuclei matches) leave the
 host for the model provider, under its data-retention terms. List it only when the
-authorization allows that third-party processing.
+authorization allows that third-party processing. A `console:` block holds the same list
+for the console role, and is independent of this one.
 
 **`tool_options.openvas`** and **`tool_credentials.openvas`** enable OpenVAS
 (Greenbone) for this engagement ([openvas-tool.md](openvas-tool.md)). Leave both out
@@ -508,9 +509,11 @@ action `denied at the gate` with the window's start. Run it again inside the win
 see the addresses and the grouping the run will use.
 
 With the LLM planner, pass the same planner options you will give `run` (for example
-`--planner llm --llm-provider local` and the endpoint options). The preflight checks
+`--planner llm --llm-provider local` and the endpoint options, or `--planner llm` with
+`--model-profiles` and `--planner-profile`). The preflight checks
 them as `run` does, without calling the model or needing an API key, and shows the
-window, the intensity, the model and its context size, the run limits, the scope, and
+window, the intensity, the model, its provider, endpoint host and context size, for a
+provider that is not local that findings will be sent to it, the run limits, the scope, and
 the tools the model will be offered; the actions are chosen by the model at run time.
 
 `op06d plan` exits with status 0 when it printed the plan, even if actions would be
@@ -551,7 +554,9 @@ the first one that is not PASS; the checks after it are shown `not run`:
    approval (the approvals are listed), FAIL when no action could run, and
    INCONCLUSIVE when some are refused or denied, listed. `--accept-refused` accepts
    those: the check is then PASS, and the record says so. With the LLM planner it is
-   PASS when the planner settings validate; the actions are chosen at run time.
+   PASS when the planner settings validate; the actions are chosen at run time. With a
+   model profile it also reads the profile's key, without sending it: a missing variable
+   or file, or a key that cannot be used, is FAIL.
 
 Preflight sends nothing to a target, calls no model and starts no tool. Inside the
 window it resolves names as `op06d plan` does, so give it the same network options as
@@ -652,7 +657,7 @@ PowerShell 7:
 python op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd81cb8a81acf7239edbf96523fcdaca53 --engagement engagement.yaml --out out
 ```
 
-It runs four checks in this order and stops at the first one that is not PASS:
+It runs these checks in this order and stops at the first one that is not PASS:
 
 1. `engagement`: Docker answers, the image is on this host and has the launcher's
    version, and the engagement file validates in it (`op06d launch-info`). A window that
@@ -662,11 +667,15 @@ It runs four checks in this order and stops at the first one that is not PASS:
    run the same image as `--image`; the two socket volumes and the GMP password file
    exist, and are where the engagement expects them inside the container. On Linux and
    macOS the password file must be mode 0600.
-3. `isolation`, only when the engagement enables openvas: ospd-openvas reaches the
+3. `planner`, only with `--planner-profile`: the engagement allows the profile's
+   provider, and its key can be reached: the variable is passed with `--env`, or the file
+   is given with `--planner-key` and op06d may read it in the container. The key itself
+   is not read here.
+4. `isolation`, only when the engagement enables openvas: ospd-openvas reaches the
    egress gateway and nothing else, and the gateway lets nothing through
    ([openvas-tool.md](openvas-tool.md#the-launchers-isolation-check)). It does not try
    the internet or the Docker host.
-4. `preflight`: `op06d preflight`, with its own checks shown indented.
+5. `preflight`: `op06d preflight`, with its own checks shown indented.
 
 The launcher never starts, stops, pulls or recreates a container or an image that is
 not its own: when something is missing it stops and shows the command. Each op06d
@@ -677,6 +686,8 @@ command it runs is a throwaway container.
 | `--image` | the image, by digest, already pulled |
 | `--engagement`, `--out` | the engagement file, and the run's output folder, which must exist |
 | `--gmp-password FILE` | the file with the GMP password, mounted where `tool_credentials.openvas.source` names it |
+| `--model-profiles FILE`, `--planner-profile NAME` | the model profiles file, mounted read-only, and the profile that plans the run; they need `--planner llm` after `--` |
+| `--planner-key FILE` | the file with the profile's key, mounted read-only where the profile's `key: file:...` names it |
 | `--network NAME` | the Docker network of preflight and the run; by default `host` on Linux and Docker's own default on Windows and macOS |
 | `--env NAME` | passes an environment variable of your shell to op06d, by its name only (repeatable), for example `--env ANTHROPIC_API_KEY`; its value is never shown or saved |
 | `--json` | one JSON object per event on stdout, and nothing else |
@@ -685,7 +696,21 @@ Options after `--` go to op06d, for example
 `-- --planner llm --llm-provider anthropic --format both`. Write each option's name in
 full. Planner and template options go to preflight and to the run, the run's own options
 (`--format`, `--quiet`, `--activity`, ...) to the run, and `--accept-refused` to
-preflight. `--engagement`, `--out`, `--json` and `--run-now` are refused there.
+preflight. `--engagement`, `--out`, `--json`, `--model-profiles`, `--planner-profile` and
+`--run-now` are refused there.
+
+To plan with a [model profile](llm-planner.md#model-profiles), add these to `check`,
+`run` or `all`. For a key in an environment variable (`key: env:SOME_API_KEY`):
+
+```
+--model-profiles model-profiles.yaml --planner-profile some-cloud --env SOME_API_KEY -- --planner llm
+```
+
+For a key in a file (`key: file:/run/secrets/model-key`), mode 0600 on the host:
+
+```
+--model-profiles model-profiles.yaml --planner-profile some-cloud --planner-key model-key -- --planner llm
+```
 
 With OpenVAS on Linux, name the password file:
 
@@ -697,7 +722,7 @@ python3 op06d_launcher.py check --image ghcr.io/mastodonsec/op06d@sha256:8bfa80d
 
 On Docker Desktop for Windows a mounted file is readable by all inside the container, and op06d
 refuses such a password file: use `source: env:NAME` in the engagement file there, and
-pass `--env NAME`.
+pass `--env NAME`. The same holds for a model profile's key file: use `key: env:NAME`.
 
 It exits 0 when every check is PASS (or does not apply), 1 on a FAIL, 2 on an
 INCONCLUSIVE and 3 when it could not start. Each invocation saves a new file,
@@ -718,8 +743,9 @@ brief](#the-run-brief)), and a prompt needs a terminal on both stdin and stdout.
 
 **With the host launcher.** `run` needs the latest `check` record of this engagement in
 `out` (step 4) to be PASS and at most 30 minutes old, and the engagement file, the image,
-the options and the container settings to be the ones it checked. It hashes the
-engagement file again just before the container starts. Any difference stops it, and
+the options, the container settings and, with a planner profile, the profile and the model
+profiles file to be the ones it checked. It hashes the
+files again just before the container starts. Any difference stops it, and
 nothing is sent.
 
 bash / zsh:
@@ -918,6 +944,14 @@ docker run --rm -it \
   --llm-endpoint http://192.168.65.254:11434 --llm-allow-private 192.168.65.254
 ```
 
+To use a [model profile](llm-planner.md#model-profiles) instead of the `--llm-*`
+options, mount the profiles file read-only
+(`-v "$PWD/model-profiles.yaml:/work/model-profiles.yaml:ro"`), pass the profile's key
+with `--env-file` or a read-only mount at the path its `key: file:...` names, and end the
+command with
+`--planner llm --model-profiles model-profiles.yaml --planner-profile <name>`. The
+engagement's `planner.allowed_providers` must list the profile's provider.
+
 Models, context size and the run limits (`--max-actions`, `--max-wall-clock`,
 `--max-cost-usd` and the rest) are in [llm-planner.md](llm-planner.md#flags).
 
@@ -927,8 +961,10 @@ After its start-up lines (`run`, `dns`, `scope`, `plan`) and before the first ac
 `op06d run` always prints the run brief: the same preview `op06d plan` prints (step 4),
 built from the run's own plan and the addresses the run pinned. The previewed actions
 are the actions the run takes, in that order, with those targets, addresses and
-parameters. With the LLM planner the brief shows the window, the model, the limits,
-the scope and the tools offered to the model, as `op06d plan` does. Nothing has been
+parameters. With the LLM planner the brief shows the window, the model, its provider and
+endpoint host, the limits, the scope and the tools offered to the model, as `op06d plan`
+does; for a provider that is not local, a `data:` line says that findings about the
+client's systems will be sent to it. Nothing has been
 sent to the targets, and the model has not been called. With OpenVAS in the plan,
 the brief ends with `egress:` lines: the allowlist loaded on the egress gateway, the
 egress check's verdict and one `egress probe:` line per probe
@@ -1099,7 +1135,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | Kind | Shows |
 |---|---|
 | `run` | run_id, engagement, planner (and provider/model), window end and limits |
-| `planner` | LLM planner: provider, model, endpoint and context; the model reporting the objective met; a model failure |
+| `planner` | LLM planner: provider, model, profile, endpoint (local or hosted), its host, format and context; the model reporting the objective met; a model failure |
 | `dns` | a hostname resolved and pinned for the run |
 | `scope` | fixed planner: entries that share an address, and how they are scanned |
 | `plan` | fixed planner: the action totals |
@@ -1447,7 +1483,7 @@ The events, in the order a run writes them:
 | `run_started` | the run exists in the evidence store: `run_id` and planner |
 | `dns_pinned` | a hostname is resolved, once per hostname: `resolved_ips` |
 | `address_group` | fixed planner: one per `scope` line |
-| `planner_config` | LLM planner: provider, model and limits |
+| `planner_config` | LLM planner: role, profile name, provider, model, endpoint host, format and limits; never the key or where it is read from |
 | `egress_allowlist_loaded` | OpenVAS in the plan: the addresses loaded on the egress gateway, each with its stand-in (`map`), the list's `sha256` and `expires`; `allowed` false when it was not loaded, with the `error` |
 | `egress_check` | the egress check: once before the run brief (`phase` `brief`) and once per OpenVAS address after RUN NOW (`phase` `in_scope`), with the `verdict` and each probe's `result` |
 | `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only) and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |

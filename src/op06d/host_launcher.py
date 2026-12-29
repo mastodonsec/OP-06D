@@ -17,10 +17,15 @@ Stages:
     check       engagement, stack, isolation, op06d preflight
     run         the latest check record of this engagement in this output
                 folder must be PASS, at most 30 minutes old, and of the same
-                engagement file (SHA-256), image, options and container
+                engagement file and model profiles file (SHA-256), image,
+                options and container
                 settings; then op06d run, attached to this terminal
     postflight  op06d postflight
     all         the three, in order
+
+With --model-profiles and --planner-profile the check stage also asks op06d
+whether the engagement allows the profile's provider and where its key comes
+from; the file is mounted read-only, and a file: key with --planner-key.
 
 Options after ``--`` go to op06d. Planner and template options go to
 preflight and to the run, run-only options to the run, --accept-refused to
@@ -98,9 +103,11 @@ RUN_ONLY_OPTIONS = {
 }
 PREFLIGHT_ONLY_OPTIONS = {"--accept-refused": False}
 POSTFLIGHT_ONLY_OPTIONS = {"--run": True}
-# Refused after ``--``: the launcher sets the first three itself, and the operator answers the run brief.
+# Refused after ``--``: the launcher sets all but the last itself, and the operator answers the run brief.
 REFUSED_OPTIONS = {
     "--engagement": "give it to the launcher, before --",
+    "--model-profiles": "give it to the launcher, before --",
+    "--planner-profile": "give it to the launcher, before --",
     "--out": "give it to the launcher, before --",
     "--json": "give it to the launcher, before --",
     "--run-now": "the operator answers EXIT / RUN NOW at the run brief; for an unattended run call op06d run "
@@ -153,6 +160,8 @@ LAB_CAPTURES_INSIDE = "/captures"
 
 ENGAGEMENT_INSIDE = "/work/engagement.yaml"  # /work is the image's working directory
 ENGAGEMENT_ARG = "engagement.yaml"
+PROFILES_INSIDE = "/work/model-profiles.yaml"
+PROFILES_ARG = "model-profiles.yaml"
 OUT_INSIDE = "/out"
 RESTART_OSPD = ("restart ospd-openvas before anything else: docker compose -p " + GREENBONE_PROJECT
                 + " restart " + GREENBONE_SCANNER)
@@ -1116,6 +1125,9 @@ class Config:
     as_json: bool = False
     lab: bool = False
     options: Tuple[Tuple[str, Optional[str]], ...] = ()
+    model_profiles: Optional[Path] = None
+    planner_profile: Optional[str] = None
+    planner_key: Optional[Path] = None
 
 
 class _Parser(argparse.ArgumentParser):
@@ -1173,6 +1185,10 @@ def parse_args(argv: Sequence[str]) -> Config:
     p.add_argument("--engagement", required=True, help="the engagement file")
     p.add_argument("--out", required=True, help="the run's output folder; it must exist")
     p.add_argument("--gmp-password", metavar="FILE", help="the file with the GMP password, for OpenVAS")
+    p.add_argument("--model-profiles", metavar="FILE", help="the model profiles file, for --planner llm")
+    p.add_argument("--planner-profile", metavar="NAME", help="the profile in --model-profiles that plans the run")
+    p.add_argument("--planner-key", metavar="FILE",
+                   help="the file with the planner profile's key, when the profile reads it from a file")
     p.add_argument("--network", help="the Docker network of preflight and the run (default: host on Linux, "
                                      "Docker's default on Windows and macOS)")
     p.add_argument("--env", action="append", default=[], metavar="NAME",
@@ -1185,7 +1201,8 @@ def parse_args(argv: Sequence[str]) -> Config:
         if not re.match(r"[A-Za-z_][A-Za-z0-9_]*\Z", name):
             raise NotStarted("--env takes the name of an environment variable only, never a value")
     if a.lab:
-        for flag, value in (("--image", a.image), ("--gmp-password", a.gmp_password), ("--network", a.network)):
+        for flag, value in (("--image", a.image), ("--gmp-password", a.gmp_password), ("--network", a.network),
+                            ("--planner-key", a.planner_key)):
             if value is not None:
                 raise NotStarted(f"{flag} does not apply with --lab: the lab's scanner container has its own")
     else:
@@ -1195,10 +1212,21 @@ def parse_args(argv: Sequence[str]) -> Config:
             raise NotStarted("--image is not an image reference")
         if a.network is not None and not re.match(r"[A-Za-z0-9][A-Za-z0-9_.:-]*\Z", a.network):
             raise NotStarted("--network is not a network name")
+    options = parse_op06d_options(theirs, a.stage)
+    if (a.model_profiles is None) != (a.planner_profile is None):
+        raise NotStarted("--model-profiles and --planner-profile go together")
+    if a.planner_profile is not None:
+        if not re.match(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z", a.planner_profile):
+            raise NotStarted("--planner-profile is not a profile name")
+        if a.stage != STAGE_POSTFLIGHT and [v for n, v in options if n == "--planner"][-1:] != ["llm"]:
+            raise NotStarted("--planner-profile needs --planner llm after --")
+    elif a.planner_key is not None:
+        raise NotStarted("--planner-key needs --model-profiles and --planner-profile")
     return Config(stage=a.stage, engagement=Path(a.engagement), out=Path(a.out), image=a.image,
                   gmp_password=Path(a.gmp_password) if a.gmp_password else None, network=a.network,
                   env=tuple(dict.fromkeys(a.env)), as_json=a.json, lab=a.lab,
-                  options=parse_op06d_options(theirs, a.stage))
+                  options=options, model_profiles=Path(a.model_profiles) if a.model_profiles else None,
+                  planner_profile=a.planner_profile, planner_key=Path(a.planner_key) if a.planner_key else None)
 
 
 def mount_arg(kind: str, source: str, target: str, readonly: bool) -> List[str]:
@@ -1222,6 +1250,7 @@ class Launcher:
         self.hide = [env[n] for n in config.env if len(env.get(n, "")) >= 6]
         self.events: List[Dict[str, Any]] = []
         self.engagement_sha: Optional[str] = None
+        self.profiles_sha: Optional[str] = None
         self.image: Optional[Dict[str, str]] = None
         self.info: Dict[str, Any] = {}
         self.run_clock: Optional[str] = None  # the container's time just before the run
@@ -1294,8 +1323,14 @@ class Launcher:
     def settings_record(self) -> Dict[str, Any]:
         """The container settings the run must share with the check."""
         password = str(self.c.gmp_password.resolve()) if self.c.gmp_password else None
-        return {"mode": "lab" if self.c.lab else "engagement", "network": self.network(), "user": self.host.user(),
-                "env_names": sorted(self.c.env), "gmp_password_file": password}
+        settings = {"mode": "lab" if self.c.lab else "engagement", "network": self.network(), "user": self.host.user(),
+                    "env_names": sorted(self.c.env), "gmp_password_file": password}
+        if self.c.model_profiles is not None:
+            settings.update(
+                model_profiles_file=str(self.c.model_profiles.resolve()), model_profiles_sha256=self.profiles_sha,
+                planner_profile=self.c.planner_profile,
+                planner_key_file=str(self.c.planner_key.resolve()) if self.c.planner_key else None)
+        return settings
 
     def record(self, stage: str, outcome: Outcome, verdict: str, exit_code: int, **more: Any) -> Optional[Path]:
         body = {
@@ -1356,6 +1391,32 @@ class Launcher:
     def base_mounts(self) -> List[str]:
         return [] if self.c.lab else mount_arg("bind", str(self.c.engagement.resolve()), ENGAGEMENT_INSIDE, True)
 
+    def profile_args(self) -> List[str]:
+        if self.c.model_profiles is None:
+            return []
+        inside = self._inside(self.c.model_profiles) if self.c.lab else PROFILES_ARG
+        return [f"--model-profiles={inside}", f"--planner-profile={self.c.planner_profile}"]
+
+    def profile_mount(self) -> List[str]:
+        if self.c.lab or self.c.model_profiles is None:
+            return []
+        return mount_arg("bind", str(self.c.model_profiles.resolve()), PROFILES_INSIDE, True)
+
+    def planner_key_mount(self) -> List[str]:
+        """The planner profile's key: nothing to mount for env: or no key, the --planner-key file for file:."""
+        key = (self.info.get("planner_profile") or {}).get("key") or {}
+        if self.c.lab or self.c.model_profiles is None:
+            return []
+        if key.get("source") == "file":
+            return self.secret_mount(key, self.c.planner_key, f"planner profile {self.c.planner_profile}",
+                                     "key", "--planner-key")
+        if self.c.planner_key is not None:
+            raise Stop(failed([f"--planner-key was given, but planner profile {self.c.planner_profile} reads no key "
+                               "from a file"], ["leave --planner-key out"]))
+        if key.get("source") == "env":
+            return self.secret_mount(key, None, f"planner profile {self.c.planner_profile}", "key", "--planner-key")
+        return []
+
     def openvas(self) -> Dict[str, Any]:
         info = self.info.get("openvas")
         return info if isinstance(info, dict) and info.get("enabled") else {}
@@ -1399,23 +1460,28 @@ class Launcher:
         return out + self.password_mount()
 
     def password_mount(self) -> List[str]:
-        cred = self.openvas().get("credential") or {}
+        return self.secret_mount(self.openvas().get("credential") or {}, self.c.gmp_password, "the engagement",
+                                 "GMP password", "--gmp-password")
+
+    def secret_mount(self, cred: Mapping[str, Any], source: Optional[Path], reader: str, what: str,
+                     flag: str) -> List[str]:
+        """The read-only mount of the file ``cred`` names, given with ``flag``; none for a variable passed on."""
         if cred.get("source") == "env":
             if cred.get("name") not in self.c.env:
-                raise Stop(failed([f"the engagement reads the GMP password from the environment variable "
+                raise Stop(failed([f"{reader} reads the {what} from the environment variable "
                                    f"{cred.get('name')}, which is not passed to op06d"],
                                   [f"set it in this shell and add --env {cred.get('name')}"]))
             return []
-        target, source = cred.get("path"), self.c.gmp_password
+        target = cred.get("path")
         if source is None:
-            raise Stop(failed([f"the engagement reads the GMP password from {target}, and no password file was given"],
-                              ["add --gmp-password with the file that holds it"]))
+            raise Stop(failed([f"{reader} reads the {what} from {target}, and no {what} file was given"],
+                              [f"add {flag} with the file that holds it"]))
         if not source.is_file():
-            raise Stop(failed([f"there is no GMP password file at {source}"],
-                              ["give the file that holds the GMP password with --gmp-password"]))
+            raise Stop(failed([f"there is no {what} file at {source}"],
+                              [f"give the file that holds the {what} with {flag}"]))
         mode = self.host.file_mode(source)
         if mode is not None and mode & 0o077:
-            raise Stop(failed([f"the GMP password file {source} is mode {mode:04o}; it must be 0600 (readable by its "
+            raise Stop(failed([f"the {what} file {source} is mode {mode:04o}; it must be 0600 (readable by its "
                                "owner only)"], [f"chmod 600 {shlex.quote(str(source))}"]))
         return mount_arg("bind", str(source.resolve()), str(target), True)
 
@@ -1471,11 +1537,17 @@ class Launcher:
             raise
         return found
 
-    def ask_info(self, mounts: Sequence[str] = (), egress_status: bool = False) -> Dict[str, Any]:
+    def ask_info(self, mounts: Sequence[str] = (), egress_status: bool = False,
+                 profile: bool = False) -> Dict[str, Any]:
         """``op06d launch-info``: no network, read-only mounts."""
         args = ["launch-info", "--engagement", self.engagement_arg(), "--json",
-                *(["--egress-status"] if egress_status else [])]
+                *(["--egress-status"] if egress_status else []), *(self.profile_args() if profile else [])]
+        mounts = [*(self.profile_mount() if profile else []), *mounts]
         cp = self.host.run(self.op06d(args, mounts=[*self.base_mounts(), *mounts]), 120)
+        if cp.returncode == 2 and "error:" in (cp.stderr or "") and profile and self.c.model_profiles is not None:
+            raise Stop(failed([f"the engagement file {self.c.engagement} or the model profiles file "
+                               f"{self.c.model_profiles} is refused: {(cp.stderr or '').strip()[:1500]}"],
+                              ["fix the file it names and run this again"]))
         if cp.returncode == 2 and "error:" in (cp.stderr or ""):
             raise Stop(failed([f"the engagement file {self.c.engagement} is refused: {(cp.stderr or '').strip()[:1500]}"],
                               ["fix the engagement file and run this again"]))
@@ -1485,7 +1557,19 @@ class Launcher:
             raise Stop(unclear([f"op06d launch-info gave no facts (exit {cp.returncode}): "
                                 f"{(cp.stderr or cp.stdout or '').strip()[:300]}"],
                                ["run it by hand to see why (docs/operator-runbook.md)"]))
+        if profile and self.c.model_profiles is not None and not isinstance(info.get("planner_profile"), dict):
+            raise Stop(unclear(["op06d launch-info gave no facts about the planner profile"],
+                               ["check that the launcher and the image are the same version"]))
         return info
+
+    def hash_profiles(self) -> Optional[str]:
+        if self.c.model_profiles is None:
+            return None
+        try:
+            return hashlib.sha256(self.c.model_profiles.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise Stop(failed([f"cannot read the model profiles file {self.c.model_profiles}: {exc.strerror or exc}"],
+                              ["give the path of the file with --model-profiles"])) from None
 
     def hash_engagement(self) -> str:
         try:
@@ -1498,8 +1582,10 @@ class Launcher:
 
     def check_engagement(self, need_open: bool = True) -> Verdict:
         self.engagement_sha = self.hash_engagement()
+        profile = need_open  # postflight needs no model
+        self.profiles_sha = self.hash_profiles() if profile else None
         image = self.find_image()
-        info = self.ask_info()
+        info = self.ask_info(profile=profile)
         self.info = info
         window = info["window"]
         lines = [f"engagement: {info['engagement']} ({self.c.engagement})", f"sha256: {info['sha256']}",
@@ -1511,6 +1597,12 @@ class Launcher:
         if info["sha256"] != self.engagement_sha:
             return failed([*lines, f"the file on this host has another sha256: {self.engagement_sha}"],
                           ["the file changed while it was read: run this again"], **data)
+        if profile and self.c.model_profiles is not None:
+            if info["planner_profile"].get("sha256") != self.profiles_sha:
+                return failed([*lines, f"the model profiles file {self.c.model_profiles} has another sha256 on this "
+                               f"host: {self.profiles_sha}"], ["the file changed while it was read: run this again"],
+                              **data)
+            lines.append(f"model profiles: {self.c.model_profiles} (sha256 {self.profiles_sha})")
         if need_open and window.get("open") is not True:
             return failed(lines, ["run this inside the authorized window; a run outside it sends nothing (every "
                                   "action is denied at the gate)"], **data)
@@ -1568,6 +1660,40 @@ class Launcher:
                           ["mount each where tool_options.openvas and tool_credentials.openvas name it; on Docker "
                            "Desktop a mounted file is readable by all, so use source: env:NAME there, with --env NAME"])
         return passed(*lines, *bad.detail(), containers={s: stack[s] for s in GREENBONE_SERVICES})
+
+    def check_planner(self) -> Verdict:
+        """The engagement allows the planner profile's provider, and op06d can get its key. The key is not read."""
+        seen = self.info["planner_profile"]
+        lines = [f"planner profile: {seen.get('name')}: {seen.get('provider')}/{seen.get('model')} (endpoint "
+                 f"{seen.get('endpoint')}, format {seen.get('format')})"]
+        data = {k: seen.get(k) for k in ("name", "role", "provider", "format", "model", "endpoint")}
+        if seen.get("refusal"):
+            return failed([*lines, str(seen["refusal"])],
+                          ["choose a profile whose provider the engagement allows"], **data)
+        lines.append("the engagement allows this provider"
+                     + ("" if seen.get("provider") == "local" else
+                        f"; findings about the client's systems will be sent to {seen.get('provider')}"))
+        mounts = self.planner_key_mount()
+        key = self.ask_info(mounts, profile=True)["planner_profile"].get("key") or {}
+        if not key:
+            lines.append("key: none")
+        elif key.get("source") == "env":
+            lines.append(f"key: from the environment variable {key.get('name')} (not read)")
+        else:
+            mode, what = str(key.get("mode") or ""), f"key file {key.get('path')}"
+            if key.get("state") != "file" or not key.get("readable"):
+                problem = f"{what}: {key.get('state')}, not readable by the op06d container's user"
+            elif not re.match(r"[0-7]{4}\Z", mode) or int(mode, 8) & 0o077:
+                problem = (f"{what}: mode {mode or 'unknown'} as the op06d container sees it; op06d refuses a key file "
+                           "others may read")
+            else:
+                problem = ""
+                lines.append(f"{what}: mode {mode}, readable by the op06d container's user (not read)")
+            if problem:
+                return failed([*lines, problem],
+                              ["on Docker Desktop a mounted file is readable by all, so use key: env:NAME in the "
+                               "profile there, with --env NAME"], **data)
+        return passed(*lines, **data)
 
     def isolation_applies(self) -> Optional[str]:
         return None if self.c.lab or self.openvas() else "the engagement does not enable openvas"
@@ -1779,7 +1905,7 @@ class Launcher:
     def check_preflight(self) -> Verdict:
         name = f"op06d-preflight-{uuid.uuid4().hex[:12]}"
         args = ["preflight", "--engagement", self.engagement_arg(), "--out", self.out_arg(), "--json",
-                *self.pass_through(SHARED_OPTIONS, PREFLIGHT_ONLY_OPTIONS)]
+                *self.profile_args(), *self.pass_through(SHARED_OPTIONS, PREFLIGHT_ONLY_OPTIONS)]
         argv = self.op06d(args, network=self.network(), mounts=self.run_mounts(), env=self.c.env, name=name)
         result, events = self.relay(STAGE_PREFLIGHT, argv, name)
         read = next((e.get("data") or {} for e in events
@@ -1787,14 +1913,17 @@ class Launcher:
         if result.verdict == PASS and read != self.engagement_sha:
             return failed([f"op06d preflight read an engagement file with sha256 {read}, not {self.engagement_sha}"],
                           ["the file changed during the check: run it again"], **result.data)
+        if result.verdict == PASS and self.hash_profiles() != self.profiles_sha:
+            return failed(["the model profiles file changed during the check"], ["run it again"], **result.data)
         return result
 
     def run_mounts(self) -> List[str]:
         """Preflight's and the run's mounts."""
         if self.c.lab:
             return []
-        return [*self.base_mounts(), *mount_arg("bind", str(self.c.out.resolve()), OUT_INSIDE, False),
-                *self.openvas_mounts()]
+        return [*self.base_mounts(), *self.profile_mount(),
+                *mount_arg("bind", str(self.c.out.resolve()), OUT_INSIDE, False),
+                *self.openvas_mounts(), *self.planner_key_mount()]
 
     def check_postflight(self) -> Verdict:
         name = f"op06d-postflight-{uuid.uuid4().hex[:12]}"
@@ -1884,13 +2013,15 @@ class Launcher:
         if now != self.engagement_sha:
             return failed([f"the engagement file changed: sha256 {self.engagement_sha}, now {now}; nothing was sent"],
                           ["run the check stage again on the engagement file the run will use"])
+        if self.hash_profiles() != self.profiles_sha:
+            return failed(["the model profiles file changed; nothing was sent"], ["run the check stage again"])
         return passed(f"sha256 {now}, as checked")
 
     def execute(self) -> None:
         """op06d run, attached. The launcher stays until the container has ended."""
         self.run_clock = str(self.info["now"])
         name = f"op06d-run-{uuid.uuid4().hex[:12]}"
-        args = ["run", "--engagement", self.engagement_arg(), "--out", self.out_arg(),
+        args = ["run", "--engagement", self.engagement_arg(), "--out", self.out_arg(), *self.profile_args(),
                 *self.pass_through(SHARED_OPTIONS, RUN_ONLY_OPTIONS)]
         argv = self.op06d(args, network=self.network(), mounts=self._mounts, env=self.c.env, tty=True,
                           raw=self.host.platform.startswith("linux"), name=name)
@@ -1942,13 +2073,15 @@ class Launcher:
 
     def fresh(self) -> None:
         """Each stage looks everything up again."""
-        self.image, self.info, self.engagement_sha = None, {}, None
+        self.image, self.info, self.engagement_sha, self.profiles_sha = None, {}, None, None
 
     def stage_check(self) -> int:
         self.fresh()
         outcome = self.sequence(STAGE_CHECK, [
             Check("engagement", "the engagement file validates and its window is open", self.check_engagement),
             Check("stack", "Docker, the image and the containers the engagement needs", self.check_stack),
+            *([Check("planner", "the engagement allows the planner profile's provider, and its key can be reached",
+                     self.check_planner)] if self.c.model_profiles is not None else []),
             Check("isolation", "the lab is isolated" if self.c.lab
                   else "OpenVAS's scanner reaches only the egress gateway, which lets nothing through",
                   self.check_isolation, self.isolation_applies),
@@ -2009,7 +2142,7 @@ def prepare(config: Config, host: Host, stamp: str) -> None:
     if config.lab:
         if not Path(LAB_COMPOSE).is_file() or not Path(LAB_CHECK).is_file():
             raise NotStarted(f"--lab runs from the repository root: there is no {LAB_COMPOSE} here")
-        for path in (config.engagement, config.out):
+        for path in (config.engagement, config.out, *([config.model_profiles] if config.model_profiles else [])):
             Launcher._inside(path)
     missing = [n for n in config.env if n not in host.environ()]
     if missing:

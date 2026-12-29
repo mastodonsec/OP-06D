@@ -134,11 +134,11 @@ THIRD_PARTY_LAUNCHER_ALLOWLIST: dict[tuple[str, str, str], str] = {
 NETWORK_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     # llm.py talks to the planner's model endpoint. That is the model, not a
     # target: the endpoint is fixed by operator configuration and validated
-    # (validate_local_endpoint), and the planner never picks where it goes.
+    # (validate_local_endpoint, providers.provider_of), and the planner never picks where it goes.
     "llm.py": {
         "": frozenset({"urllib.request"}),                 # the module-level import
-        "_NoRedirect": frozenset({"urllib.request"}),      # refuses redirects from the local endpoint
-        "_local_transport": frozenset({"urllib.request"}),  # POST to the local model endpoint
+        "_NoRedirect": frozenset({"urllib.request"}),      # refuses redirects from the model endpoint
+        "_post_json": frozenset({"urllib.request"}),       # POST to the configured model endpoint
         "AnthropicLLM.__init__": frozenset({"anthropic"}),  # the hosted model's SDK client
     },
     # resolve.py is the resolve-once DNS lookup: the gate resolves a hostname
