@@ -26,7 +26,7 @@
 ARG BASE_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 # --- fetch: httpx, ffuf, nuclei and the template set, checksum verified ------
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS fetch
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS fetch
 ARG TARGETARCH
 ARG HTTPX_VERSION=1.13.1
 # From httpx_1.13.1_checksums.txt on the v1.13.1 GitHub release.
@@ -93,7 +93,7 @@ RUN curl -fsSL -o /tmp/templates.tgz \
  && chmod -R a-w /out/nuclei-templates
 
 # --- build: OP-06D and its dependencies in a venv ---------------------------
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS build
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-venv \
  && rm -rf /var/lib/apt/lists/*
@@ -115,7 +115,7 @@ RUN /opt/build/bin/pip wheel --no-cache-dir --no-deps --no-build-isolation -w /t
  && rm -f /opt/op06d/bin/httpx
 
 # --- product: what users pull and run ----------------------------------------
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS product
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS product
 ARG BASE_IMAGE
 ARG NMAP_VERSION=7.93
 ARG NMAP_PACKAGE=7.93+dfsg1-1
