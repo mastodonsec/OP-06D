@@ -176,6 +176,7 @@ from op06d.target_health import (
     probe_text,
     signals_text,
 )
+from op06d.tool_env import TOOL_ENV_ALLOWLIST
 from op06d.toolplugin import RATE_BELOW_FLOOR, UNCAPPED_NOT_AUTHORIZED, LongRunning, active_registry
 
 STAGE_TOOL = "tool"  # denied before the gate: unknown tool, bad parameters, destructive
@@ -468,18 +469,6 @@ class ProcessResult:
     returncode: int
     stdout: bytes
     stderr: bytes
-
-
-# The only variables a tool process gets from OP-06D's own environment (each
-# copied only when set). Everything else - API keys, tokens, proxy settings - is
-# left out, so a secret OP-06D holds never reaches nmap or nuclei.
-TOOL_ENV_ALLOWLIST: tuple[str, ...] = (
-    "PATH",                            # where the tool finds the programs it runs
-    "LANG", "LC_ALL", "LC_CTYPE",      # locale, so output is decoded as it was written
-    "TZ",                              # timestamps in the tool's output
-    "TMPDIR", "TEMP", "TMP",           # where the tool writes its temporary files
-    "SYSTEMROOT", "WINDIR", "PATHEXT",  # Windows: needed to start a process at all
-)
 
 
 def tool_environment(*, home: str, extra: Mapping[str, str] | None = None) -> dict[str, str]:

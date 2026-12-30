@@ -1,0 +1,17 @@
+<article class="turn" id="turn-{{ turn.number }}"{% if turn.state == "choosing" %} hx-get="{{ chat.base }}/{{ turn.number }}" hx-trigger="load delay:1s" hx-target="this" hx-select="unset" hx-swap="outerHTML"{% endif %}>
+  <h3 class="wrap">{{ turn.question|visible }}</h3>
+  {% if turn.facts %}
+  <div class="record">
+    {% if turn.facts.command != turn.question %}<p class="muted small mono wrap">{{ turn.facts.command|visible }}</p>{% endif %}
+    {% for section in turn.facts.sections %}
+    <h4>{{ section.title }}</h4>
+    <ul>
+      {% for line in section.lines %}
+      <li>{% if line.severity %}<span class="badge sev-{{ line.severity }}">{{ line.severity }}</span> {% endif %}{{ line.text|visible }}{% if line.ref %} <span class="ref">{{ line.ref|visible }}</span>{% endif %}{% for detail in line.details %}<div class="muted small">{{ detail|visible }}</div>{% endfor %}</li>
+      {% endfor %}
+    </ul>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% include "answer.html" %}
+</article>

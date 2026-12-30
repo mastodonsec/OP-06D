@@ -4,15 +4,20 @@ model of a run, and its HTML and PDF. Reads the evidence store as
 ``op06d.reader`` does and writes nothing to the output folder.
 
 Apart from ``op06d.reader`` because a report's wording comes from the tool
-plugins, so building one loads them. It describes tools; it never runs one."""
+plugins, so building one loads them. It describes tools; it never runs one.
+
+``python -m op06d.run_report OUT RUN_ID`` writes the HTML to stdout, for
+``op06d.report_process``."""
 
 from __future__ import annotations
 
+import json
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from op06d.evidence_read import open_snapshot
+from op06d.evidence_read import ReadError, open_snapshot
 from op06d.reader import store_path
 from op06d.report import Report, build_report
 from op06d.report_render import render_html, render_pdf
@@ -56,3 +61,18 @@ def report_files(out: str | Path, run_id: str, format: str = "html") -> list[Rep
             content = render_pdf(report, Path(tmp) / "report.pdf").read_bytes()
         files.append(ReportFile(f"{stem}.pdf", MEDIA_TYPES["pdf"], content))
     return files
+
+
+def main(argv: list[str]) -> int:
+    out, run_id = argv
+    try:
+        [file] = report_files(out, run_id, "html")
+    except ReadError as exc:
+        sys.stderr.buffer.write(json.dumps({"kind": type(exc).__name__, "message": str(exc)}).encode("utf-8"))
+        return 3
+    sys.stdout.buffer.write(file.content)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -20,7 +20,7 @@ classifiers = [
 ]
 
 [project.scripts]
-op06d = "op06d.cli:main"
+op06d = "op06d.entry:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]

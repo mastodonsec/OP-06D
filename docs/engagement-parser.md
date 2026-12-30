@@ -178,8 +178,13 @@ target_health:                                    # stricter target health thres
   must be listed explicitly: `anthropic`, or the host name of a
   [model profile's](llm-planner.md#model-profiles) endpoint. `--planner fixed`
   ignores the field. See [llm-planner.md](llm-planner.md#engagement-policy).
-- **`console.allowed_providers`**: the same policy for the console role. The two
-  blocks are independent: a provider listed in one is not allowed by the other.
+- **`console.allowed_providers`**: which providers the
+  [chat of `op06d web`](operator-runbook.md#ask-about-a-run) may send the run's findings
+  and other records to. Without a `console:` block only `local` is allowed. The list is
+  recorded in the audit log and the evidence store when the run starts, and the chat uses
+  that record: a later change to the engagement file counts for new runs only. A run
+  without the record is local only. This block and `planner:` are independent: a provider
+  listed in one is not allowed by the other.
 
 - **`tool_credentials`**: the credentials of long-running remote tools,
   by the name the plugin declares. See [Tool credentials](#tool-credentials).

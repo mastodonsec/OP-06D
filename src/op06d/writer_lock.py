@@ -226,6 +226,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+_mine: list[WriterLock] = []  # the locks this process holds
+
+
+def held_here() -> list[str]:
+    """The commands this process holds a writer lock for: ``op06d run`` while it runs a scan."""
+    return [str(lock.record.get("command")) for lock in list(_mine)]
+
+
 class WriterLock:
     """The writer lock on one folder, held from ``acquire`` until ``release``.
     ``with acquire(...) as lock:`` releases it on every way out of the block."""
@@ -253,6 +261,8 @@ class WriterLock:
         fd, self._fd = self._fd, None
         if fd is None:
             return
+        if self in _mine:
+            _mine.remove(self)
         try:
             try:
                 _write_record(fd, {**self.record, "released_at": _now()})
@@ -312,6 +322,7 @@ def acquire(folder: str | Path, *, command: str, engagement: str | None = None, 
     if run_id:
         record["run_id"] = run_id
     held = WriterLock(folder, fd, record, unlock)
+    _mine.append(held)
     try:
         _write_record(fd, record)
     except OSError as exc:

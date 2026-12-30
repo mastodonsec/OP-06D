@@ -155,6 +155,20 @@ def test_the_runs_page_counts_and_lists_every_run_and_shows_a_folder_it_cannot_r
     assert page.text.count("could not be read") == 2
 
 
+def tile(page: str, label: str) -> str:
+    return re.search(rf'<div class="card count ([^"]*)">\s*<div class="count-label">{label}</div>', page)[1]
+
+
+def test_a_tile_has_its_severity_class_and_a_zero_count_the_muted_one(tmp_path):
+    run_id = finished(tmp_path / "out")
+    browser = logged_in(tmp_path / "out")
+    runs, run = browser.get("/").text, browser.get(f"/runs/0/{run_id}").text
+    for page in (runs, run):
+        assert [tile(page, name) for name in ("Critical", "High", "Medium", "Low", "Info")] == \
+            ["sev-line-critical", "muted", "muted", "sev-line-low", "sev-line-info"]
+    assert (tile(runs, "Runs"), tile(runs, "Active"), tile(run, "Findings")) == ("", "muted", "")
+
+
 def test_the_run_page_lists_findings_most_severe_first_and_filters(tmp_path):
     run_id = finished(tmp_path / "out")
     browser = logged_in(tmp_path / "out")
@@ -362,6 +376,7 @@ def test_the_three_states(tmp_path, monkeypatch, state, holder, label, active):
     browser = logged_in(tmp_path / "out")
     page = browser.get("/").text
     assert f'aria-hidden="true"></span>{label}</span>' in page and count(page, "Active") == active
+    assert tile(page, "Active") == ("live" if active == "1" else "muted")
     assert f'aria-hidden="true"></span>{label}</span>' in browser.get(f"/runs/0/{run_id}").text
 
 
@@ -447,7 +462,7 @@ def free_port() -> int:
 def started(out: Path, port: int, host: str = "127.0.0.1") -> tuple[subprocess.Popen, list[str]]:
     """op06d web in a process of its own, and the lines it printed. It listens once it has printed them."""
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1"}
-    proc = subprocess.Popen([sys.executable, "-m", "op06d.cli", "web", "--out", str(out), "--port", str(port),
+    proc = subprocess.Popen([sys.executable, "-m", "op06d.entry", "web", "--out", str(out), "--port", str(port),
                              "--host", host], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     lines = [proc.stdout.readline().rstrip("\n") for _ in range(3)]
     if not lines[0]:

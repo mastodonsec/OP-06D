@@ -2,6 +2,8 @@
 #   --planner llm --model-profiles model-profiles.yaml --planner-profile <name>
 # This is the operator's file, separate from the engagement file. The engagement's
 # planner.allowed_providers decides which of these providers may receive its data.
+# op06d web uses the same file for its chat, with --console-profile <name>, and
+# console.allowed_providers decides.
 # A key is never written here: "key" says where it is read from (env:NAME or
 # file:/absolute/path). Every field is described in docs/llm-planner.md.
 

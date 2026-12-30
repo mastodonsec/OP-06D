@@ -1,0 +1,10 @@
+{# The model's text is untrusted: escaped like everything else, with its line breaks kept by the style. #}
+<div class="answer"{% if turn.state == "explaining" %} hx-get="{{ chat.base }}/{{ turn.number }}/answer" hx-trigger="load delay:1s" hx-target="this" hx-select="unset" hx-swap="outerHTML"{% endif %}>
+  {% if turn.state != "done" %}<p class="working">Working...</p>{% endif %}
+  {% if turn.answer and turn.state == "done" %}
+  <p class="ai-label">AI-written: check it against the facts above</p>
+  <p class="pre">{{ turn.answer|visible }}</p>
+  {% endif %}
+  {% if turn.left_out and turn.state == "done" %}<p class="muted small">The model did not see everything: {{ turn.left_out }}</p>{% endif %}
+  {% if turn.note and turn.state == "done" %}<p class="muted">{{ turn.note|visible }}</p>{% endif %}
+</div>

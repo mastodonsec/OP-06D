@@ -37,7 +37,7 @@ from op06d.redaction import register_secret, scrub_text
 
 __all__ = [
     "LLMError", "LLMConfigError", "LLMUnavailable", "LLMRefused", "Usage", "RetryPolicy", "LLMSettings",
-    "AnthropicLLM", "ChatLLM", "LocalLLM", "ReplyFormat", "action_reply", "action_schema", "action_grammar",
+    "AnthropicLLM", "ChatLLM", "LocalLLM", "ReplyFormat", "FREE_TEXT", "action_reply", "choice_reply", "action_schema", "action_grammar",
     "validate_local_endpoint", "build_llm", "check_settings", "profile_key", "refuse_sdk_headers", "PROVIDERS", "LOCAL_RUNTIMES", "ANTHROPIC_API_KEY_ENV",
     "validate_anthropic_key", "MIN_ANTHROPIC_KEY_CHARS",
 ]
@@ -548,6 +548,31 @@ class ReplyFormat:
     grammar: Callable[[], str] | None = None
 
 
+# No shape at all: the reply is text for a person, and nothing is asked of the endpoint.
+FREE_TEXT = ReplyFormat("text", {})
+
+
+def choice_reply(name: str, key: str, choices: ToolParameters) -> ReplyFormat:
+    """A reply that names one of ``choices`` under ``key`` and gives its
+    ``arguments``: ``{key: choice, "arguments": {...}}``, each argument optional."""
+    def schema(choice: str) -> dict[str, Any]:
+        return {"type": "object", "properties": {
+            key: {"type": "string", "enum": [choice]},
+            "arguments": {"type": "object", "properties": {k: dict(v) for k, v in choices[choice].items()},
+                          "additionalProperties": False},
+        }, "required": [key, "arguments"], "additionalProperties": False}
+
+    def grammar() -> str:
+        rules = ["root ::= " + " | ".join(f"choice-{i}" for i in range(len(choices)))]
+        for i, (choice, parameters) in enumerate(choices.items()):
+            rules.append(f'choice-{i} ::= "{{" ws {_gbnf_quoted(key, "key")} ws ":" ws {_gbnf_quoted(choice, "choice")} '
+                         f'ws "," ws "\\"arguments\\"" ws ":" ws params-{i} ws "}}"')
+            rules += _gbnf_parameters(i, parameters, choice)
+        return "\n".join(rules) + _GBNF_COMMON
+
+    return ReplyFormat(name, {"anyOf": [schema(choice) for choice in choices]}, grammar)
+
+
 def action_reply(tool_names: Sequence[str], tool_parameters: ToolParameters | None = None) -> ReplyFormat:
     """The planner's reply format: one action, or done."""
     return ReplyFormat("op06d_planner_reply", action_schema(tool_names, tool_parameters),
@@ -610,9 +635,11 @@ class ChatLLM:
         self._output_cap = cap
 
     def set_reply_format(self, reply: ReplyFormat) -> None:
-        """Constrain the next replies to ``reply``, as far as the endpoint can."""
+        """Constrain the next replies to ``reply``, as far as the endpoint can;
+        ``FREE_TEXT`` asks for nothing."""
         grammar = None
-        if self.format == "llamacpp":
+        self._constrained = reply is not FREE_TEXT
+        if self.format == "llamacpp" and self._constrained:
             if reply.grammar is None:
                 raise LLMConfigError(f"the llamacpp format needs a grammar for {reply.name}")
             grammar = reply.grammar()
@@ -623,7 +650,7 @@ class ChatLLM:
         max_output = _capped(self._max_output, self._output_cap)
         body: dict[str, Any] = {"model": self.model, "messages": chat, "stream": False}
         if self.format == "ollama":
-            if self.output_mode != "none":
+            if self._constrained and self.output_mode != "none":
                 body["format"] = self._schema if self.output_mode == "json_schema" else "json"
             body["options"] = {"num_ctx": self.context_tokens, "num_predict": max_output}
             if self._send_temperature:
@@ -632,6 +659,8 @@ class ChatLLM:
         body[self._token_field] = max_output
         if self._send_temperature:
             body["temperature"] = 0
+        if not self._constrained:
+            return body
         if self.format == "llamacpp":
             body["grammar"] = self._grammar
         elif self.output_mode == "json_schema":
@@ -831,31 +860,31 @@ def check_settings(settings: LLMSettings) -> None:
 
 def build_llm(settings: LLMSettings, *, tool_names: Sequence[str] = (),
               tool_parameters: ToolParameters | None = None,
-              reply: ReplyFormat | None = None) -> AnthropicLLM | ChatLLM:
+              reply: ReplyFormat | None = None, retry: RetryPolicy | None = None) -> AnthropicLLM | ChatLLM:
     """The adapter for ``settings``. ``reply`` is the caller's reply format;
-    without it, the planner's for ``tool_names``. A profile's key is read
-    here: call this only once the engagement allows ``settings.provider``."""
+    without it, the planner's for ``tool_names``. ``retry`` replaces the
+    default retries. A profile's key is read here: call this only once the engagement allows ``settings.provider``."""
     s = settings.resolved()
     reply = reply or action_reply(tool_names, tool_parameters)
     if s.profile is None:
         if s.provider == "anthropic":
-            return AnthropicLLM(s.model, max_output_tokens=s.max_output_tokens, timeout=s.timeout)
+            return AnthropicLLM(s.model, max_output_tokens=s.max_output_tokens, timeout=s.timeout, retry=retry)
         return LocalLLM(
             s.model, endpoint=s.endpoint, runtime=s.runtime, reply=reply,
             context_tokens=s.context_tokens, max_output_tokens=s.max_output_tokens,
-            timeout=s.timeout, allowed_private=s.allowed_private,
+            timeout=s.timeout, allowed_private=s.allowed_private, retry=retry,
         )
     p = s.profile
     check_settings(s)
     key = profile_key(p)
     if p.format == "anthropic":
         return AnthropicLLM(s.model, key=key, base_url=p.base_url, provider=p.provider,
-                            max_output_tokens=s.max_output_tokens, timeout=s.timeout)
+                            max_output_tokens=s.max_output_tokens, timeout=s.timeout, retry=retry)
     return ChatLLM(
         s.model, url=request_url(p.format, p.base_url), format=p.format, provider=p.provider, reply=reply, key=key,
         output=p.output or "json_schema", token_limit_field=p.token_limit_field or "max_tokens",
         send_temperature=p.temperature != "omit", context_tokens=s.context_tokens,
-        max_output_tokens=s.max_output_tokens, timeout=s.timeout,
+        max_output_tokens=s.max_output_tokens, timeout=s.timeout, retry=retry,
     )
 
 

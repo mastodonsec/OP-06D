@@ -197,6 +197,8 @@ separate from the engagement file: the profile says which model plans the run, a
 engagement's [`allowed_providers`](#engagement-policy) says whether that model's
 provider may receive the engagement's data. `run`, `plan` and `preflight` take it with
 `--model-profiles FILE` and `--planner-profile NAME`, together with `--planner llm`.
+`op06d web` takes the same file with `--console-profile NAME`, for the model of its
+[chat](operator-runbook.md#ask-about-a-run).
 [`examples/model-profiles.yaml`](../examples/model-profiles.yaml) has one profile per
 format.
 
@@ -356,7 +358,8 @@ names the provider and the block to edit.
 A `console:` block with the same `allowed_providers` list holds the policy for the
 console role. Each role has its own block: allowing a provider for one never allows it
 for the other, and without its block a role gets `local` only. `op06d run` uses the
-planner role.
+planner role, and the [chat of `op06d web`](operator-runbook.md#ask-about-a-run) the
+console role, with the list the run recorded when it started.
 
 ## Egress and data handling
 

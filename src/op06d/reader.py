@@ -3,7 +3,8 @@
 folder, safe to use while a run is writing there.
 
 * ``list_runs``: the runs of one or more output folders.
-* ``get_run``: one run with its actions, gate decisions, findings and issues.
+* ``get_run``: one run with its actions, gate decisions, findings, issues, target health
+  events and how it was stopped, and the providers its console role may use.
 * ``events``: the audit entries after a cursor, for following a log.
 * ``list_runs`` and ``get_run`` with ``check_active``: also whether a run the
   store records as running still has its process.
@@ -163,6 +164,14 @@ class RunDetail(_Frozen):
     issues: list[IssueRow]
     # finding_id -> {reason, audit_seq}: the findings the counts and the report leave out.
     degraded_findings: dict[str, dict[str, Any]]
+    # Target health events, oldest first, each with its address, state, reason and audit_seq.
+    health_events: list[dict[str, Any]] = []
+    # How the run ended when it did not finish: the stop, the failure or the recovery, the
+    # action in flight and the actions that did not run (``not_run``). None otherwise.
+    interruption: dict[str, Any] | None = None
+    # The providers the console role may use with this run's data, fixed when it started;
+    # None for a run that recorded none.
+    console_providers: list[str] | None = None
 
 
 class EventPage(_Frozen):
@@ -301,7 +310,8 @@ def _get_run(out: str | Path, run_id: str) -> RunDetail:
                 allowed=a.gate_allowed, reason=a.gate_reason, risk=a.risk, resolved_ips=a.resolved_ips,
                 seq=a.gate_seq) for a in actions],
             findings=store.list_findings(run_id), issues=store.list_issues(run_id),
-            degraded_findings=store.degraded_findings(run_id))
+            degraded_findings=store.degraded_findings(run_id), health_events=store.list_health_events(run_id),
+            interruption=store.get_interruption(run_id), console_providers=run.console_providers)
 
 
 # --- the audit log --------------------------------------------------------------------
