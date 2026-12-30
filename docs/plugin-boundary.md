@@ -262,7 +262,7 @@ Modules outside the tool layer that use the network are allowlisted in
 | `egress.py` | `_exchange`, and the module-level `socket` import | The run's client of the OpenVAS egress gateway and probe: one request and answer on a Unix socket, never a scan target. |
 | `egress_service.py` | `serve`, `tcp_connect`, `interfaces`, `add_local_route`, and the module-level `socket` import | Runs in the egress gateway and probe containers, not in a run ([openvas-tool.md](openvas-tool.md#egress-gateway)). |
 | `health_probe.py` | `tcp_connect`, `http_head`, and the module-level `socket` and `ssl` imports | The target health probes: the confirmation probe's and the watchdog's TCP connect to a port this run saw open on a pinned address, and the watchdog's one HTTP `HEAD /` to a web service httpx confirmed there, which `GatedToolbox` sends only after `Gate.check` allowed it (scope, window, rate cap, audit). They take an IP literal and never resolve a name. |
-| `web/server.py` | `serve` | The web UI (`op06d web`), never part of a run: it listens on the operator's address, 127.0.0.1 by default, and connects to nothing. |
+| `web/server.py` | `serve` | The web UI (`op06d web`), never part of a run: it opens the listening sockets on the operator's address, 127.0.0.1 by default, hands them to uvicorn, and connects to nothing. |
 
 Anything else that needs the network belongs in a tool's `run`, behind the gate.
 

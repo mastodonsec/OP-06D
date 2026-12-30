@@ -10,10 +10,10 @@ import http.client
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,7 +23,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("jinja2")
 
 from op06d import reader, writer_lock  # noqa: E402
-from op06d.cli import main  # noqa: E402
+from op06d.cli import build_parser, main  # noqa: E402
 from op06d.engagement import load_engagement  # noqa: E402
 from op06d.evidence import EvidenceStore  # noqa: E402
 from op06d.web import app as web  # noqa: E402
@@ -438,49 +438,135 @@ def test_browsing_leaves_the_output_folder_as_it_was(tmp_path):
 
 # --- the command -----------------------------------------------------------------------------
 
-def test_the_command_serves_and_prints_a_new_code(tmp_path):
+def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+        return s.getsockname()[1]
+
+
+def started(out: Path, port: int, host: str = "127.0.0.1") -> tuple[subprocess.Popen, list[str]]:
+    """op06d web in a process of its own, and the lines it printed. It listens once it has printed them."""
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1"}
-    proc = subprocess.Popen([sys.executable, "-m", "op06d.cli", "web", "--out", str(tmp_path), "--port", str(port)],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    proc = subprocess.Popen([sys.executable, "-m", "op06d.cli", "web", "--out", str(out), "--port", str(port),
+                             "--host", host], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    lines = [proc.stdout.readline().rstrip("\n") for _ in range(3)]
+    if not lines[0]:
+        pytest.fail(proc.communicate()[1])
+    return proc, lines
+
+
+def log_in(address: str, port: int, code: str) -> http.client.HTTPResponse:
+    conn = http.client.HTTPConnection(address, port, timeout=20)
+    conn.request("POST", "/login", f"code={code}", headers={"Connection": "close"})
+    answer = conn.getresponse()
+    answer.read()
+    return answer
+
+
+def ipv6_loopback() -> bool:
     try:
-        assert proc.stdout.readline().strip() == f"op06d web: http://127.0.0.1:{port}/"
-        code = proc.stdout.readline().removeprefix("access code: ").strip()
-        assert len(code) >= 32
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                conn.request("POST", "/login", f"code={code}")
-                break
-            except ConnectionRefusedError:
-                if proc.poll() is not None:
-                    pytest.fail(proc.stderr.read())
-                assert time.monotonic() < deadline, "the server never listened"
-                time.sleep(0.1)
-        answer = conn.getresponse()
-        assert answer.status == 303 and answer.getheader("server") is None
+        with socket.socket(socket.AF_INET6) as s:
+            s.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
+
+
+@pytest.mark.parametrize("host, shown, addresses", [
+    ("127.0.0.1", "127.0.0.1", ["127.0.0.1"]), ("localhost", "localhost", ["127.0.0.1"]), ("::1", "[::1]", ["::1"]),
+])
+def test_the_command_serves_and_prints_a_new_code(tmp_path, host, shown, addresses):
+    if host == "::1" and not ipv6_loopback():
+        pytest.skip("no IPv6 loopback")
+    port = free_port()
+    proc, lines = started(tmp_path, port, host)
+    try:
+        code = lines[1].removeprefix("access code: ")
+        assert lines[0] == f"op06d web: http://{shown}:{port}/" and len(code) >= 32
+        assert lines[2] == ("Read-only. The code is for this start only. Ctrl+C stops the server; to copy the code in "
+                            "a Linux terminal, use Ctrl+Shift+C.")
+        for address in addresses:  # no retry: the port listens before the address is printed
+            answer = log_in(address, port, code)
+            assert answer.status == 303 and answer.getheader("server") is None
     finally:
         proc.kill()
         _, err = proc.communicate()
-    assert "warning" not in err
+    assert err == ""
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_a_port_in_use_is_one_line_and_no_code(tmp_path, capsys, host):
+    port = free_port()
+    proc, _ = started(tmp_path, port)
+    try:
+        assert main(["web", "--out", str(tmp_path), "--port", str(port), "--host", host]) == 2
+        got = capsys.readouterr()
+        assert got.out == "" and got.err == (f"error: port {port} on {host} is already in use: stop the other op06d "
+                                             "web, or choose another port with --port\n")
+        if sys.platform == "win32":  # nor can a program that asks to share the port
+            with socket.socket() as s, pytest.raises(OSError):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1", port))
+        assert proc.poll() is None
+    finally:
+        proc.kill()
+        proc.communicate()
+
+
+@pytest.mark.parametrize("failure, reason", [
+    (socket.gaierror(-2, "Name or service not known"), "Name or service not known"),
+    (PermissionError(13, "Permission denied"), "Permission denied"),
+    (UnicodeError("label empty\nor too long"), "label empty or too long"),
+])
+def test_an_address_that_cannot_be_used_is_one_line(monkeypatch, capsys, failure, reason):
+    def fail(*a, **kw):
+        raise failure
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    assert main(["web", "--out", "x", "--host", "bad.example"]) == 2
+    got = capsys.readouterr()
+    assert got.out == "" and got.err == f"error: cannot listen on bad.example port 8706: {reason}\n"
+
+
+def test_an_address_of_another_machine_is_one_line_without_the_warning(capsys):
+    assert main(["web", "--out", "x", "--host", "192.0.2.1", "--port", str(free_port())]) == 2
+    got = capsys.readouterr()
+    assert got.out == "" and got.err.startswith("error: cannot listen on 192.0.2.1 port ")
+    assert got.err.count("\n") == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX: Ctrl+C to one process, and ports in TIME_WAIT")
+def test_a_restart_right_after_ctrl_c_works(tmp_path):
+    port = free_port()
+    for _ in range(2):
+        proc, lines = started(tmp_path, port)
+        try:
+            # The server closes this connection first, so the port is left in TIME_WAIT.
+            assert log_in("127.0.0.1", port, lines[1].removeprefix("access code: ")).status == 303
+            proc.send_signal(signal.SIGINT)
+            _, err = proc.communicate(timeout=20)
+            assert (proc.returncode, err) == (0, "")
+        finally:
+            proc.kill()
 
 
 def test_another_address_prints_a_warning(monkeypatch, capsys):
     import uvicorn
-    ran = {}
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: ran.update(kw))
+    ran = []
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self, sockets: ran.append(
+        (self.config.proxy_headers, [s.getsockname()[1] for s in sockets], [s.close() for s in sockets])))
+    bind, port = socket.socket.bind, free_port()
+    # Never really listen on every address from a test.
+    monkeypatch.setattr(socket.socket, "bind", lambda s, a: bind(s, ("127.0.0.1", a[1]) if a[0] == "0.0.0.0" else a))
     codes = set()
-    for host, warned in (("127.0.0.1", False), ("localhost", False), ("::1", False), ("0.0.0.0", True),
-                         ("192.0.2.1", True)):
-        assert main(["web", "--out", "x", "--host", host]) == 0
+    for host, warned in (("127.0.0.1", False), ("localhost", False), ("0.0.0.0", True)):
+        assert main(["web", "--out", "x", "--host", host, "--port", str(port)]) == 0
         got = capsys.readouterr()
         assert ("not a loopback address" in got.err) is warned, host
-        assert (ran["host"], ran["port"], ran["proxy_headers"]) == (host, 8706, False)
+        proxy_headers, ports, _ = ran.pop()
+        assert proxy_headers is False and set(ports) == {port}
         codes.add(re.search(r"access code: (\S+)", got.out)[1])
-    assert len(codes) == 5 and server.is_loopback("127.0.0.2")
+    assert len(codes) == 3 and server.is_loopback("127.0.0.2") and server.is_loopback("::1")
+    assert server.warning("192.0.2.1") and build_parser().parse_args(["web", "--out", "x"]).port == 8706
 
 
 def test_without_the_extra_the_command_says_what_to_install(monkeypatch, capsys):

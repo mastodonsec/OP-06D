@@ -181,7 +181,7 @@ NETWORK_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     # web/server.py is the web UI (op06d web), never part of a run: it listens on the
     # operator's address and connects to nothing.
     "web/server.py": {
-        "serve": frozenset({"uvicorn"}),  # the import, and the one call that serves
+        "serve": frozenset({"socket", "uvicorn"}),  # the imports, the sockets it listens on, and the server
     },
 }
 

@@ -2103,8 +2103,18 @@ and an access code:
 ```
 op06d web: http://127.0.0.1:8706/
 access code: <code>
-Read-only. The code is for this start only; press Ctrl+C to stop.
+Read-only. The code is for this start only. Ctrl+C stops the server; to copy the code in a Linux terminal, use Ctrl+Shift+C.
 ```
+
+If the port is taken, for example by another `op06d web`, it prints one line and exits with
+status 2, without an address or a code:
+
+```
+error: port 8706 on 127.0.0.1 is already in use: stop the other op06d web, or choose another port with --port
+```
+
+An address it cannot use for another reason gives `error: cannot listen on <host> port
+<port>:` and the system's reason, also with exit status 2.
 
 Open the address and enter the code. Every start has a new code, and stopping `op06d web`
 ends every session. Anyone with the code can read all findings in those folders.
