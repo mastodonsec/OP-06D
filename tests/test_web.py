@@ -13,6 +13,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -448,7 +449,8 @@ def test_the_command_serves_and_prints_a_new_code(tmp_path):
         assert proc.stdout.readline().strip() == f"op06d web: http://127.0.0.1:{port}/"
         code = proc.stdout.readline().removeprefix("access code: ").strip()
         assert len(code) >= 32
-        for _ in range(100):
+        deadline = time.monotonic() + 30
+        while True:
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                 conn.request("POST", "/login", f"code={code}")
@@ -456,6 +458,8 @@ def test_the_command_serves_and_prints_a_new_code(tmp_path):
             except ConnectionRefusedError:
                 if proc.poll() is not None:
                     pytest.fail(proc.stderr.read())
+                assert time.monotonic() < deadline, "the server never listened"
+                time.sleep(0.1)
         answer = conn.getresponse()
         assert answer.status == 303 and answer.getheader("server") is None
     finally:
