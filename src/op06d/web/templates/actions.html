@@ -1,0 +1,22 @@
+{% extends "run.html" %}
+{% block tab %}
+{% if actions %}
+<div class="scroll"><table>
+  <thead><tr><th>Step</th><th>Tool</th><th>Target</th><th>Risk</th><th>Gate decision</th><th>Outcome</th><th>Time (UTC)</th></tr></thead>
+  <tbody>
+  {% for a, gate in actions %}
+  <tr>
+    <td>{{ a.iteration if a.iteration is not none else "-" }}</td>
+    <td class="strong">{{ a.tool }}</td>
+    <td class="mono wrap">{{ a.target }}</td>
+    <td class="nowrap">{{ (a.risk or "-")|replace("_", " ") }}</td>
+    <td class="wrap"><span class="status tone-{{ "good" if gate.allowed else "bad" }}"><span class="dot" aria-hidden="true"></span>{{ "Allowed" if gate.allowed else "Refused" }}</span>
+      <div class="muted small">{{ gate.stage }}: {{ gate.reason }}</div></td>
+    <td>{{ a.outcome|replace("_", " ") }}{% if a.status and a.status != a.outcome %}<div class="muted small">{{ a.status|replace("_", " ") }}</div>{% endif %}</td>
+    <td class="nowrap">{{ a.observed_at|when }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}<p class="empty">No actions recorded.</p>{% endif %}
+{% endblock %}

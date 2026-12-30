@@ -387,6 +387,53 @@ or set `base_url` and `allow_private` to that address in a model profile. A key
 file mounted there is readable by all inside the container and is refused: use
 `key: env:NAME`.
 
+## The web UI
+
+`op06d web` shows runs, findings and reports in the browser, read-only
+([Look at runs in the browser](operator-runbook.md#look-at-runs-in-the-browser)). Mount the
+output folder read-only and publish the port on 127.0.0.1 only. Inside the container it
+has to listen on `0.0.0.0`, so it prints a warning about that address; `-p 127.0.0.1:...`
+is what keeps the page on your machine. Never publish it as `-p 8706:8706`, and do not use
+`--network host` with `--host 0.0.0.0`: other machines could then reach it.
+
+bash (Linux):
+
+```bash
+docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -p 127.0.0.1:8706:8706 \
+  -v "$PWD/out:/out:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  web --out /out --host 0.0.0.0
+```
+
+PowerShell 7:
+
+```powershell
+docker run --rm `
+  -p 127.0.0.1:8706:8706 `
+  -v "${PWD}/out:/out:ro" `
+  ghcr.io/mastodonsec/op06d@sha256:<digest> `
+  web --out /out --host 0.0.0.0
+```
+
+bash / zsh (macOS):
+
+```bash
+docker run --rm \
+  -p 127.0.0.1:8706:8706 \
+  -v "$PWD/out:/out:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  web --out /out --host 0.0.0.0
+```
+
+Open `http://127.0.0.1:8706/` and enter the access code it prints. For more folders, mount
+each one and repeat `--out`. To use another port on your machine, change only the first
+number: `-p 127.0.0.1:9000:8706`, then open port 9000.
+
+From inside its container, `op06d web` cannot see whether another container still runs a
+scan, so a run recorded as `running` shows as `Running (not confirmed)`.
+
 ## Antivirus detections
 
 The image contains nuclei templates and nmap NSE scripts with exploit-detection
@@ -428,7 +475,8 @@ and the provenance with `--format '{{ json (index .Provenance "linux/amd64") }}'
 
 `/usr/share/doc/op06d/licenses/`: OP-06D (AGPL-3.0-or-later), nmap (the
 Debian copyright file, NPSL), httpx, ffuf, nuclei and nuclei-templates (MIT), and
-SecLists (MIT, `seclists-LICENSE`), whose files ffuf's wordlist is made of. The Python
+SecLists (MIT, `seclists-LICENSE`), whose files ffuf's wordlist is made of, and htmx
+(Zero-Clause BSD, `htmx-LICENSE`), which the web UI uses. The Python
 dependencies' licenses are in their `dist-info` directories under `/opt/op06d`,
 including python-gvm's (GPL-3.0-or-later).
 

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block on_runs %} aria-current="page"{% endblock %}
+{% block heading %}<h1>Runs</h1><p>{{ folders|length }} output folder{{ "" if folders|length == 1 else "s" }}</p>{% endblock %}
+{% block buttons %}<a class="button" href="/" hx-replace-url="true">{{ ui.icon("refresh") }}Refresh</a>{% endblock %}
+{% block main %}
+{% for error in errors %}
+<div class="notice" role="alert"><strong>{{ error.out }}</strong> could not be read: {{ error.message }}</div>
+{% endfor %}
+<section class="cards" aria-label="Counts">
+  {{ ui.card("Runs", runs|length) }}
+  {{ ui.card("Active", active, "live", (unconfirmed ~ " not confirmed") if unconfirmed else "") }}
+  {% for name in severities %}{{ ui.card(name|capitalize, totals[name], "sev-line-" ~ name) }}{% endfor %}
+</section>
+<section class="card table-card">
+  <h2>All runs</h2>
+  {% if runs %}
+  <div class="scroll"><table>
+    <thead><tr><th>Engagement</th><th>Run</th><th>Started (UTC)</th><th>Duration</th><th>Status</th><th>Planner</th><th>Findings</th></tr></thead>
+    <tbody>
+    {% for run in runs %}
+    <tr>
+      <td><a class="strong" href="/runs/{{ numbers[run.out] }}/{{ run.run_id|urlencode }}">{{ run.engagement }}</a>
+        {% if folders|length > 1 %}<div class="muted small">{{ run.out }}</div>{% endif %}</td>
+      <td class="mono"><a href="/runs/{{ numbers[run.out] }}/{{ run.run_id|urlencode }}" title="{{ run.run_id }}">{{ run.run_id[:8] }}</a></td>
+      <td class="nowrap">{{ run.started_at|when }}</td>
+      <td class="nowrap">{{ run|duration }}</td>
+      <td>{{ ui.status(run) }}</td>
+      <td>{{ run.planner or "not recorded" }}{% if run.model %}<div class="muted small">{{ run.model }}</div>{% endif %}</td>
+      <td><div class="badges">{{ ui.severity_counts(run.findings_by_severity) }}</div></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="empty">No runs{{ " could be read" if errors else " yet" }}.</p>{% endif %}
+</section>
+{% endblock %}

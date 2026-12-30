@@ -1869,6 +1869,13 @@ def _add_planner_options(p: argparse.ArgumentParser) -> None:
                           help="USD per million output tokens")
 
 
+def _port(text: str) -> int:
+    value = int(text)
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError("must be between 1 and 65535")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="op06d", description="OP-06D: the model proposes, the gate disposes.",
@@ -2041,6 +2048,20 @@ def build_parser() -> argparse.ArgumentParser:
                         help="with --close: directory for the report (default: the store's directory)")
     runs_p.set_defaults(func=_cmd_runs)
 
+    web_p = sub.add_parser(
+        "web", help="show runs, findings and reports in the browser (read-only)",
+        description="Serve a read-only web page over one or more output folders: their runs, each run's findings, "
+                    "actions and gate decisions, and its report. It writes nothing to the folders. Every start "
+                    "prints a new access code, which the page asks for. Needs the web extra.",
+    )
+    web_p.add_argument("--out", required=True, action="append", metavar="DIR",
+                       help="an output folder of op06d run; repeat it for more folders")
+    web_p.add_argument("--host", default="127.0.0.1",
+                       help="address to listen on (default 127.0.0.1, this machine only); use 0.0.0.0 only inside a "
+                            "container whose port is published on 127.0.0.1")
+    web_p.add_argument("--port", type=_port, default=8706, help="port to listen on (default 8706)")
+    web_p.set_defaults(func=_cmd_web)
+
     audit_p = sub.add_parser(
         "audit", help="verify an engagement's audit log, or start a new segment beside a damaged one",
         description="verify: check every segment of an engagement's audit log (each entry's hash, the chain, "
@@ -2086,6 +2107,16 @@ def build_parser() -> argparse.ArgumentParser:
     probe_p.set_defaults(func=_cmd_egress_probe)
 
     return parser
+
+
+def _cmd_web(args: argparse.Namespace) -> int:
+    try:
+        from op06d.web.server import serve
+    except ModuleNotFoundError as exc:
+        print(f"error: op06d web needs the web extra ({exc.name} is not installed): pip install 'op06d[web]'",
+              file=sys.stderr)
+        return 2
+    return serve(args.out, host=args.host, port=args.port)
 
 
 def _cmd_egress_gateway(args: argparse.Namespace) -> int:

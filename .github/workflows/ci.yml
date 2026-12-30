@@ -37,7 +37,7 @@ jobs:
           python-version: "3.11"
           enable-cache: false
       - name: Test suite
-        run: uv run --frozen --extra dev --extra llm-anthropic pytest -q
+        run: uv run --frozen --extra dev --extra llm-anthropic --extra web pytest -q
 
   # docker/*requirements*.txt are generated from uv.lock and the setuptools pin.
   # A uv.lock change (e.g. from Dependabot) fails here until they are regenerated.

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% set base = "/runs/" ~ number ~ "/" ~ run.run_id|urlencode %}
+{% set here = base ~ ("/actions" if tab == "actions" else "") %}
+{% block title %}{{ run.engagement }}{% endblock %}
+{% block subnav %}
+      <div class="subnav">
+        <a href="{{ base }}"{% if tab == "findings" %} aria-current="page"{% endif %}>{{ ui.icon("findings") }}Findings</a>
+        <a href="{{ base }}/actions"{% if tab == "actions" %} aria-current="page"{% endif %}>{{ ui.icon("actions") }}Actions</a>
+        <a href="{{ base }}/report" target="_blank" rel="noopener" hx-boost="false">{{ ui.icon("report") }}Report</a>
+      </div>
+{% endblock %}
+{% block heading %}<h1>{{ run.engagement }}</h1><p class="mono">{{ run.run_id }}</p>{% endblock %}
+{% block buttons %}
+<a class="button" href="{{ here }}{% if tab == "findings" and chosen %}?severity={{ chosen }}{% endif %}" hx-replace-url="true">{{ ui.icon("refresh") }}Refresh</a>
+<a class="button primary" href="{{ base }}/report" target="_blank" rel="noopener" hx-boost="false">{{ ui.icon("report") }}Open report</a>
+{% endblock %}
+{% block main %}
+{% if run.active == "not_active" %}
+<div class="notice" role="status">This run's process is gone and the run was never closed. Close it with
+  <code>op06d runs --db {{ detail.out }}/evidence.db --close {{ run.run_id }}</code></div>
+{% endif %}
+<section class="card facts">
+  <dl>
+    <div><dt>Status</dt><dd>{{ ui.status(run) }}</dd></div>
+    <div><dt>Started (UTC)</dt><dd>{{ run.started_at|when }}</dd></div>
+    <div><dt>Duration</dt><dd>{{ run|duration }}</dd></div>
+    <div><dt>Planner</dt><dd>{{ run.planner or "not recorded" }}</dd></div>
+    {% if run.planner == "llm" %}
+    <div><dt>Provider</dt><dd>{{ run.provider or "not recorded" }}</dd></div>
+    <div><dt>Model</dt><dd>{{ run.model or "not recorded" }}</dd></div>
+    <div><dt>Planner ended</dt><dd>{{ run.termination or "no end recorded" }}</dd></div>
+    {% endif %}
+  </dl>
+</section>
+<section class="cards" aria-label="Counts">
+  {{ ui.card("Findings", run.counts.findings) }}
+  {% for name in severities %}{{ ui.card(name|capitalize, totals[name], "sev-line-" ~ name) }}{% endfor %}
+  {{ ui.card("Actions run", run.counts.executed, "", (run.counts.denied + run.counts.declined) ~ " refused or declined") }}
+</section>
+<section class="card table-card">
+  <div class="tabs" role="navigation" aria-label="Run">
+    <a href="{{ base }}"{% if tab == "findings" %} aria-current="page"{% endif %}>Findings</a>
+    <a href="{{ base }}/actions"{% if tab == "actions" %} aria-current="page"{% endif %}>Actions</a>
+  </div>
+  {% block tab %}{% endblock %}
+</section>
+{% endblock %}

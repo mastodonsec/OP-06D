@@ -33,8 +33,10 @@ A tool has two parts:
 
 - Plugin modules live in `src/op06d/plugins/`. A module counts as a plugin
   because it lives there; nothing else makes it one.
-- `src/op06d` is otherwise flat. A subpackage with any other name fails the
-  layout check.
+- `src/op06d` is otherwise flat, except for `web/`, the read-only web UI. Its
+  modules are ordinary modules, and may import only the read API (`reader.py`),
+  report building (`run_report.py`) and the version from the rest of OP-06D. A
+  subpackage with any other name fails the layout check.
 - The tool modules are `tools.py`, `nmap_tool.py`, `nuclei_tool.py` and every
   module in `plugins/`. The rules below that mention a tool module apply to all
   of them.
@@ -260,6 +262,7 @@ Modules outside the tool layer that use the network are allowlisted in
 | `egress.py` | `_exchange`, and the module-level `socket` import | The run's client of the OpenVAS egress gateway and probe: one request and answer on a Unix socket, never a scan target. |
 | `egress_service.py` | `serve`, `tcp_connect`, `interfaces`, `add_local_route`, and the module-level `socket` import | Runs in the egress gateway and probe containers, not in a run ([openvas-tool.md](openvas-tool.md#egress-gateway)). |
 | `health_probe.py` | `tcp_connect`, `http_head`, and the module-level `socket` and `ssl` imports | The target health probes: the confirmation probe's and the watchdog's TCP connect to a port this run saw open on a pinned address, and the watchdog's one HTTP `HEAD /` to a web service httpx confirmed there, which `GatedToolbox` sends only after `Gate.check` allowed it (scope, window, rate cap, audit). They take an IP literal and never resolve a name. |
+| `web/server.py` | `serve` | The web UI (`op06d web`), never part of a run: it listens on the operator's address, 127.0.0.1 by default, and connects to nothing. |
 
 Anything else that needs the network belongs in a tool's `run`, behind the gate.
 
@@ -294,9 +297,9 @@ counters, and makes the probe's one TCP connect per request
 
 | Check | What fails |
 |---|---|
-| `check_layout` | a subpackage of `src/op06d` other than `plugins/` |
+| `check_layout` | a subpackage of `src/op06d` other than `plugins/` and `web/` |
 | `check_process` | process creation outside `tools.run_subprocess` and the egress gateway's `nft` call (`egress_service._run_command`) and the host launcher's Docker calls (`host_launcher.Host`, which runs on the Docker host and which no module imports), by import, alias, attribute or third-party launcher; a dynamic import outside the registry-loader slot |
-| `check_network` | a network import or use outside a tool's `run` scopes, a long-running plugin's remote handle and recovery stop, and the `llm.py`, `resolve.py`, `egress.py`, `egress_service.py` and `health_probe.py` functions |
+| `check_network` | a network import or use outside a tool's `run` scopes, a long-running plugin's remote handle and recovery stop, and the `llm.py`, `resolve.py`, `egress.py`, `egress_service.py`, `health_probe.py` and `web/server.py` functions |
 | `check_data_only` | a file, process, network, environment, output or reflection use, or an import, in a plugin's `health_signals` hook, a function it reaches, or an `op06d.target_health` helper a plugin imports |
 | `check_remote_references` | a remote handle class or recovery stop named in a tool module outside the remote scopes, the `run` scopes and the `LongRunning(...)` declaration (a hook or normalizer that would reach the service) |
 | `check_tool_runner` | the process runner touched outside `run` scopes in a tool module, including in a hook; a method that reaches `run` |
@@ -305,6 +308,7 @@ counters, and makes the probe's one TCP connect per request
 | `check_registry_binding` | `REGISTRY` bound anywhere but once at `registry.py`'s module level, `active_registry` anywhere but once at `toolplugin.py`'s, or either rebound on another object (`op06d.registry.REGISTRY = ...`, `setattr`, `vars()[...]`) |
 | `check_tools_module`, `check_toolbox_use`, `check_raw_tool_use` | a tool invoked from anywhere but `GatedToolbox.execute`, or the toolbox used beyond its public surface |
 | `test_the_read_modules_load_no_tool_code_and_build_no_toolbox` | `reader.py` or `evidence_read.py`, the read side frontends use, importing `tools.py`, `orchestrator.py`, the registry or a plugin at any depth; either of them or `run_report.py`, which builds reports with the plugins' wording, naming `GatedToolbox` or a function that builds tools |
+| `test_the_web_ui_reaches_op06d_only_through_the_read_api` | a module in `web/` importing anything of OP-06D but the read API, report building and the version, or a module other than `cli.py` importing `web/` |
 | `test_chokepoint_boundary.py` | a tool module imported by anything but its plugin module, or a plugin module imported by anything but `registry.py` (and other plugin modules) |
 | `test_registry.py` | a shipped plugin list other than nmap, httpx, ffuf, nuclei and openvas, a registry that can be changed after it is built, or a core module that must change for a new plugin (a test-only plugin must reach the toolbox, the plan, normalization, the report and the toolchain record) |
 | `test_container_image.py` | lab/ reachable from the image build |

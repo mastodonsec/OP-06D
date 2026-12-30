@@ -2086,6 +2086,61 @@ lines on the port's finding, not as findings of its own; host-level script outpu
 one `Host details (nmap)` finding per host. Details are in
 [nmap-tool.md](nmap-tool.md#output).
 
+### Look at runs in the browser
+
+`op06d web` shows the runs of one or more `out` folders in the browser. It reads only:
+it writes nothing to the folders and takes no lock, so you can keep it open during a run.
+From an install with the `web` extra (`pip install 'op06d[web]'`), on any system:
+
+```
+op06d web --out out
+```
+
+From the image, use the command in [container.md](container.md#the-web-ui). Repeat
+`--out` for more folders; `--port` changes the port (default 8706). It prints the address
+and an access code:
+
+```
+op06d web: http://127.0.0.1:8706/
+access code: <code>
+Read-only. The code is for this start only; press Ctrl+C to stop.
+```
+
+Open the address and enter the code. Every start has a new code, and stopping `op06d web`
+ends every session. Anyone with the code can read all findings in those folders.
+
+- **Runs** lists every run with its start, duration, status, planner, model and findings
+  by severity. A folder that cannot be read shows its error; the others are still listed.
+- **A run** shows its findings, most severe first. Filter them by severity, and select a
+  row for the description, evidence and references. **Actions** lists each action with
+  the gate's decision and its outcome. The findings are listed as the tools reported them;
+  the report merges duplicates, so its count can be lower.
+- **Open report** shows the run's HTML report, built from the evidence store.
+
+The pages do not update by themselves: use **Refresh**.
+
+A run the evidence store records as `running` has one of three statuses, from the
+folder's writer lock ([One run per output folder](#one-run-per-output-folder)):
+
+| Status | Meaning |
+|---|---|
+| Running | the run's process holds the lock |
+| Not active, needs closing | the run's process is gone: [close the run](#closing-a-run-left-running) |
+| Running (not confirmed) | it cannot be told from where `op06d web` runs: in a container, on macOS, on a network drive, or for a run made in a Docker Desktop container |
+
+For a run that is not confirmed, check with `docker ps` before you close it.
+
+`op06d web` listens on 127.0.0.1 only. Another `--host` prints a warning, because the page
+is plain HTTP: the code and the findings can be read on the network. To look at a remote
+scanning host, keep the default and forward the port over SSH, from your own machine:
+
+```
+ssh -L 8706:127.0.0.1:8706 <user>@<scanning host>
+```
+
+A request that names the server by any other name than `127.0.0.1`, `localhost`, `[::1]` or
+the `--host` address is refused with `Unknown host.`
+
 ### The launch checks after a run: op06d postflight
 
 `op06d postflight` runs the checks after a run in this order and stops at the first one

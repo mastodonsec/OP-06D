@@ -61,3 +61,8 @@ Discovery/Web-Content/api/api-endpoints.txt.
 SecLists is Copyright (c) 2018 Daniel Miessler and is distributed under the MIT
 License; the full license text is in
 src/op06d/plugins/ffuf_wordlists/SecLists-LICENSE.
+
+OP-06D includes, unmodified, htmx 2.0.11 (https://htmx.org/), in
+src/op06d/web/static/htmx-2.0.11.min.js, for its web UI. htmx is distributed
+under the Zero-Clause BSD license; the full license text is in
+src/op06d/web/static/htmx-LICENSE.
