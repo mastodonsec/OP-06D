@@ -530,6 +530,10 @@ LLM runs add a **Planner** section: planner, role, profile name (with a
 profile), provider, model, endpoint class (hosted or local), endpoint host,
 format, output mode, configured context size, iterations, tool actions,
 termination reason, input and output tokens, and the limits in force. The
+settings are stored before the first model request, so a run that ended without an
+outcome from the planner (EXIT or a stop at the run brief, refused, failed or
+killed) has the section too: its termination reason is `none recorded`, with the
+reason why, and it has no iterations, tool actions, tokens or output mode. The
 audit log carries the same configuration as a `planner_config` entry, and
 `op06d preflight` records it with its options. None of them holds the key,
 where it is read from, or the endpoint's path.

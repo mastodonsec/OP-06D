@@ -390,7 +390,9 @@ class EvidenceStore(EvidenceReader):
             )
 
     def record_planner(self, run_id: str, planner: dict[str, Any]) -> None:
-        """Store (or replace) the planner metadata for a run."""
+        """Store (or replace) the planner metadata for a run. A row without a
+        ``termination`` holds the settings only: the planner has not ended, or
+        the run ended without an outcome from it."""
         payload = json.dumps(scrub(planner), default=repr, sort_keys=True)
         with self._write() as conn:
             conn.execute(
