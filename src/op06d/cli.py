@@ -916,6 +916,9 @@ def run_engagement(
                     }
                     if settings.provider == "local" and settings.profile is None:
                         planner_info["runtime"] = settings.runtime
+                    # Stored now, so the store names the planner and model while the run goes on and
+                    # however it ends; planner_row replaces it, with a termination, when the planner ends.
+                    store.record_planner(run_id, planner_info)
                     log.record(EVENT_PLANNER_CONFIG, tool="orchestrator", parameters=planner_info,
                                reason=f"llm planner: {settings.provider} ({settings.endpoint_class})")
                     try:

@@ -725,7 +725,11 @@ def _address_group_view(g: dict[str, Any]) -> AddressGroupView:
 
 
 def _address_note(mode: str, run: ReconstructedRun, groups: list[AddressGroupView]) -> str:
-    if (run.planner or {}).get("planner") == "llm":
+    planner = run.planner or {}
+    if planner.get("planner") == "llm":
+        if planner.get("termination") is None:  # it may not have chosen any target
+            return ("This run used the LLM planner, which chooses its own targets; intensity.name_and_ip "
+                    "applies to the fixed planner only.")
         return ("The LLM planner chose its own targets; intensity.name_and_ip applies to the "
                 "fixed planner only.")
     if run.address_plan is None:
@@ -1381,7 +1385,7 @@ def build_report(run: ReconstructedRun) -> Report:
     return Report(
         header=header, executive_summary=executive_summary, scope=scope,
         methodology=methodology, findings=findings_section, coverage=coverage, audit_trail=audit_trail,
-        limitations=limitations, planner=_planner_section(run.planner),
+        limitations=limitations, planner=_planner_section(run.planner, r.status),
     )
 
 
@@ -1404,10 +1408,15 @@ def format_failure_cause(cause: dict[str, Any] | None) -> str | None:
     return " ".join(parts) or None
 
 
-def _planner_section(info: dict[str, Any] | None) -> PlannerSection | None:
+def _planner_section(info: dict[str, Any] | None, status: str = "") -> PlannerSection | None:
+    """The stored planner row for a run with ``status``. An LLM planner's row
+    without a termination says so: that planner has no recorded end."""
     if not isinstance(info, dict) or not isinstance(info.get("planner"), str):
         return None
     data = {k: info[k] for k in _PLANNER_FIELDS if info.get(k) is not None}
+    if info["planner"] == "llm" and "termination" not in data:
+        data["termination"] = ("none recorded (the planner had not ended)" if status == "running" else
+                               "none recorded (the run ended without a planner outcome)")
     try:
         return PlannerSection.model_validate(data)
     except ValueError:

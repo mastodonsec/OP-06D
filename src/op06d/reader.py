@@ -101,9 +101,12 @@ class RunSummary(_Frozen):
     started_at: str
     ended_at: str | None = None
     status: str
-    # "fixed" or "llm"; None while the store does not say. The model and the
-    # termination are the LLM planner's: the store has them once the planner ended.
+    # "fixed" or "llm"; None while the store does not say. The provider, the model and
+    # the termination are the LLM planner's: the store has the first two before the first
+    # model request, and the termination once the planner ended. Without a termination
+    # the planner has not ended, or the run ended without an outcome from it.
     planner: str | None = None
+    provider: str | None = None
     model: str | None = None
     termination: str | None = None
     # Actions by outcome, and the findings, without those collected while
@@ -189,7 +192,8 @@ def _summary(store: EvidenceReader, out: str, run: RunRow, counts: RunCounts,
 
     return RunSummary(
         out=out, run_id=run.run_id, engagement=run.engagement, started_at=run.started_at, ended_at=run.ended_at,
-        status=run.status, planner=text(name), model=text(planner.get("model")),
+        status=run.status, planner=text(name), provider=text(planner.get("provider")),
+        model=text(planner.get("model")),
         termination=text(planner.get("termination")), counts=counts, findings_by_severity=severities)
 
 
