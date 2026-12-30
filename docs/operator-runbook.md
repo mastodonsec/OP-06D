@@ -2130,16 +2130,28 @@ ends every session. Anyone with the code can read all findings in those folders.
 
 The pages do not update by themselves: use **Refresh**.
 
-A run the evidence store records as `running` has one of three statuses, from the
-folder's writer lock ([One run per output folder](#one-run-per-output-folder)):
+A **?** button next to a label explains it: point at it, reach it with Tab, or click or tap it. Esc closes the text.
+
+A run has one of these statuses:
 
 | Status | Meaning |
 |---|---|
-| Running | the run's process holds the lock |
-| Not active, needs closing | the run's process is gone: [close the run](#closing-a-run-left-running) |
-| Running (not confirmed) | it cannot be told from where `op06d web` runs: in a container, on macOS, on a network drive, or for a run made in a Docker Desktop container |
+| Running | The run's process is alive: it holds the lock on the output folder. |
+| Not active, needs closing | The run's process is gone and the run was never closed. Close it with op06d runs --close. |
+| Running (not confirmed) | It cannot be told from here whether the run's process is alive: in a container, on macOS, on a network drive, or while a run is starting. Check before you close it. |
+| Completed | The planner ended normally: the fixed planner went through its list, or the LLM planner met its objective, reached a run limit or was told to stop. Single actions can still have failed. |
+| Incomplete | The LLM planner ended before its objective because of the time window, the model, the gate or the audit log. |
+| Targets degraded | Every address in scope was put off limits because it did not answer normally, which ended the run. |
+| Interrupted | The operator stopped the run. What was stored before the stop is kept. |
+| Exited | The run ended at the run brief, without RUN NOW. No action ran. |
+| Refused | The LLM planner's settings could not be used, so the run was closed before its first action. |
+| Failed | OP-06D hit an internal error and closed the run itself. What was stored before the error is kept. |
+| Crashed | The run's process stopped without closing the run, and op06d runs --close closed it afterwards. |
 
-For a run that is not confirmed, check with `docker ps` before you close it.
+The first three are for a run the evidence store records as `running`, from the folder's
+writer lock ([One run per output folder](#one-run-per-output-folder)). To close a run that
+is not active, see [Closing a run left running](#closing-a-run-left-running). A run made in a
+Docker Desktop container is not confirmed either: check with `docker ps` before you close it.
 
 `op06d web` listens on 127.0.0.1 only. Another `--host` prints a warning, because the page
 is plain HTTP: the code and the findings can be read on the network. To look at a remote
@@ -2173,12 +2185,14 @@ prints the model, its endpoint and its provider as well.
 
 **A provider other than `local` receives the client's findings.** Each question sends it
 the records that answer the question: findings, targets, actions and errors, and a
-finding's evidence when it is asked for by id. `op06d web` prints a warning at the start and the panel shows `Not local.` Use one
-only when the authorization allows that third-party processing. A run's data goes only to
+finding's evidence when it is asked for by id. `op06d web` prints a warning at the start and the panel shows `Not local.`
+on a run that allows the provider. Use one only when the authorization allows that third-party processing. A run's data goes only to
 the providers its engagement file listed in `console.allowed_providers` when the run
 started; without that list, and for a run that has no record of it, only to `local`. The
 policy is fixed when a run starts: changing the engagement file later counts for new runs only.
-A refused question says so, and nothing is sent.
+On a run that does not allow the provider, the panel shows `Not allowed for this run.`
+instead: nothing is sent, a typed question is refused with the reason, and the four
+commands still show OP-06D's own records.
 
 Use the four buttons, or type a command with arguments:
 

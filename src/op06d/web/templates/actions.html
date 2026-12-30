@@ -2,7 +2,7 @@
 {% block tab %}
 {% if actions %}
 <div class="scroll"><table>
-  <thead><tr><th>Step</th><th>Tool</th><th>Target</th><th>Risk</th><th>Gate decision</th><th>Outcome</th><th>Time (UTC)</th></tr></thead>
+  <thead><tr><th>Step{{ ui.help("actions.step", "Step") }}</th><th>Tool</th><th>Target</th><th>Risk{{ ui.help("actions.risk", "Risk", "risk", actions|map(attribute="0.risk")) }}</th><th>Gate decision{{ ui.help("actions.gate", "Gate decision") }}</th><th>Outcome{{ ui.help("actions.outcome", "Outcome", "outcome", actions|map(attribute="0.outcome")) }}</th><th>Time (UTC)</th></tr></thead>
   <tbody>
   {% for a, gate in actions %}
   <tr>

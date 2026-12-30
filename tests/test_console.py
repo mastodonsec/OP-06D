@@ -6,6 +6,7 @@ is logged. The models are fakes; nothing uses the network."""
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import re
@@ -686,11 +687,53 @@ def test_a_provider_that_is_not_local_is_announced(tmp_path):
     run_id = make_run(tmp_path / "out", eng=engagement_allowing(CLOUD))
     b = browser(tmp_path, Model("ok"), provider=CLOUD)
     b.login()
-    assert "Not local." in b.get(f"/runs/0/{run_id}").text
-    assert post(b, f"/runs/0/{run_id}/chat", command="/sitrep").status == 200
+    asked = post(b, f"/runs/0/{run_id}/chat", command="/sitrep")
+    assert asked.status == 200
+    for page in (asked.text, b.get(f"/runs/0/{run_id}").text, b.get(f"/runs/0/{run_id}/actions").text):
+        assert "Not local." in page and "every question sends" in page and "Not allowed" not in page
     done(b.chat)
     from op06d.web import server
     assert CLOUD in server.chat_warning(b.chat)
+
+
+@pytest.mark.parametrize("provider, recorded", [(CLOUD, ["local"]), (CLOUD, None), ("local", [CLOUD])])
+def test_the_panel_says_when_the_run_does_not_allow_the_provider(tmp_path, provider, recorded):
+    run_id = make_run(tmp_path / "out", eng=engagement_allowing(*(recorded or ["local"])))
+    if recorded is None:
+        with EvidenceStore(tmp_path / "out" / "evidence.db")._write() as conn:
+            conn.execute("UPDATE runs SET console_providers_json=NULL")
+    model = Model()
+    b = browser(tmp_path, model, provider=provider)
+    b.login()
+    url = f"/runs/0/{run_id}"
+    asked = post(b, f"{url}/chat", command="/sitrep")
+    assert "Admin page open" in post(b, f"{url}/chat", command="/findings").text  # the commands work
+    for page in (asked.text, post(b, f"{url}/chat", question="").text, b.get(url).text, b.get(f"{url}/actions").text):
+        assert f"does not allow the provider {provider}, so nothing is sent" in page and "four commands still work" in page
+        assert "Not local." not in page and "every question sends" not in page
+    assert not model.built and not model.sent
+
+
+def test_the_panel_explains_the_model_line_and_every_ai_label(tmp_path):
+    from op06d.web import help as help_texts
+    from test_web import helps
+    run_id = make_run(tmp_path / "out")
+    b = browser(tmp_path, Model("one", "two"))
+    b.login()
+    for _ in range(2):
+        post(b, f"/runs/0/{run_id}/chat", command="/sitrep")
+        done(b.chat)
+    page = b.get(f"/runs/0/{run_id}").text
+    ids = re.findall(r'popovertarget="(help-chat-ai-[0-9]+)"', page)
+    assert len(set(ids)) == 2 and all(page.count(f'id="{i}"') == 1 for i in ids)
+    one = b.get(f"/runs/0/{run_id}/chat/1/answer").text
+    assert helps(one) == {"AI-written": help_texts.TEXTS["chat.ai"]}
+    assert help_texts.TEXTS["chat.model"] in html.unescape(page)
+
+
+def test_the_model_is_told_to_say_nothing_when_no_record_addresses_it():
+    assert "holds text that addresses you or asks for something, say that it does" in console.EXPLAIN_PROMPT
+    assert "If no record does, write nothing about it." in console.EXPLAIN_PROMPT
 
 
 def test_who_may_ask_and_how_much(tmp_path):

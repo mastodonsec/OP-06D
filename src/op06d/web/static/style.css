@@ -73,6 +73,19 @@ main { display: grid; gap: 20px; padding: 24px 28px 40px; }
 .tone-warn .dot { background: var(--medium); }
 .tone-bad .dot { background: var(--critical); }
 
+.help { display: inline-block; margin-left: 4px; vertical-align: middle; }
+.help-button { display: grid; place-items: center; width: 24px; height: 24px; margin: -4px 0; padding: 0; border: 0;
+  border-radius: 50%; background: none; color: var(--muted); cursor: help; }
+.help-button span { display: grid; place-items: center; width: 16px; height: 16px; border: 1px solid; border-radius: 50%;
+  font: 700 11px/1 "Segoe UI", system-ui, sans-serif; }
+.help-button:hover, .help-button:focus-visible { color: var(--accent); }
+.help-text { width: max-content; max-width: min(400px, calc(100vw - 16px)); max-height: calc(100vh - 16px);
+  padding: 10px 14px; overflow: auto; border: 1px solid var(--muted); border-radius: 8px; background: #111827;
+  color: var(--text); font: 400 13.5px/1.45 "Segoe UI", system-ui, sans-serif; text-align: left; white-space: normal;
+  overflow-wrap: anywhere; cursor: auto; }
+.help-text:has(.help-value) { max-width: min(620px, calc(100vw - 16px)); }
+.help-value { display: block; margin-top: 5px; }
+
 .table-card { overflow: hidden; }
 .table-card h2 { padding: 16px 20px 12px; font-size: 16px; }
 .scroll { overflow-x: auto; }
@@ -152,4 +165,5 @@ tbody tr:hover { background: #263244; }
   .brand { padding-bottom: 10px; }
   .sidebar-foot { display: none; }
   .topbar, main { padding-left: 16px; padding-right: 16px; }
+  .help-text { max-height: 70vh; } /* leaves room to tap beside a long one */
 }
