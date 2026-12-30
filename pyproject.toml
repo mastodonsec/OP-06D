@@ -32,7 +32,7 @@ report-pdf = ["weasyprint"]
 # The hosted (Anthropic) provider for the LLM planner (op06d run --planner llm)
 llm-anthropic = ["anthropic>=2.8"]
 # The openvas plugin's GMP client (python-gvm, GPL-3.0-or-later), pinned exactly.
-openvas = ["python-gvm==27.11.0"]
+openvas = ["python-gvm==27.12.0"]
 # op06d web: the read-only web UI.
 web = ["fastapi>=0.115", "uvicorn>=0.32", "jinja2>=3.1"]
 

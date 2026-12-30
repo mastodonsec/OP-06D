@@ -165,7 +165,7 @@ With `max_rps: 25`, OpenVAS reports 15 results with a QoD of 70 or more: `critic
 | Rows **not found** (expected but absent) | J-3, J-6, J-7, J-8, J-9, J-10, J-11; D-4, D-6, D-7, D-8, D-9 |
 | OpenVAS on DVWA (Section 3c only) | `lab/engagement-openvas.yaml`, `max_rps: 25`: 15 OpenVAS results with a QoD of 70 or more, `critical=1` (O-6), `low=2` (O-7), `info=12`; no Apache CVE finding (O-1) |
 | OpenVAS lab run findings by severity (Section 3c only) | `critical=1, info=26, low=3`: 34 findings from the tools in 5 executed actions, reported as 30. The tools: nmap 1, httpx 1, ffuf 15 and nuclei 2 as without OpenVAS (`info=18, low=1`, dvwa 80 Low for HTTP without TLS), plus the 15 OpenVAS results. Two Info merged findings on 80/tcp: `Apache HTTP Server 2.4.25 detected` (3 OpenVAS results) and `PHP detected` (2 nuclei findings and 1 OpenVAS result) |
-| OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by the digests frozen on the lab host (`lab/greenbone/freeze_feed.py`, git-ignored `feed-pin.local.yaml`), python-gvm 27.11.0, family list version 2 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
+| OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by the digests frozen on the lab host (`lab/greenbone/freeze_feed.py`, git-ignored `feed-pin.local.yaml`), python-gvm 27.12.0, family list version 2 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
 
 ## 6. Notes on the baseline
