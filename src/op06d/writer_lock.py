@@ -19,6 +19,9 @@ holder that is gone is shown as "last held by", never trusted as a lock.
 On Windows the locked byte lies past the holder record (``LOCK_OFFSET``),
 because a byte range locked with ``msvcrt.locking`` cannot be read by any
 other handle; the record at the start of the file stays readable.
+
+``probe`` says whether the lock is held without taking it, so it can never
+make a starting run fail, and without writing anything.
 """
 
 from __future__ import annotations
@@ -26,7 +29,9 @@ from __future__ import annotations
 import json
 import os
 import platform as _platform_info
+import re
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -130,6 +135,86 @@ def _platform() -> tuple[Callable[[int], bool], Callable[[int], None]]:
     if sys.platform == "win32":
         return _lock_windows, _unlock_windows
     return _lock_posix, _unlock_posix
+
+
+# --- looking at the lock without taking it ------------------------------------------------
+
+HELD, FREE, UNKNOWN = "held", "free", "unknown"
+# /proc/locks shows only the locks of processes this process's PID namespace can
+# see; in the machine's first one (this inode number, fixed by Linux) that is all of them.
+_FIRST_PID_NAMESPACE = "pid:[4026531836]"
+# File systems whose locks are all this kernel's. On a network or shared one, another machine may hold the lock.
+_LOCAL_FILE_SYSTEMS = frozenset({"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs"})
+
+
+@dataclass(frozen=True)
+class LockState:
+    state: str  # HELD, FREE or UNKNOWN
+    holder: dict[str, Any] | None = None  # the record in the lock file: information only
+
+
+def _probe_windows(path: Path, holder: dict[str, Any] | None) -> str:
+    """The locked byte cannot be read while another handle holds it. A holder
+    in a container or on another machine does not show up here, so an unlocked
+    byte means free only when this machine took the lock last."""
+    fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+    try:
+        os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
+        try:
+            os.read(fd, 1)
+        except PermissionError:
+            return HELD
+    finally:
+        os.close(fd)
+    return FREE if holder and holder.get("host") == host_name() else UNKNOWN
+
+
+def _mount_of(fd: int, proc: Path) -> tuple[str, str]:
+    """``(major:minor, file system type)`` of the mount the open file is on."""
+    match = re.search(r"^mnt_id:\s*(\d+)$", (proc / f"self/fdinfo/{fd}").read_text(), re.M)
+    for line in (proc / "self/mountinfo").read_text(errors="replace").splitlines():
+        fields = line.split()
+        if match and fields[0] == match[1]:
+            return fields[2], fields[fields.index("-") + 1]
+    raise OSError("the mount is not listed")
+
+
+def _probe_linux(path: Path, proc: Path = Path("/proc")) -> str:
+    """Whether /proc/locks lists a lock on the file."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        inode = os.fstat(fd).st_ino
+        device, file_system = _mount_of(fd, proc)
+    finally:
+        os.close(fd)
+    major, minor = (int(n) for n in device.split(":"))
+    wanted = f"{major:02x}:{minor:02x}:{inode}"
+    for line in (proc / "locks").read_text().splitlines():
+        fields = line.split()
+        if fields[1:2] == ["FLOCK"] and wanted in fields:
+            return HELD
+    sees_all = os.readlink(proc / "self/ns/pid") == _FIRST_PID_NAMESPACE
+    return FREE if sees_all and file_system in _LOCAL_FILE_SYSTEMS else UNKNOWN
+
+
+def probe(folder: str | Path) -> LockState:
+    """Whether a process holds the writer lock on ``folder``. It never takes the
+    lock, not even for a moment, and writes nothing. ``UNKNOWN`` when that
+    cannot be told from here, such as from inside a container."""
+    path = Path(folder) / LOCK_NAME
+    holder = read_holder(path)
+    try:
+        if sys.platform == "win32":
+            state = _probe_windows(path, holder)
+        elif sys.platform == "linux":
+            state = _probe_linux(path)
+        else:
+            state = UNKNOWN
+    except FileNotFoundError:
+        state = UNKNOWN if path.exists() or not Path(folder).is_dir() else FREE  # no lock file: nobody holds it
+    except (OSError, ValueError):
+        state = UNKNOWN
+    return LockState(state, holder)
 
 
 def host_name() -> str:

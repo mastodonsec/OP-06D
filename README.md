@@ -674,6 +674,12 @@ which is never changed; `op06d audit verify --out /out --engagement <id>` checks
 segment. See [One run per output folder](docs/operator-runbook.md#one-run-per-output-folder)
 and [Recover a damaged audit log](docs/operator-runbook.md#recover-a-damaged-audit-log).
 
+`op06d web --out out` shows the runs of one or more `out` directories in the browser,
+read-only: each run's findings, its actions with their gate decisions, and its report.
+It listens on `http://127.0.0.1:8706/` and prints an access code for that start. See
+[Look at runs in the browser](docs/operator-runbook.md#look-at-runs-in-the-browser);
+for the container, see [docs/container.md](docs/container.md#the-web-ui).
+
 To let a model propose the actions instead (through the same gate), add
 `--planner llm --llm-provider local` (or `anthropic`), or choose a model by name from a
 model profiles file with `--planner llm --model-profiles FILE --planner-profile NAME`
@@ -750,7 +756,7 @@ Scope rules worth knowing:
 - Before a live engagement you need a signed, authorized scope, referenced in the
   engagement file.
 - Not supported: exploitation, breach-and-attack simulation, cloud posture auditing,
-  authenticated app testing, and a web UI.
+  authenticated app testing, and starting or approving a run from the web UI, which only reads.
 
 ## Demo
 
@@ -876,13 +882,13 @@ Run the tests:
 PowerShell 7:
 
 ```powershell
-uv run --extra dev --extra llm-anthropic pytest
+uv run --extra dev --extra llm-anthropic --extra web pytest
 ```
 
 bash / zsh:
 
 ```bash
-uv run --extra dev --extra llm-anthropic pytest
+uv run --extra dev --extra llm-anthropic --extra web pytest
 ```
 
 On Windows, pointing `--basetemp` at a directory outside the repository (for example
@@ -934,7 +940,7 @@ src/op06d/
   approval.py            interactive operator approval prompt (default deny, timeout)
   audit.py               append-only, hash-chained per-engagement audit log; segments, verification and recovery
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
-  cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), report (re-render a stored run) and audit (verify a log, recover a damaged one)
+  cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), web (the read-only web UI), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   egress.py              the OpenVAS egress gateway's client: loads and clears a run's allowlist, and the egress check
   egress_service.py      the egress gateway and the egress probe (op06d egress-gateway, op06d egress-probe)
@@ -987,6 +993,7 @@ src/op06d/
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools
+  web/                   the read-only web UI (op06d web): its pages, templates and static files, with a vendored htmx
   watchdog.py            the target health watchdog: when its rounds during a long action stop the tool
   writer_lock.py         one writer per output folder: the OS file lock on out/op06d.lock
 examples/

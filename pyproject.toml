@@ -33,6 +33,8 @@ report-pdf = ["weasyprint"]
 llm-anthropic = ["anthropic>=2.8"]
 # The openvas plugin's GMP client (python-gvm, GPL-3.0-or-later), pinned exactly.
 openvas = ["python-gvm==27.11.0"]
+# op06d web: the read-only web UI.
+web = ["fastapi>=0.115", "uvicorn>=0.32", "jinja2>=3.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -47,6 +49,8 @@ op06d = ["nuclei_write_method_exclusions.json", "nuclei_false_positives.json", "
 # The ffuf plugin's bundled wordlist (unedited SecLists files, sha256-pinned) and its licence.
 # The openvas plugin's versioned scan-config family list.
 "op06d.plugins" = ["ffuf_wordlists/*.txt", "ffuf_wordlists/SecLists-LICENSE", "openvas_families.json"]
+# The web UI's templates, and its static files with the vendored htmx and its licence.
+"op06d.web" = ["templates/*.html", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

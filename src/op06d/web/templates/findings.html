@@ -1,0 +1,55 @@
+{% extends "run.html" %}
+{% block tab %}
+<div class="filter" role="navigation" aria-label="Filter by severity">
+  {% set base = "/runs/" ~ number ~ "/" ~ run.run_id|urlencode %}
+  <a href="{{ base }}"{% if not chosen %} aria-current="true"{% endif %}>All {{ run.counts.findings }}</a>
+  {% for name in severities %}
+  <a href="{{ base }}?severity={{ name }}"{% if chosen == name %} aria-current="true"{% endif %}><span class="swatch sev-{{ name }}" aria-hidden="true"></span>{{ name|capitalize }} {{ totals[name] }}</a>
+  {% endfor %}
+</div>
+{% if left_out %}
+<p class="hint">{{ left_out }} finding{{ "" if left_out == 1 else "s" }} collected while the target was degraded: not listed or counted here, see the report.</p>
+{% endif %}
+{% if findings %}
+<div class="scroll"><table class="expandable">
+  <thead><tr><th class="toggle-col"><span class="sr">Details</span></th><th>Severity</th><th>Title</th><th>Type</th><th>Target</th><th>Tool</th></tr></thead>
+  <tbody>
+  {% for f in findings %}
+  <tr class="row" data-row>
+    <td><button type="button" class="toggle" aria-expanded="false" aria-controls="finding-{{ f.finding_pk }}" aria-label="Details of {{ f.title }}"><span aria-hidden="true"></span></button></td>
+    <td>{{ ui.severity_badge(f.severity) }}</td>
+    <td class="strong wrap">{{ f.title }}</td>
+    <td class="nowrap"><span class="type">{{ ui.icon(f.category|type) }}{{ f.category|replace("_", " ") }}</span></td>
+    <td class="mono wrap">{{ f|target }}</td>
+    <td>{{ f.source_tool }}</td>
+  </tr>
+  <tr class="detail" id="finding-{{ f.finding_pk }}" hidden>
+    <td></td>
+    <td colspan="5">
+      <h3>Description</h3>
+      <p class="pre">{{ f.description or "None recorded." }}</p>
+      {% if f.cve or f.cvss_score is not none %}
+      <p class="muted">{{ f.cve|join(", ") }}{% if f.cve and f.cvss_score is not none %} · {% endif %}{% if f.cvss_score is not none %}CVSS {{ f.cvss_score }}{% endif %}</p>
+      {% endif %}
+      <h3>Evidence</h3>
+      {% if f.evidence %}
+      <dl class="evidence">
+        {% for key, value in f.evidence.items() %}<dt>{{ key }}</dt><dd><pre>{{ value|pretty }}</pre></dd>{% endfor %}
+      </dl>
+      {% else %}<p>None recorded.</p>{% endif %}
+      <h3>References</h3>
+      {% if f.references %}
+      <ul>
+        {% for ref in f.references %}
+        <li>{% if ref|web_link %}<a href="{{ ref }}" target="_blank" rel="noopener noreferrer" hx-boost="false">{{ ref }}</a>{% else %}{{ ref }}{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}<p>None recorded.</p>{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}<p class="empty">No findings{% if chosen %} with severity {{ chosen }}{% endif %}.</p>{% endif %}
+<p class="hint">Findings as the tools reported them. The report merges duplicates, so its count can be lower.</p>
+{% endblock %}

@@ -5,6 +5,8 @@ folder, safe to use while a run is writing there.
 * ``list_runs``: the runs of one or more output folders.
 * ``get_run``: one run with its actions, gate decisions, findings and issues.
 * ``events``: the audit entries after a cursor, for following a log.
+* ``list_runs`` and ``get_run`` with ``check_active``: also whether a run the
+  store records as running still has its process.
 * ``verify_audit``: the full check of a log, as ``op06d audit verify`` does it.
 
 Reports are in ``op06d.run_report``, apart from this module because their
@@ -29,10 +31,11 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, ConfigDict
 
+from op06d import writer_lock
 from op06d.audit import (
     DAMAGE_MISSING,
     DAMAGE_SEGMENT,
@@ -51,6 +54,7 @@ from op06d.audit import (
 )
 from op06d.engagement import is_valid_engagement_id
 from op06d.evidence_read import (
+    STATUS_RUNNING,
     ActionRow,
     EvidenceReader,
     FindingRow,
@@ -65,12 +69,18 @@ from op06d.evidence_read import (
 )
 
 __all__ = [
-    "AuditVerdict", "EventPage", "FolderError", "GateDecision", "InvalidCursor", "LogChanged", "LogDamaged",
+    "ACTIVE", "NOT_ACTIVE", "UNCONFIRMED", "AuditVerdict", "EventPage", "FolderError", "GateDecision", "InvalidCursor", "LogChanged", "LogDamaged",
     "NotFound", "ReadError", "RunDetail", "RunList", "RunSummary", "SegmentInfo", "StoreBusy", "Unreadable",
     "events", "get_run", "list_runs", "runs_in", "store_path", "verify_audit",
 ]
 
 DB_NAME = "evidence.db"
+
+# Whether a run recorded as running still has its process (``check_active``).
+ACTIVE = "active"
+NOT_ACTIVE = "not_active"  # its process is gone: op06d runs --close closes it
+UNCONFIRMED = "unconfirmed"  # cannot be told from here
+_RUN_COMMAND = "op06d run"  # the command in the lock record of a run's process
 
 
 class LogDamaged(ReadError, AuditError):
@@ -109,6 +119,8 @@ class RunSummary(_Frozen):
     provider: str | None = None
     model: str | None = None
     termination: str | None = None
+    # ACTIVE, NOT_ACTIVE or UNCONFIRMED for a run recorded as running, when asked for; None otherwise.
+    active: str | None = None
     # Actions by outcome, and the findings, without those collected while
     # their target was degraded; findings_by_severity counts the same findings.
     counts: RunCounts
@@ -144,6 +156,7 @@ class GateDecision(_Frozen):
 class RunDetail(_Frozen):
     out: str
     run: RunRow
+    summary: RunSummary
     actions: list[ActionRow]
     gate_decisions: list[GateDecision]
     findings: list[FindingRow]
@@ -206,9 +219,41 @@ def runs_in(db: str | Path) -> list[RunSummary]:
                 for r in store.list_runs()]
 
 
-def list_runs(out_dirs: Iterable[str | Path]) -> RunList:
+def _verdict(run_id: str, lock: writer_lock.LockState) -> str:
+    """Whether the process of a run recorded as running is alive, from the
+    folder's writer lock, which that process holds until the run is closed."""
+    holder = lock.holder or {}
+    if lock.state == writer_lock.FREE:
+        return NOT_ACTIVE
+    if lock.state != writer_lock.HELD or holder.get("released_at") or not holder.get("command"):
+        return UNCONFIRMED  # cannot tell, or the holder has not recorded itself yet
+    if holder["command"] != _RUN_COMMAND:
+        return NOT_ACTIVE  # another command has the lock, so the run's process does not
+    if holder.get("run_id") is None:
+        return UNCONFIRMED  # a run that is starting
+    return ACTIVE if holder["run_id"] == run_id else NOT_ACTIVE
+
+
+def _with_active(out: str | Path, runs: list[RunSummary], read_again: Callable[[], list[RunSummary]]
+                 ) -> list[RunSummary]:
+    """``runs`` with ``active`` set. The store is read before the lock is
+    looked at, so a run may have ended in between: before one is called not
+    active, ``read_again`` must still find it running."""
+    running = [r.run_id for r in runs if r.status == STATUS_RUNNING]
+    if not running:
+        return runs
+    lock = writer_lock.probe(out)
+    verdicts = {run_id: _verdict(run_id, lock) for run_id in running}
+    if NOT_ACTIVE in verdicts.values():
+        runs = read_again()
+    return [r.model_copy(update={"active": verdicts.get(r.run_id, UNCONFIRMED)})
+            if r.status == STATUS_RUNNING else r for r in runs]
+
+
+def list_runs(out_dirs: Iterable[str | Path], *, check_active: bool = False) -> RunList:
     """The runs of every output folder in ``out_dirs``, in that order, oldest
-    first within a folder. A folder that cannot be read is an entry in
+    first within a folder. With ``check_active``, each run recorded as running
+    also says whether its process is alive (``RunSummary.active``). A folder that cannot be read is an entry in
     ``errors``; the others are listed all the same."""
     if isinstance(out_dirs, (str, Path)):
         out_dirs = [out_dirs]
@@ -216,14 +261,32 @@ def list_runs(out_dirs: Iterable[str | Path]) -> RunList:
     errors: list[FolderError] = []
     for out in out_dirs:
         try:
-            runs.extend(r.model_copy(update={"out": str(out)}) for r in runs_in(store_path(out)))
+            found = runs_in(store_path(out))
+            if check_active:
+                found = _with_active(out, found, lambda: runs_in(store_path(out)))
+            runs.extend(r.model_copy(update={"out": str(out)}) for r in found)
         except Exception as exc:  # whatever is wrong with one folder must not hide the others
             errors.append(FolderError(out=str(out), kind=type(exc).__name__, message=str(exc)))
     return RunList(runs=runs, errors=errors)
 
 
-def get_run(out: str | Path, run_id: str) -> RunDetail:
-    """One run of ``out``, all of it from one copy of the store."""
+def get_run(out: str | Path, run_id: str, *, check_active: bool = False) -> RunDetail:
+    """One run of ``out``, all of it from one copy of the store.
+    ``check_active`` is as in ``list_runs``, for ``RunDetail.summary``."""
+    detail = _get_run(out, run_id)
+    if check_active:
+        latest = [detail]
+
+        def read_again() -> list[RunSummary]:
+            latest.append(_get_run(out, run_id))
+            return [latest[-1].summary]
+
+        [summary] = _with_active(out, [detail.summary], read_again)
+        detail = latest[-1].model_copy(update={"summary": summary})
+    return detail
+
+
+def _get_run(out: str | Path, run_id: str) -> RunDetail:
     with open_snapshot(store_path(out)) as store:
         run = store.get_run(run_id)
         if run is None:
@@ -231,6 +294,8 @@ def get_run(out: str | Path, run_id: str) -> RunDetail:
         actions = store.list_actions(run_id)
         return RunDetail(
             out=str(out), run=run, actions=actions,
+            summary=_summary(store, str(out), run, store.run_counts().get(run_id) or RunCounts(),
+                             store.finding_severities().get(run_id, {})),
             gate_decisions=[GateDecision(
                 action_id=a.action_id, iteration=a.iteration, tool=a.tool, target=a.target, stage=a.gate_stage,
                 allowed=a.gate_allowed, reason=a.gate_reason, risk=a.risk, resolved_ips=a.resolved_ips,

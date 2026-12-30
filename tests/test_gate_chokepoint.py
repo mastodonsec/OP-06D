@@ -4,7 +4,8 @@
 Static (AST) checks over every module in ``src/op06d/``, subpackages included:
 
 1. layout - ``src/op06d`` is flat except for the ``plugins`` subpackage, whose
-   modules are tool modules;
+   modules are tool modules, and the ``web`` subpackage (the web UI), whose
+   modules are ordinary ones that import only the read API;
 2. process creation - only the tool layer (and the egress gateway and probe,
    in their own containers) may start a process;
    aliased imports, attribute access, dynamic imports and third-party
@@ -58,6 +59,10 @@ FIXTURES = Path(__file__).parent / "fixtures" / "chokepoint"
 # tool module because of where it lives; no other subpackage is allowed.
 WRAPPER_LAYER = frozenset({"tools.py", "nmap_tool.py", "nuclei_tool.py"})
 PLUGIN_PACKAGE = "plugins"
+# The web UI: ordinary modules, under every rule below, that reach OP-06D only through
+# WEB_MAY_IMPORT: the read API, report building and the version.
+WEB_PACKAGE = "web"
+WEB_MAY_IMPORT = frozenset({"op06d.reader", "op06d.run_report", "op06d.__version__"})
 CONCRETE_WRAPPER_MODULES = ("nmap_tool", "nuclei_tool")
 CONCRETE_WRAPPER_CLASSES = frozenset({"NmapTool", "NucleiTool"})
 
@@ -173,6 +178,11 @@ NETWORK_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
         "tcp_connect": frozenset({"socket"}),         # one TCP connect to an IP literal
         "http_head": frozenset({"socket", "ssl"}),    # one HEAD / to an IP literal, SNI from the action
     },
+    # web/server.py is the web UI (op06d web), never part of a run: it listens on the
+    # operator's address and connects to nothing.
+    "web/server.py": {
+        "serve": frozenset({"socket", "uvicorn"}),  # the imports, the sockets it listens on, and the server
+    },
 }
 
 # GatedToolbox methods that may read the tool registry without being
@@ -258,6 +268,8 @@ NETWORK_MODULES = frozenset({
     "urllib3", "requests", "httpx", "aiohttp", "httplib2", "pycurl", "treq", "websockets",
     "websocket", "gvm", "paramiko", "fabric", "asyncssh", "grpc", "zmq", "twisted", "tornado",
     "dns", "scapy", "impacket", "ldap3", "pysnmp", "boto3", "botocore", "anthropic", "openai",
+    # third-party servers
+    "uvicorn", "hypercorn", "daphne", "granian", "gunicorn", "waitress",
 })
 # Attributes that open a connection or resolve a name on any receiver (an
 # event loop, a socket module under another name).
@@ -384,16 +396,16 @@ def _subprocess_scopes(filename: str) -> dict[str, frozenset[str]] | None:
 # --- 1. layout -------------------------------------------------------------------
 
 def check_layout(root: Path) -> list[Violation]:
-    """Modules directly in ``root`` or anywhere under ``root/plugins``; any
+    """Modules directly in ``root`` or anywhere under ``root/plugins`` or ``root/web``; any
     other directory holding Python code is a subpackage the scan would treat
     as an ordinary module, so it fails."""
     out: list[Violation] = []
     for path in sorted(root.rglob("*.py")):
         parts = path.relative_to(root).parts
-        if len(parts) > 1 and parts[0] != PLUGIN_PACKAGE:
+        if len(parts) > 1 and parts[0] not in (PLUGIN_PACKAGE, WEB_PACKAGE):
             out.append(Violation(path.relative_to(root).as_posix(), 0, LAYOUT,
-                                 f"module in subpackage {parts[0]!r}: only {PLUGIN_PACKAGE}/ may be "
-                                 f"a subpackage of src/op06d"))
+                                 f"module in subpackage {parts[0]!r}: only {PLUGIN_PACKAGE}/ and {WEB_PACKAGE}/ may be "
+                                 f"subpackages of src/op06d"))
     return out
 
 
@@ -1312,7 +1324,7 @@ def test_only_allowed_places_use_the_network():
 def test_network_allowlist_is_not_stale():
     modules = src_modules()
     assert set(NETWORK_USE_ALLOWLIST) == {"llm.py", "resolve.py", "egress.py", "egress_service.py",
-                                          "health_probe.py"}
+                                          "health_probe.py", "web/server.py"}
     for filename, scopes in NETWORK_USE_ALLOWLIST.items():
         uses = network_uses(modules[filename])
         for scope, allowed in scopes.items():
@@ -1518,6 +1530,54 @@ def test_the_read_modules_load_no_tool_code_and_build_no_toolbox():
     # Not vacuous: the store's write side does load the tool runner.
     assert "tools.py" in module_level_imports(modules, "evidence.py")
     assert "GatedToolbox" in names_used(modules["cli.py"])
+
+
+def _op06d_names(node: ast.AST, filename: str) -> set[str]:
+    """What an import statement takes from op06d, each as a dotted name."""
+    if isinstance(node, ast.Import):
+        return {a.name for a in node.names if a.name.split(".")[0] == "op06d"}
+    if not isinstance(node, ast.ImportFrom):
+        return set()
+    package = ["op06d", *filename.split("/")[:-1]]
+    base = ".".join([*package[:len(package) - node.level + 1], *([node.module] if node.module else [])]) \
+        if node.level else (node.module or "")
+    if base.split(".")[0] != "op06d":
+        return set()
+    whole = base == "op06d"  # from op06d import reader names a module; from op06d.reader import x is in one
+    return {f"op06d.{a.name}" for a in node.names} if whole else {base}
+
+
+def web_import_problems(modules: dict[str, ast.Module]) -> list[str]:
+    return [f"{name}: {taken}" for name, tree in modules.items() if name.startswith(f"{WEB_PACKAGE}/")
+            for node in ast.walk(tree) for taken in sorted(_op06d_names(node, name))
+            if taken not in WEB_MAY_IMPORT and not f"{taken}.".startswith(f"op06d.{WEB_PACKAGE}.")]
+
+
+def test_the_web_ui_reaches_op06d_only_through_the_read_api():
+    modules = src_modules()
+    assert {"web/__init__.py", "web/app.py", "web/server.py"} <= set(modules)
+    assert not web_import_problems(modules)
+    # Nothing of a run is reachable from the read API either, and only the CLI starts the web UI.
+    assert "tools.py" not in module_level_imports(modules, "reader.py")
+    users = {name for name, tree in modules.items() for node in ast.walk(tree)
+             if any(f"{t}.".startswith(f"op06d.{WEB_PACKAGE}.") for t in _op06d_names(node, name))}
+    assert {u for u in users if not u.startswith(f"{WEB_PACKAGE}/")} == {"cli.py"}
+
+
+@pytest.mark.parametrize("line", [
+    "from op06d.gate import Gate", "from op06d import tools", "import op06d.orchestrator", "from op06d.cli import main",
+    "from ..evidence import EvidenceStore", "from .. import writer_lock",
+])
+def test_the_web_import_check_catches_a_direct_import(tmp_path, line):
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "app.py").write_text(f"def f():\n    {line}\n", encoding="utf-8")
+    assert web_import_problems(src_modules(tmp_path))
+
+
+def test_a_web_server_anywhere_else_is_a_network_use(tmp_path):
+    (tmp_path / "other.py").write_text("import uvicorn\nuvicorn.run(None)\n", encoding="utf-8")
+    [tree] = src_modules(tmp_path).values()
+    assert check_network(tree, "other.py") and check_network(tree, "web/app.py")
 
 
 # --- health_signals hooks are data only ----------------------------------------------

@@ -175,12 +175,12 @@ RUN mkdir -p /usr/lib/op06d \
 
 # Third-party licenses: AGPL-3.0-or-later for OP-06D, NPSL for nmap (Debian's
 # copyright file), MIT for httpx, ffuf, nuclei, the templates and the SecLists
-# files bundled as ffuf's wordlist. Python dependency licenses stay in their
+# files bundled as ffuf's wordlist, Zero-Clause BSD for the web UI's htmx. Python dependency licenses stay in their
 # dist-info directories under /opt/op06d.
 COPY LICENSE NOTICE /usr/share/doc/op06d/
 COPY --from=fetch /out/licenses/ /usr/share/doc/op06d/licenses/
-RUN /opt/op06d/bin/python -c "import shutil; from op06d.plugins.ffuf import WORDLIST_DIR as d; shutil.copy(d / 'SecLists-LICENSE', '/usr/share/doc/op06d/licenses/seclists-LICENSE')" \
- && chmod 0644 /usr/share/doc/op06d/LICENSE /usr/share/doc/op06d/NOTICE /usr/share/doc/op06d/licenses/seclists-LICENSE \
+RUN /opt/op06d/bin/python -c "import shutil; from op06d.plugins.ffuf import WORDLIST_DIR as d; from op06d.web.app import HERE; shutil.copy(d / 'SecLists-LICENSE', '/usr/share/doc/op06d/licenses/seclists-LICENSE'); shutil.copy(HERE / 'static' / 'htmx-LICENSE', '/usr/share/doc/op06d/licenses/htmx-LICENSE')" \
+ && chmod 0644 /usr/share/doc/op06d/LICENSE /usr/share/doc/op06d/NOTICE /usr/share/doc/op06d/licenses/seclists-LICENSE /usr/share/doc/op06d/licenses/htmx-LICENSE \
  && install -m 0644 /usr/share/doc/nmap/copyright /usr/share/doc/op06d/licenses/nmap-copyright \
  && install -m 0644 /usr/share/doc/op06d/LICENSE /usr/share/doc/op06d/licenses/op06d-LICENSE
 
