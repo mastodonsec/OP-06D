@@ -5,10 +5,11 @@ file (``op06d.host_launcher``), read-only.
 ``launch_info`` validates the file and returns its id, SHA-256, window and
 the window's state, whether it enables openvas, openvas's socket paths and
 the source of its credential, and the literal IPs and CIDRs in and out of
-scope. It never reads the credential (only whether its file is there, its
-mode and whether this user may read it), resolves no name (hostnames are
-counted, not listed as addresses), sends nothing to a target, builds no
-model and writes no file. With ``egress_status`` it also asks the egress
+scope. With a model profile it also returns the profile's provider, whether
+the engagement allows it, and the source of its key. It never reads a
+credential or a key (only whether its file is there, its mode and whether
+this user may read it), resolves no name (hostnames are counted, not listed
+as addresses), sends nothing to a target, builds no model and writes no file. With ``egress_status`` it also asks the egress
 gateway for its status, on its Unix socket.
 """
 
@@ -26,6 +27,7 @@ from op06d import __version__
 from op06d.egress import GATEWAY_SOCKET_OPTION, PROBE_SOCKET_OPTION, EgressUnavailable, GatewayClient
 from op06d.engagement import Engagement, EngagementError, parse_engagement
 from op06d.launch import sanitize
+from op06d.model_profiles import ProfileError, load_model_profiles
 from op06d.preflight import WINDOW_OPEN, window_state
 from op06d.targets import opted_in_for
 
@@ -66,6 +68,11 @@ def _credential(eng: Engagement) -> dict[str, Any] | None:
     if entry is None:
         return None
     ref, source = entry
+    return _source(ref, source)
+
+
+def _source(ref: str, source: str) -> dict[str, Any]:
+    """An env:/file: source and, for a file, its state. The value is never read."""
     kind, _, where = source.partition(":")
     if kind == "env":
         return {"ref": ref, "source": "env", "name": where}
@@ -105,10 +112,23 @@ def _status(eng: Engagement, gateway: Callable[[str], GatewayClient]) -> dict[st
     return {"answered": True, **{k: status.get(k) for k in STATUS_KEYS}}
 
 
+def _planner_profile(eng: Engagement, path: str | Path, name: str) -> dict[str, Any]:
+    """The chosen profile, whether the engagement allows its provider, and where its key comes from."""
+    loaded = load_model_profiles(path)
+    p = loaded.get(name)
+    return {"name": p.name, "role": "planner", "sha256": loaded.sha256, "provider": p.provider,
+            "format": p.format, "model": p.model, "endpoint": p.endpoint,
+            "refusal": eng.provider_refusal(p.provider, "planner"),
+            "key": _source(p.name, p.key) if p.key is not None else None}
+
+
 def launch_info(path: str | Path, *, egress_status: bool = False, clock: Callable[[], datetime] | None = None,
-                gateway: Callable[[str], GatewayClient] = GatewayClient) -> dict[str, Any]:
+                gateway: Callable[[str], GatewayClient] = GatewayClient, model_profiles: str | Path | None = None,
+                planner_profile: str | None = None) -> dict[str, Any]:
     """The facts, as one JSON-ready object. ``EngagementError`` when the file
-    cannot be read or does not validate."""
+    cannot be read or does not validate, ``ProfileError`` for the profiles file."""
+    if (model_profiles is None) != (planner_profile is None):
+        raise ProfileError("--model-profiles and --planner-profile go together")
     p = Path(path)
     try:
         raw = p.read_bytes()
@@ -132,9 +152,16 @@ def launch_info(path: str | Path, *, egress_status: bool = False, clock: Callabl
         "scope": {"in_scope": inside, "in_scope_names": inside_names,
                   "out_of_scope": outside, "out_of_scope_names": outside_names},
     }
+    if model_profiles is not None and planner_profile is not None:
+        info["planner_profile"] = _planner_profile(eng, model_profiles, planner_profile)
     if egress_status:
         info["egress_status"] = _status(eng, gateway)
     return sanitize(info)
+
+
+def _source_text(source: dict[str, Any]) -> str:
+    return (f"{source['source']}:{source.get('path') or source.get('name')}"
+            + (f" ({source['state']})" if "state" in source else "") + "; not read")
 
 
 def info_lines(info: dict[str, Any]) -> list[str]:
@@ -154,8 +181,13 @@ def info_lines(info: dict[str, Any]) -> list[str]:
             lines.append(f"  {key}: {openvas[key]['path'] or '-'} ({openvas[key]['state']})")
         cred = openvas["credential"]
         if cred:
-            lines.append(f"  credential: {cred['ref']} from {cred['source']}:{cred.get('path') or cred.get('name')}"
-                         + (f" ({cred['state']})" if "state" in cred else "") + "; not read")
+            lines.append(f"  credential: {cred['ref']} from {_source_text(cred)}")
+    profile = info.get("planner_profile")
+    if profile is not None:
+        lines.append(f"planner profile: {profile['name']}: {profile['provider']}/{profile['model']} "
+                     f"(endpoint {profile['endpoint']}, format {profile['format']})")
+        lines.append(f"  provider: {profile['refusal'] or 'allowed by the engagement'}")
+        lines.append("  key: " + (_source_text(profile["key"]) if profile["key"] else "none"))
     if "egress_status" in info:
         status = info["egress_status"]
         if status is None:

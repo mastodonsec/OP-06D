@@ -63,6 +63,8 @@ Tags: `<version>` and `<version>-nmap7.93-httpx1.13.1-ffuf2.3.0-nuclei3.11.1-tpl
 | Mount | Mode | In the container |
 |---|---|---|
 | the engagement file | read-only | `/work/engagement.yaml` (pass `--engagement engagement.yaml`) |
+| the model profiles file, with `--planner-profile` | read-only | `/work/model-profiles.yaml` (pass `--model-profiles model-profiles.yaml`) |
+| the profile's key file, for `key: file:...` | read-only, mode 0600 | the path the profile names |
 | one output directory | read-write | `/out` (pass `--out /out`): report, `evidence.db`, `audit/` |
 
 Create the output directory before the run, owned by the user the container
@@ -70,7 +72,9 @@ runs as; if Docker creates it, it is owned by root and the run is refused.
 
 Secrets are passed only at run time, never baked into the image: put
 `ANTHROPIC_API_KEY=...` in a file readable only by you and add
-`--env-file <that file>` for `--planner llm --llm-provider anthropic`.
+`--env-file <that file>` for `--planner llm --llm-provider anthropic`. A
+[model profile's](llm-planner.md#model-profiles) key is passed the same way, under the
+variable its `key: env:NAME` names, or as a mounted file.
 
 `op06d run` prints the run brief (the same preview as `op06d plan`) and asks EXIT /
 RUN NOW before its first action, and a `--planner llm` run can also stop for operator
@@ -193,7 +197,9 @@ It gives preflight and the run the mounts, the network and the user shown on thi
 on Linux `--network host`, your uid and gid and, for the run only, `NET_RAW` and
 `NET_ADMIN`; on Windows and macOS Docker's default network and no capability. With
 OpenVAS it mounts the two socket volumes and the file `--gmp-password` names at the paths
-the engagement file gives. Every container it starts is named by the image's ID, with
+the engagement file gives. With `--planner-profile` it mounts the model profiles file
+and, for a key read from a file, the file `--planner-key` names at the path the profile
+gives, both read-only. Every container it starts is named by the image's ID, with
 `--pull never`: it never pulls an image, and never starts or changes the Greenbone stack.
 Its options, checks, records and exit statuses are in the
 [operator runbook](operator-runbook.md#the-host-launcher-check).
@@ -202,7 +208,9 @@ For the facts it needs, it runs `op06d launch-info --engagement FILE --json` in 
 with no network and only read-only mounts: the engagement's ID, SHA-256 and window, whether it enables openvas,
 the socket paths and the credential's source (never the credential), and the literal
 addresses in and out of scope. With `--egress-status` it also gives the egress gateway's
-status, its packet counters included. The command resolves no name, sends nothing to a target and writes no file.
+status, its packet counters included. With `--model-profiles` and `--planner-profile` it
+also gives the profile's provider, whether the engagement allows it, and its key's source
+(never the key). The command resolves no name, sends nothing to a target and writes no file.
 
 ## Linux (engagements)
 
@@ -251,7 +259,8 @@ capabilities, and the scan falls back to a connect scan.
 Local LLM (Ollama on the same host, `--planner llm --llm-provider local`):
 with `--network host` the container shares the host's loopback, so the
 default endpoint `http://127.0.0.1:11434` reaches an Ollama bound to
-127.0.0.1. See [llm-planner.md](llm-planner.md).
+127.0.0.1. See [llm-planner.md](llm-planner.md). A model profile with that
+`base_url` reaches it the same way.
 
 ## OpenVAS (Greenbone)
 
@@ -373,7 +382,10 @@ needed there. Local LLM: inside a Docker Desktop container the host is
 `host.docker.internal` (192.168.65.254 on current versions; check with
 `docker run --rm --entrypoint getent IMAGE hosts host.docker.internal`). The
 local endpoint must be an IP literal, so pass
-`--llm-endpoint http://192.168.65.254:11434 --llm-allow-private 192.168.65.254`.
+`--llm-endpoint http://192.168.65.254:11434 --llm-allow-private 192.168.65.254`,
+or set `base_url` and `allow_private` to that address in a model profile. A key
+file mounted there is readable by all inside the container and is refused: use
+`key: env:NAME`.
 
 ## Antivirus detections
 

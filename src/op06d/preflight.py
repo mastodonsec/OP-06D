@@ -179,10 +179,7 @@ def _intensity(engagement: Engagement) -> dict[str, Any]:
 def llm_summary(llm_settings: Any, limits: RunLimits, max_iterations: int) -> dict[str, Any]:
     """What the preview shows of the LLM planner's resolved settings."""
     return {
-        "provider": llm_settings.provider, "model": llm_settings.model,
-        "endpoint_class": llm_settings.endpoint_class,
-        "endpoint": llm_settings.endpoint if llm_settings.provider == "local" else None,
-        "context_tokens": llm_settings.context_tokens,
+        **llm_settings.identity("planner"), "context_tokens": llm_settings.context_tokens,
         "limits": {"max_iterations": max_iterations, **limits.as_dict()},
     }
 
@@ -351,9 +348,13 @@ def render_preflight(p: Preflight, *, run: bool = False, launch: bool = False) -
     if p.planner == "llm":
         assert p.llm is not None
         llm = p.llm
-        where = f"{llm['endpoint_class']} endpoint" + (f" {clean(llm['endpoint'], 100)}" if llm["endpoint"] else "")
-        lines.append(f"planner: {llm['provider']}/{clean(llm['model'], 60)} ({where}), "
+        profile = f"profile {clean(llm['profile'], 64)}, " if llm.get("profile") else ""
+        lines.append(f"planner: {clean(llm['provider'], 260)}/{clean(llm['model'], 60)} ({profile}"
+                     f"{llm['endpoint_class']} endpoint {clean(llm['endpoint'], 260)}, format {llm['format']}), "
                      f"context {llm['context_tokens']} tokens")
+        if llm["provider"] != "local":
+            lines.append("data: findings about the client's systems will be sent to "
+                         f"{clean(llm['provider'], 260)}")
         lines.append("limits: " + " ".join(f"{k}={v}" for k, v in llm["limits"].items()))
         lines.append("scope: in scope " + ", ".join(clean(e, 100) for e in eng.scope.in_scope)
                      + ("; out of scope " + ", ".join(clean(e, 100) for e in eng.scope.out_of_scope)

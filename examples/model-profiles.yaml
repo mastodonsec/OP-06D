@@ -1,0 +1,45 @@
+# Model profiles: the models an operator can choose by name with
+#   --planner llm --model-profiles model-profiles.yaml --planner-profile <name>
+# This is the operator's file, separate from the engagement file. The engagement's
+# planner.allowed_providers decides which of these providers may receive its data.
+# A key is never written here: "key" says where it is read from (env:NAME or
+# file:/absolute/path). Every field is described in docs/llm-planner.md.
+
+profiles:
+  # Ollama on this host. Provider: local.
+  local-ollama:
+    format: ollama
+    base_url: http://127.0.0.1:11434
+    model: llama3.1:8b-instruct-q5_K_M
+    context_tokens: 8192
+
+  # A llama.cpp server on a private address. Provider: local, because allow_private lists it.
+  private-llamacpp:
+    format: llamacpp
+    base_url: http://10.0.0.5:8080
+    allow_private: [10.0.0.5]
+    model: some-local-model
+
+  # The Claude API. Provider: anthropic.
+  claude:
+    format: anthropic
+    base_url: https://api.anthropic.com
+    model: claude-opus-5-5
+    key: env:ANTHROPIC_API_KEY
+
+  # Another service with an OpenAI-compatible chat API. Provider: api.example.com.
+  some-cloud:
+    format: openai
+    base_url: https://api.example.com/v1
+    model: some-model
+    key: env:SOME_API_KEY
+    context_tokens: 32000
+    max_output_tokens: 4096
+    timeout: 120
+    # What the endpoint accepts: see its own documentation.
+    output: json_schema            # json_schema | json_object | none
+    token_limit_field: max_tokens  # max_tokens | max_completion_tokens
+    temperature: 0                 # 0 | omit
+    # Needed for --max-cost-usd: US dollars per million tokens, from the service's price list.
+    # price_input_per_mtok: 0.0
+    # price_output_per_mtok: 0.0

@@ -60,7 +60,8 @@ Engagement  (frozen pydantic model)
   |- intensity: Intensity           max_rps, destructive, name_and_ip, approve_ports_over, allow_uncapped
   |- objective: str
   |- interactsh_server: str | None  optional self-hosted out-of-band server
-  |- planner: PlannerPolicy | None  optional; allowed_providers for the LLM planner
+  |- planner: ProviderPolicy | None  optional; allowed_providers for the LLM planner
+  |- console: ProviderPolicy | None  optional; allowed_providers for the console role
   |- tool_credentials: dict | None  optional; per plugin, a reference and a source (env:/file:)
   |- tool_options: dict | None    optional; per plugin, its options, checked by the plugin
   `- target_health: TargetHealthSettings | None  optional; stricter target health thresholds
@@ -150,7 +151,9 @@ objective: "External attack surface recon"
 # Optional fields (not in examples/engagement.yaml):
 interactsh_server: oast.lab.example-redteam.net   # self-hosted only; omit to keep out-of-band checks off
 planner:                                          # omit to allow only the local LLM provider
-  allowed_providers: [local, anthropic]           # at least one of: local, anthropic
+  allowed_providers: [local, anthropic]           # local, anthropic or host names; at least one
+console:                                          # the same, for the console role; omit to allow only local
+  allowed_providers: [local]
 tool_credentials:                                 # only for a long-running tool whose plugin accepts the name
   openvas:                                        # the name the plugin declares
     ref: gvmd-admin                               # an id the audit log and report may show
@@ -171,9 +174,12 @@ target_health:                                    # stricter target health thres
   with `-no-interactsh`. See [nuclei-tool.md](nuclei-tool.md#2-out-of-band-interactsh-is-off-by-default).
 - **`planner.allowed_providers`**: which LLM providers may plan this
   engagement with `op06d run --planner llm`. Without a `planner:` block only
-  `local` is allowed; `anthropic` sends findings to a third party, so it must
-  be listed explicitly. `--planner fixed` ignores the field. See
-  [llm-planner.md](llm-planner.md#engagement-policy).
+  `local` is allowed; any other provider sends findings to a third party, so it
+  must be listed explicitly: `anthropic`, or the host name of a
+  [model profile's](llm-planner.md#model-profiles) endpoint. `--planner fixed`
+  ignores the field. See [llm-planner.md](llm-planner.md#engagement-policy).
+- **`console.allowed_providers`**: the same policy for the console role. The two
+  blocks are independent: a provider listed in one is not allowed by the other.
 
 - **`tool_credentials`**: the credentials of long-running remote tools,
   by the name the plugin declares. See [Tool credentials](#tool-credentials).
@@ -205,7 +211,7 @@ tool credential, `tool_credentials` with an `env:` or `file:` source.
 | `approve_ports_over` | Integer, at least 1, defaults to `1000`. An nmap call that scans more ports per host than this (the profile's port count, or the ports its `ports` list expands to) asks for operator approval, whatever its risk: `full` (65,535 ports) and `ports: 1-65535` do with the default, `service` and `default` (1,000 ports) do not. A high value such as `65535` turns the rule off. See [nmap-tool.md](nmap-tool.md#approval-by-volume) |
 | `allow_uncapped` | Optional list of tool names, default empty. A tool that OP-06D cannot hold to `max_rps` (its plugin declares no packets-per-second cap; today only `openvas`) runs only when it is listed here, which records that the client's written authorization allows it. A listed tool is pre-approved: the plan, the run brief and the activity stream say `pre-approved by the engagement (authorized_by <authorized_by>, <signed_scope_ref>): <tool> has no packets-per-second cap; max_rps=<n> sets its limits to <limits>`, a `pre_approved` audit entry records it, and the operator is not asked for that reason (any other approval reason on the same action is still asked). A tool without a cap that is not listed is refused before anything reaches its service, as `uncapped_not_authorized`. Listing a tool that has a cap (`nmap`, `httpx`, `ffuf`, `nuclei`), a name no plugin has, or the same tool twice is rejected on load |
 | `interactsh_server` | Optional. A plain hostname: public interactsh servers (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com` and their subdomains), IP addresses, wildcards, URLs and paths are rejected. Lowercased, trailing dot removed |
-| `planner.allowed_providers` | Optional block; if present, a non-empty list of `local` and/or `anthropic` (duplicates removed) |
+| `planner.allowed_providers`, `console.allowed_providers` | Optional blocks; if present, a non-empty list of `local`, `anthropic` and host names (duplicates removed). A host name is a full DNS name, lowercased, with `:port` when the port is not 443; `api.anthropic.com` is stored as `anthropic`. Wildcards, URLs, IP addresses, `localhost`, a trailing dot and names without a dot are rejected |
 | `target_health` | Optional block of target health thresholds, each only stricter than the bundled value. See [target_health](#target_health) |
 | `tool_credentials` | Optional. Each key must be a name a registered plugin declares in its `credential_names`. The openvas plugin declares `openvas`: `tool_credentials.openvas` holds the reference to its GMP password, and `tool_options.openvas.credential: openvas` points at it (see docs/openvas-tool.md). Any other name is refused with `no plugin accepts a credential named '<name>' (accepted: openvas)`. Each entry has exactly `ref` (1-64 chars of `[A-Za-z0-9._-]`, starting with a letter or digit) and `source` (`env:NAME` or `file:/absolute/path`); any other key or source, such as a literal value, is refused. The value is read at load: an unset variable, an unreadable file, a file with any group or other permission bits on POSIX (it must be 0600), a value shorter than 8 characters or one with a line break is refused. Error messages never contain the value |
 

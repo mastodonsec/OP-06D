@@ -18,7 +18,7 @@ import pytest
 from op06d.audit import AuditLog
 from op06d.engagement import load_engagement
 from op06d.gate import Gate
-from op06d.llm import LLMConfigError, LocalLLM, action_grammar, action_schema
+from op06d.llm import LLMConfigError, LocalLLM, action_grammar, action_reply, action_schema
 from op06d.nmap_tool import ALL_CATEGORIES, PROFILES, NmapTool
 from op06d.nuclei_tool import ALL_TAGS, SEVERITIES, NucleiTool
 from op06d.orchestrator import build_system_prompt, describe_parameter
@@ -477,6 +477,6 @@ def test_the_adapter_builds_schema_and_grammar_from_the_tool_parameters():
     assert ollama._schema == action_schema(list(tools), tools) and ollama._grammar is None
     llamacpp = LocalLLM("m", endpoint="http://127.0.0.1:8080", runtime="llamacpp", tool_names=list(tools))
     assert llamacpp._grammar == action_grammar(list(tools))
-    llamacpp.set_tool_parameters(tools)
+    llamacpp.set_reply_format(action_reply(list(tools), tools))
     assert llamacpp._grammar == action_grammar(list(tools), tools)
     assert llamacpp._schema == action_schema(list(tools), tools)

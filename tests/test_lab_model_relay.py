@@ -415,6 +415,16 @@ def test_acceptance_command_points_local_at_the_relay_and_never_carries_the_key(
     local = relay.op06d_run_argv("local", "/x/e.yaml", "/x/run", model=None, limits=relay.ACCEPTANCE_LIMITS)
     assert local[local.index("--llm-endpoint") + 1] == f"http://{relay.RELAY_IP}:11434"
     assert local[local.index("--llm-allow-private") + 1] == relay.RELAY_IP
+    for name, format in (("relay-ollama", "ollama"), ("relay-openai", "openai")):
+        profile = relay.lab_profile("local", name)
+        assert (profile.provider, profile.format, profile.endpoint) == ("local", format, f"{relay.RELAY_IP}:11434")
+        argv = relay.op06d_run_argv("local", "/x/e.yaml", "/x/run", model="m", limits=relay.ACCEPTANCE_LIMITS,
+                                    profile=name)
+        i = argv.index("--model-profiles")
+        assert argv[i:i + 4] == ["--model-profiles", "/lab/model-profiles.yaml", "--planner-profile", name]
+        assert not {"--llm-provider", "--llm-endpoint", "--model"} & set(argv)
+    with pytest.raises(relay.PolicyRefused, match="goes to local"):
+        relay.lab_profile("anthropic", "relay-ollama")
     hosted = relay.op06d_run_argv("anthropic", "/x/e.yaml", "/x/run", model="m", limits=relay.ACCEPTANCE_LIMITS)
     assert "--llm-endpoint" not in hosted and "--llm-allow-private" not in hosted
     assert "--non-interactive" in hosted and "--run-now" in hosted and hosted[hosted.index("--planner") + 1] == "llm"

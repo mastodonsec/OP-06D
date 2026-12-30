@@ -255,7 +255,7 @@ Modules outside the tool layer that use the network are allowlisted in
 
 | Module | Functions | Why |
 |---|---|---|
-| `llm.py` | `_local_transport`, `_NoRedirect`, `AnthropicLLM.__init__`, and the module-level `urllib.request` import | The planner's model endpoint. That is the model, not a target: the endpoint comes from operator configuration and is validated, and the planner never chooses where it goes. |
+| `llm.py` | `_post_json`, `_NoRedirect`, `AnthropicLLM.__init__`, and the module-level `urllib.request` import | The planner's model endpoint. That is the model, not a target: the endpoint comes from operator configuration and is validated, and the planner never chooses where it goes. |
 | `resolve.py` | `system_resolver`, and the module-level `socket` import | The resolve-once DNS lookup. The gate resolves a hostname once and every tool gets the pinned address. |
 | `egress.py` | `_exchange`, and the module-level `socket` import | The run's client of the OpenVAS egress gateway and probe: one request and answer on a Unix socket, never a scan target. |
 | `egress_service.py` | `serve`, `tcp_connect`, `interfaces`, `add_local_route`, and the module-level `socket` import | Runs in the egress gateway and probe containers, not in a run ([openvas-tool.md](openvas-tool.md#egress-gateway)). |

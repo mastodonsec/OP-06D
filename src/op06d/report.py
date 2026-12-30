@@ -375,9 +375,13 @@ class PlannerSection(_Frozen):
     """The LLM planner run: provider, model, usage, termination and limits."""
 
     planner: str
+    role: str | None = None
+    profile: str | None = None
     provider: str | None = None
     model: str | None = None
     endpoint_class: str | None = None
+    endpoint: str | None = None  # host[:port], never a path
+    format: str | None = None
     context_tokens: int | None = None
     iterations: int | None = None
     actions: int | None = None
@@ -385,7 +389,7 @@ class PlannerSection(_Frozen):
     input_tokens: int | None = None
     output_tokens: int | None = None
     failure_cause: dict[str, Any] | None = None
-    # How the local model's replies were constrained (schema, grammar or plain JSON).
+    # How the model's replies were constrained (schema, grammar, plain JSON or none).
     output_mode: str | None = None
     limits: dict[str, Any] = Field(default_factory=dict)
 
@@ -1382,7 +1386,7 @@ def build_report(run: ReconstructedRun) -> Report:
 
 
 _PLANNER_FIELDS = (
-    "planner", "provider", "model", "endpoint_class", "context_tokens", "iterations",
+    "planner", "role", "profile", "provider", "model", "endpoint_class", "endpoint", "format", "context_tokens", "iterations",
     "actions", "termination", "input_tokens", "output_tokens", "failure_cause", "output_mode",
     "limits",
 )
@@ -1414,7 +1418,9 @@ def planner_rows(p: PlannerSection) -> list[tuple[str, str]]:
     """(label, value) rows for the planner section, shared by both renderers."""
     rows = [("Planner", p.planner)]
     for label, value in (
+        ("Role", p.role), ("Profile", p.profile),
         ("Provider", p.provider), ("Model", p.model), ("Endpoint", p.endpoint_class),
+        ("Endpoint host", p.endpoint), ("Format", p.format),
         ("Context size (tokens)", p.context_tokens), ("Output mode", p.output_mode),
         ("Iterations", p.iterations),
         ("Tool actions", p.actions), ("Termination reason", p.termination),

@@ -14,7 +14,7 @@ import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Annotated, Any, Literal, Mapping
+from typing import Annotated, Any, Mapping
 
 import yaml
 from pydantic import (
@@ -29,6 +29,7 @@ from pydantic import (
     model_validator,
 )
 
+from op06d.providers import LOCAL, normalize_provider
 from op06d.redaction import MIN_SECRET_CHARS, register_secret
 
 # RFC 1123 hostname label; an optional leading "*." wildcard is allowed.
@@ -170,19 +171,22 @@ class Intensity(_Frozen):
         return v
 
 
-LLM_PROVIDERS = ("anthropic", "local")
-DEFAULT_ALLOWED_PROVIDER = "local"
+# What a model may be used for. Each role has its own block in the engagement
+# file, and an entry in one block never counts for the other.
+MODEL_ROLES = ("planner", "console")
+DEFAULT_ALLOWED_PROVIDER = LOCAL
 
 
-class PlannerPolicy(_Frozen):
-    """Which LLM providers may plan this engagement (``op06d run --planner llm``)."""
+class ProviderPolicy(_Frozen):
+    """Which model providers may receive this engagement's data in one role:
+    ``local``, ``anthropic`` or host names (``op06d.providers``)."""
 
-    allowed_providers: list[Literal["anthropic", "local"]] = Field(min_length=1)
+    allowed_providers: list[str] = Field(min_length=1)
 
     @field_validator("allowed_providers")
     @classmethod
-    def _dedupe(cls, v: list[str]) -> list[str]:
-        return sorted(set(v))
+    def _normalize(cls, v: list[str]) -> list[str]:
+        return sorted({normalize_provider(entry) for entry in v})
 
 
 # Public out-of-band (interactsh) servers: callback data about a client's systems
@@ -230,7 +234,9 @@ class Credential:
         raise TypeError("a credential is not serialized")
 
 
-def _check_source(source: str) -> str:
+def check_credential_source(source: str, *, where: str = "an engagement file") -> str:
+    """``source`` when it is ``env:NAME`` or ``file:/absolute/path``, else
+    ``ValueError``. The message never repeats it: it may be the secret itself."""
     if source.startswith("env:"):
         if not _ENV_NAME_RE.fullmatch(source[4:]):
             raise ValueError("source env:NAME needs an environment variable name")
@@ -241,7 +247,7 @@ def _check_source(source: str) -> str:
             raise ValueError("source file:/path needs an absolute path")
         return source
     raise ValueError("source must be env:NAME or file:/absolute/path; a literal credential value "
-                     "is never accepted in an engagement file")
+                     f"is never accepted in {where}")
 
 
 def read_credential(name: str, ref: str, source: str) -> Credential:
@@ -250,7 +256,7 @@ def read_credential(name: str, ref: str, source: str) -> Credential:
     by its owner only (mode 0600 or stricter). Raises ``CredentialError``;
     the message names the reference and the source, never the value."""
     try:
-        _check_source(source)
+        check_credential_source(source)
     except ValueError as exc:
         raise CredentialError(f"credential {ref!r}: {exc}") from None
     if source.startswith("env:"):
@@ -296,7 +302,7 @@ class ToolCredential(_Frozen):
     @field_validator("source")
     @classmethod
     def _check_source(cls, v: str) -> str:
-        return _check_source(v)
+        return check_credential_source(v)
 
 
 class TargetHealthSettings(_Frozen):
@@ -360,7 +366,10 @@ class Engagement(_Frozen):
     # Optional self-hosted interactsh server for out-of-band checks. Absent means
     # out-of-band detection stays OFF (nuclei is run with -no-interactsh).
     interactsh_server: NonEmptyStr | None = None
-    planner: PlannerPolicy | None = None
+    # The model providers allowed to plan, and to serve the console. Without a
+    # block, that role gets the local provider only.
+    planner: ProviderPolicy | None = None
+    console: ProviderPolicy | None = None
     # Credentials for long-running remote tools, by the name a plugin declares:
     # a reference and where the value is read from, never the value itself.
     tool_credentials: dict[str, ToolCredential] | None = None
@@ -387,12 +396,28 @@ class Engagement(_Frozen):
         """``name -> (ref, source)`` for every tool credential: what may be recorded."""
         return {n: (c.ref, c.source) for n, c in (self.tool_credentials or {}).items()}
 
-    def provider_allowed(self, provider: str) -> bool:
-        if provider not in LLM_PROVIDERS:
-            return False
-        if self.planner is None:
-            return provider == DEFAULT_ALLOWED_PROVIDER
-        return provider in self.planner.allowed_providers
+    def allowed_providers(self, role: str = "planner") -> tuple[str, ...]:
+        """The providers (``op06d.providers.provider_of``) allowed in ``role``."""
+        if role not in MODEL_ROLES:
+            raise ValueError(f"role must be one of {MODEL_ROLES}")
+        policy = self.planner if role == "planner" else self.console
+        return (DEFAULT_ALLOWED_PROVIDER,) if policy is None else tuple(policy.allowed_providers)
+
+    def provider_allowed(self, provider: str, role: str = "planner") -> bool:
+        return provider in self.allowed_providers(role)
+
+    def provider_refusal(self, provider: str, role: str = "planner") -> str | None:
+        """Why ``provider`` may not be used in ``role``, naming the block to edit; None when it may."""
+        if self.provider_allowed(provider, role):
+            return None
+        block = f"{role}.allowed_providers"
+        if (self.planner if role == "planner" else self.console) is None:
+            why = f"no {role} block, so only 'local' is allowed; add it to {block} in the engagement file"
+        else:
+            why = f"{block}: {list(self.allowed_providers(role))}; add it there in the engagement file"
+        if provider != LOCAL:
+            why += " only if the client's authorization covers sending findings to it"
+        return f"the engagement does not allow the {provider!r} LLM provider ({why})"
 
     @field_validator("engagement")
     @classmethod
