@@ -291,7 +291,7 @@ whole run: there is no failover to another.
 | `--planner {fixed,llm}` | `fixed` | the LLM flags below are refused unless this is `llm` |
 | `--model-profiles FILE`, `--planner-profile NAME` | none | choose the model by name, instead of the flags down to `--llm-timeout` ([Model profiles](#model-profiles)) |
 | `--llm-provider {anthropic,local}` | required for `llm` without a profile | |
-| `--model` | `claude-opus-5-5` / `llama3.1:8b-instruct-q5_K_M` | |
+| `--model` | `claude-opus-5-6` / `llama3.1:8b-instruct-q5_K_M` | |
 | `--llm-endpoint` | local: `http://127.0.0.1:11434` | local only; the anthropic provider always uses `https://api.anthropic.com` |
 | `--llm-runtime {ollama,llamacpp,openai}` | `ollama` | local only; selects the constrained-output mechanism |
 | `--llm-allow-private IP` | none | local only, repeatable; see the endpoint rule below |
@@ -302,7 +302,7 @@ whole run: there is no failover to another.
 | `--max-actions` | 20 | tool invocations, meaning executed actions plus tool errors |
 | `--max-wall-clock` | 3600 s | |
 | `--max-tokens` | 1000000 | input plus output tokens across the whole run |
-| `--max-cost-usd` | off | needs prices. These are built in for `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`; otherwise pass `--price-input-per-mtok` / `--price-output-per-mtok`. Local runs are priced at 0. |
+| `--max-cost-usd` | off | needs prices. These are built in for `claude-opus-5-6`, `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`; otherwise pass `--price-input-per-mtok` / `--price-output-per-mtok`. Local runs are priced at 0. |
 
 Every limit is enforced in code by the orchestrator. Hitting one ends the run
 cleanly: the reason is written to the audit log (`loop_terminated`), the
@@ -316,7 +316,7 @@ evidence store and the report, and the HTML report is still produced.
 | `max_tokens`, `max_cost` | the next call could not fit the remaining budget, or the reported usage crossed it. A reply that crosses the budget is never acted on. |
 | `model_failure` | non-retryable API error, or retries exhausted |
 | `model_refused` | the model declined the request (`stop_reason: refusal`). Not retried. |
-| `planner_failure` | 3 consecutive malformed replies |
+| `planner_failure` | 3 planner steps in a row failed, each from an invalid reply or an unexpected exception in the model call. An `LLMError` does not count: it ends the run at once as `model_failure` or `model_refused`. |
 | `targets_degraded` | every in-scope address was quarantined as degraded during the run; the run is closed as `targets_degraded` ([orchestrator.md](orchestrator.md#target-health)) |
 | `interrupted` | the operator stopped the run (Ctrl+C or `docker stop`); the run is closed as `interrupted` and the report says no further actions were proposed ([Stopping a run](operator-runbook.md#stopping-a-run)) |
 | `window_expired`, `window_not_open`, `operator_stop`, `gate_unusable`, `audit_failure` | as in [orchestrator.md](orchestrator.md) |
@@ -380,6 +380,9 @@ console role, with the list the run recorded when it started.
   `UNTRUSTED_TOOL_OUTPUT`. **Findings about the client's systems are sent to the
   provider** and handled under the provider's data-retention terms. Raw tool
   output is not sent; it stays local as evidence.
+- Claude Opus 5.6 needs 30-day data retention on the API
+  organization or workspace, unless Anthropic has approved an exemption; without it
+  the API answers HTTP 400.
 - List a provider other than `local` in `planner.allowed_providers` only when
   the engagement's authorization allows third-party processing.
 - Refusal fallbacks are not used: only the configured model ever answers. If it
@@ -544,7 +547,7 @@ A `--planner fixed` report has no Planner section.
 
 ## Model choice
 
-- Hosted default: `claude-opus-5-5`.
+- Hosted default: `claude-opus-5-6`.
 - Local dev default: an ~8B instruct model with strong tool calling,
   quantized Q4/Q5, for example `llama3.1:8b-instruct-q5_K_M` on Ollama, with
   `--context-tokens 8192`. Larger contexts need more VRAM; whatever you pass

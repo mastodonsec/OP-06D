@@ -5,13 +5,40 @@ An AI-driven security validation tool. A fixed recon plan or an LLM planner choo
 reconnaissance actions and drives real security tools against **authorized** targets, with every action forced through a
 hard guardrail layer, and produces a client-grade report.
 
-**OP-06D runs reconnaissance with nmap, httpx, ffuf and nuclei, driven by a fixed or an LLM planner,
-and is validated against the pinned tools in an isolated lab.** Authorized use only:
+**OP-06D runs reconnaissance with nmap, httpx, ffuf and nuclei, and optionally OpenVAS, driven by a
+fixed or an LLM planner, and is validated against the pinned tools in an isolated lab. A read-only web
+UI shows the runs, and its AI chat answers questions about them.** Authorized use only:
 run it only against systems you own or hold signed authorization to test.
 
 ---
 
-## ⚠️ Authorized use only
+## Contents
+
+- [Authorized use only](#authorized-use-only)
+- [What it is](#what-it-is)
+- [Prerequisites](#prerequisites)
+  - [Knowledge](#knowledge)
+  - [Skills](#skills)
+  - [For the optional LLM planner and AI chat](#for-the-optional-llm-planner-and-ai-chat)
+  - [Who it's not for](#who-its-not-for)
+- [Architecture](#architecture)
+  - [The guardrail gate](#the-guardrail-gate)
+- [Requirements](#requirements)
+- [Install](#install)
+- [What's in the box](#whats-in-the-box)
+- [Where to run OP-06D](#where-to-run-op-06d)
+- [Usage](#usage)
+  - [Engagement file](#engagement-file)
+- [Limitations](#limitations)
+- [Demo](#demo)
+- [For contributors](#for-contributors)
+- [The lab](#the-lab)
+- [Project layout](#project-layout)
+- [License](#license)
+
+---
+
+## Authorized use only
 
 OP-06D runs reconnaissance tooling against networks and applications. Run it **only**
 against systems you own or have **explicit, written authorization** to test.
@@ -66,17 +93,19 @@ replace one, and it isn't a one-click scanner. To use it well you need:
 - git and Python ([`uv`](https://github.com/astral-sh/uv)), to run the lab or work on
   OP-06D.
 
-### For the optional LLM planner
+### For the optional LLM planner and AI chat
 
-- With the hosted model (Anthropic's API), scan results are sent to the model provider.
-  Understand that, the API key and the cost before you use it on client work.
+- Any provider that is not local (Anthropic, or another service set in a model profile)
+  receives scan results or findings. The engagement file must list it for each role that
+  uses it: `planner.allowed_providers` for the planner, `console.allowed_providers` for
+  the chat. Understand that, the API key and the cost before you use it on client work.
 - With a local model: running a local model server (Ollama, llama.cpp or another
   OpenAI-compatible server), ideally on a machine with a GPU.
 
 ### Who it's not for
 
-- Anyone expecting point-and-click results, a graphical interface, or a report that's
-  ready to hand to a client without review.
+- Anyone expecting point-and-click results, or a report that's ready to hand to a client
+  without review. Runs are started and approved on the command line; the web UI only reads.
 
 ## Architecture
 
@@ -84,7 +113,7 @@ replace one, and it isn't a one-click scanner. To use it well you need:
 Operator + scope file
         │
         ▼
-Orchestrator (LLM loop)         plan → act → observe → repeat
+Planner (fixed or LLM)          fixed: a set plan · LLM: plan → act → observe → repeat
         │
         ▼
    ┌───────────┐
@@ -93,11 +122,14 @@ Orchestrator (LLM loop)         plan → act → observe → repeat
         │
         ▼
 Tool layer (nmap, httpx, ffuf, nuclei)  argv only, no shell; rate-limited; risk-classified
+           (OpenVAS, optional)          over its own socket; no rate cap, so the client must authorize it
         │
         ▼
      Targets  (authorized scope only)
 
         └──────────────▶  Evidence store  ──▶  Report (client deliverable)
+                                │
+                                └──────────▶  Web UI and AI chat (read-only)
 ```
 
 ### The guardrail gate
@@ -272,11 +304,18 @@ outbound scanning.
 
 ## Usage
 
-OP-06D is driven by a single declarative **engagement file** and two commands:
-`op06d plan` shows what the engagement would do and sends nothing, and `op06d run`
-does it. `op06d run` always shows the same preview first and sends nothing until you
-answer RUN NOW. `op06d preflight` and `op06d postflight` run the checks before and
-after a run, in a fixed order, and stop at the first one that is not PASS. The engagement file *is* the authorization boundary — it names the authorized
+OP-06D is driven by a single declarative **engagement file** and these commands, in order:
+
+1. `op06d plan` shows what the engagement would do and sends nothing.
+2. `op06d preflight` runs the checks before a run and stops at the first one that is not PASS.
+3. `op06d run` does it. It always shows the same preview as `plan` first and sends nothing
+   until you answer RUN NOW.
+4. `op06d postflight` runs the checks after the run and stops at the first one that is not PASS.
+
+Or use the host launcher, one Python file that does the checks and the run in order. Then
+`op06d web` shows the results in the browser.
+
+The engagement file *is* the authorization boundary — it names the authorized
 targets, the rate cap, and the window, and the gate enforces exactly what it says. For a
 live engagement, follow the [operator runbook](docs/operator-runbook.md) from start to end.
 
