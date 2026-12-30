@@ -29,7 +29,7 @@ wheels = [
 
 [[package]]
 name = "anthropic"
-version = "2.21.0"
+version = "2.25.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -39,11 +39,12 @@ dependencies = [
     { name = "opentelemetry-api" },
     { name = "pydantic" },
     { name = "sniffio" },
+    { name = "truststore", marker = "sys_platform == 'darwin' or sys_platform == 'win32'" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/94/4d/63250f0ed6aba89f294a62e4a3eca4ee34f62084df32ee28a00b205bebbb/anthropic-2.21.0.tar.gz", hash = "sha256:13c152a918a0e6fb42a0561fa47864634e1a27c5e0a35edcc8de14bba2379f1a", size = 2380705, upload-time = "2026-12-14T20:12:57.645Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/31/94/a4b57d2f5cf40b4c63b06320da3e382cd7c663b1ebcbdc572916ee46b5cb/anthropic-2.25.0.tar.gz", hash = "sha256:9e0c638dd9a94676220197762e23d85757c2e176e58100b8a3d46d1e99dcd6b5", size = 2526677, upload-time = "2026-12-22T18:34:01.62Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/26/ec5a102f16b570b997202f4089c94316a1b72efe0c03761d53c344a95b20/anthropic-2.21.0-py3-none-any.whl", hash = "sha256:dff2d185e8cf2bf31088b2ab5b40db4273ddb4df69b411e48dfd691efd50ca80", size = 3148563, upload-time = "2026-12-14T20:12:56.18Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/8a/7ac63290666f8aaa5899d4dee6e89cf8d75076160d3c593a8af5c31b89f7/anthropic-2.25.0-py3-none-any.whl", hash = "sha256:59470fb899e8312fccb0b63314d97787f8b5ac2b2298cf4c8c21afd29a010f2e", size = 3326000, upload-time = "2026-12-22T18:33:59.467Z" },
 ]
 
 [[package]]
@@ -1096,7 +1097,7 @@ requires-dist = [
     { name = "jinja2", marker = "extra == 'web'", specifier = ">=3.1" },
     { name = "pydantic", specifier = ">=2.5" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7" },
-    { name = "python-gvm", marker = "extra == 'openvas'", specifier = "==27.11.0" },
+    { name = "python-gvm", marker = "extra == 'openvas'", specifier = "==27.12.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.32" },
     { name = "weasyprint", marker = "extra == 'report-pdf'" },
@@ -1478,16 +1479,16 @@ wheels = [
 
 [[package]]
 name = "python-gvm"
-version = "27.11.0"
+version = "27.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx", extra = ["http2"] },
     { name = "lxml" },
     { name = "paramiko" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e9/2b/3a668c71ff465c922fb2163d042c926aae494fd24936fa741af2be50bc07/python_gvm-27.11.0.tar.gz", hash = "sha256:a4c4f2e2169fad6ec405d6a052125379e60870fb35f8750f6e89e992d8f6eee9", size = 438028, upload-time = "2026-12-04T08:05:11.127Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/26/dc/5df96526df60d7786f0405cefbc6e0c3468721eadb9e883f9a4dd9d796b9/python_gvm-27.12.0.tar.gz", hash = "sha256:ee5dd62927f9967c0ffa17e3e5bad5f4d037fa40862eed3d8a5b439785a96725", size = 442507, upload-time = "2026-12-17T15:44:26.84Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/11/48/78e601c1f39f446a7c6b5c27d058fc242aebf6ea8506716e5cf39c06ea2f/python_gvm-27.11.0-py3-none-any.whl", hash = "sha256:ffa33342202402e776c379e5051856d32d11fc5df21fa3206477fde8905d0052", size = 200493, upload-time = "2026-12-04T08:05:09.827Z" },
+    { url = "https://files.pythonhosted.org/packages/10/c7/b59e6a3052cc1dc8d7394a136583b66eb08c289bdb17502bba1beede8b61/python_gvm-27.12.0-py3-none-any.whl", hash = "sha256:b59a70789a0c2cbf0507603115e46e7e0ee06ee8fbfb5865d95f9f7ca502f44d", size = 202490, upload-time = "2026-12-17T15:44:25.756Z" },
 ]
 
 [[package]]

@@ -134,7 +134,7 @@ OP06D_LAB=1 uv run pytest -m lab --basetemp .pytest-tmp tests/integration/test_l
 |---|---|---|
 | OWASP Juice Shop | 20.3.0 | image digest `sha256:42843723a7bf4246aa5d63c324978b17ef296ac78434aeddd34c427bfb5853f4` |
 | DVWA | `vulnerables/web-dvwa` (unmaintained; no version number) | image digest `sha256:dae203fe11646a86937bf04db0079adef295f426da68a92b40e3b181f337daa7` |
-| Scanner base image | `debian:bookworm-slim` | digest `sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e` |
+| Scanner base image | `debian:bookworm-slim` | digest `sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c` |
 | **nmap** | **7.93+dfsg1-1** (Debian bookworm package) | exact apt version in the repository `Dockerfile` |
 | **httpx** (ProjectDiscovery) | **v1.13.1** | release zip per architecture, sha256 amd64 `04c90929d8b20afec1ba859036beb86277cefa91e48adeff770137c9b37a9866`, arm64 `b31b6dab655705187cd739423125726f569286dbe11f320483e3352fa1a54e91` (from the release's `httpx_1.13.1_checksums.txt`) |
 | **ffuf** | **v2.3.0** | release tarball per architecture, sha256 amd64 `b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb`, arm64 `e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8` (from the release's `ffuf_2.3.0_checksums.txt`) |
@@ -144,7 +144,7 @@ OP06D_LAB=1 uv run pytest -m lab --basetemp .pytest-tmp tests/integration/test_l
 | Python packages (inside the scanner) | OP-06D's dependencies (incl. anthropic 2.8.0, weasyprint 70.0), plus pytest in the lab stage | `docker/requirements.txt`, `docker/requirements-lab.txt` (hash-pinned, exported from `uv.lock`) |
 | Greenbone compose file (OpenVAS, Step 13b only) | greenbone/docs `src/_static/compose.yaml`, unmodified | commit `938a54a5bdb5603fa2c9bd18d62b3d54190b7111`, sha256 `5b5117a7c200491de13bc7b79c97dc858c016c51017982d8f1de7ca077c1a868`, checked by `lab/greenbone/fetch_compose.py` |
 | Greenbone feed data images (Step 13b only) | vulnerability-tests, notus-data, scap-data, cert-bund-data, dfn-cert-data, data-objects, report-formats, gpg-data | not pinned in the repository: each host freezes the digests it pulled into the git-ignored `lab/greenbone/feed-pin.local.yaml` with `lab/greenbone/freeze_feed.py` (lab/README.md, 9b); the feed versions gvmd reports go into each report's Methodology |
-| python-gvm (OpenVAS's GMP client) | 27.11.0 | the `openvas` extra in `pyproject.toml`, hash-pinned in `docker/requirements.txt` |
+| python-gvm (OpenVAS's GMP client) | 27.12.0 | the `openvas` extra in `pyproject.toml`, hash-pinned in `docker/requirements.txt` |
 | Model relay image (model-relay overlay only) | alpine 3.24.4, HAProxy 3.4.7, iptables 1.8.13, socat 1.8.1.3 | digest in `lab/relay/Dockerfile`; package versions recorded in `/opt/relay-versions.txt` |
 
 The `latest` tag is not used anywhere. Step 5 records what is actually installed.
