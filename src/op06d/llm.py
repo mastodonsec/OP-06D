@@ -49,11 +49,12 @@ ANTHROPIC_ENDPOINT = "https://api.anthropic.com"
 # The SDK adds this variable's headers to every request, and no argument turns that off.
 ANTHROPIC_HEADERS_ENV = "ANTHROPIC_CUSTOM_HEADERS"
 
-DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
+DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6"
 DEFAULT_LOCAL_MODEL = "llama3.1:8b-instruct-q5_K_M"
 DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:11434"
 
 ANTHROPIC_PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
+    "claude-opus-5-6": (4.0, 20.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.10, 0.50),

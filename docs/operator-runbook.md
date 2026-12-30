@@ -337,7 +337,9 @@ and, for the LLM planner, in the model's instructions.
 Without the block only the local provider may plan. Listing `anthropic`, or the host
 name of another model service, lets that provider's model plan, and then the engagement ID, objective, scope lists, window, rate
 cap and every sanitized tool finding (open ports, banners, nuclei matches) leave the
-host for the model provider, under its data-retention terms. List it only when the
+host for the model provider, under its data-retention terms. Claude Opus 5.6 needs 30-day data retention on the API
+organization or workspace, unless Anthropic has approved an exemption; without it
+the API answers HTTP 400. List a provider only when the
 authorization allows that third-party processing. A `console:` block holds the same list
 for the [chat of `op06d web`](#ask-about-a-run), and is independent of this one. It is
 fixed when the run starts, so decide it before the run.
@@ -1706,8 +1708,9 @@ status and the counts of executed, denied, declined and failed actions and of fi
 The status is one of:
 
 - `completed`: the run finished: the fixed planner ran its plan, or the LLM planner
-  met its objective or reached a run limit (`--max-iterations`, `--max-actions`,
-  `--max-wall-clock`, `--max-tokens`, `--max-cost-usd`);
+  met its objective, reached a run limit (`--max-iterations`, `--max-actions`,
+  `--max-wall-clock`, `--max-tokens`, `--max-cost-usd`) or was told to stop
+  (`operator_stop`);
 - `incomplete`: an LLM planner run that ended before its objective for another reason:
   the window (`window_expired`, `window_not_open`, `window_ending`), the model
   (`model_failure`, `model_refused`, `planner_failure`), the gate (`gate_unusable`) or

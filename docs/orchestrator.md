@@ -153,7 +153,7 @@ observations are replaced by a one-line elision; the opening message is kept.
 | `window_ending` | less than 60 s are left before the window end for another action |
 | `operator_stop` | the injected `stop()` returns true (or raises) |
 | `max_iterations` | cap reached |
-| `planner_failure` | `max_planner_failures` (default 3) consecutive LLM errors or invalid replies |
+| `planner_failure` | `max_planner_failures` (default 3) planner steps in a row failed, each from an invalid reply or an unexpected exception in the model call. An `LLMError` does not count: it ends the run at once as `model_failure` or `model_refused` |
 | `gate_unusable` | window/rate config unusable or clock failure |
 | `audit_failure` | an audit record could not be written |
 | `max_actions` | `RunLimits.max_actions` tool invocations reached |

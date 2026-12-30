@@ -669,7 +669,7 @@ def test_a_cost_cap_needs_prices_unless_local(tmp_path, capsys):
     assert cli.main(["plan", "--engagement", eng, *options(tmp_path, p=priced), *cap]) == 0
     assert cli.main(["plan", "--engagement", eng, *options(tmp_path, p=LOCAL), *cap]) == 0
     # a model that shares a built-in price's name, somewhere else, has no known price
-    named = {**CLOUD, "model": "claude-opus-5-5"}
+    named = {**CLOUD, "model": "claude-opus-5-6"}
     assert cli.main(["plan", "--engagement", eng, *options(tmp_path, p=named), *cap]) == 2
 
 

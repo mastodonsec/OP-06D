@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import pytest
 
 from op06d.llm import (
+    ANTHROPIC_PRICES_PER_MTOK,
+    DEFAULT_ANTHROPIC_MODEL,
     AnthropicLLM,
     LLMConfigError,
     LLMRefused,
@@ -300,12 +302,12 @@ def test_local_failure_carries_the_http_status():
 
 def test_anthropic_call_shape_and_usage_without_refusal_fallbacks():
     client, msgs = _client([_resp('{"type":"done","summary":"s"}')])
-    llm = AnthropicLLM("claude-opus-5-5", client=client, environ={}, retry=NO_SLEEP)
+    llm = AnthropicLLM("claude-opus-5-6", client=client, environ={}, retry=NO_SLEEP)
     out = llm.complete("SYS", [{"role": "assistant", "content": "x"}, {"role": "user", "content": "y"},
                                {"role": "user", "content": "z"}])
     assert out == '{"type":"done","summary":"s"}'
     kw = msgs.kwargs[0]
-    assert kw["model"] == "claude-opus-5-5" and kw["system"] == "SYS"
+    assert kw["model"] == "claude-opus-5-6" and kw["system"] == "SYS"
     assert "fallbacks" not in kw and "betas" not in kw
     assert kw["max_tokens"] == 16_000
     roles = [m["role"] for m in kw["messages"]]
@@ -372,9 +374,14 @@ def test_anthropic_endpoint_cannot_be_overridden():
 def test_settings_defaults_per_provider():
     a = LLMSettings("anthropic").resolved()
     loc = LLMSettings("local").resolved()
-    assert (a.model, a.endpoint_class, a.timeout) == ("claude-opus-5-5", "hosted", 120.0)
+    assert (a.model, a.endpoint_class, a.timeout) == ("claude-opus-5-6", "hosted", 120.0)
     assert (loc.endpoint, loc.endpoint_class, loc.timeout) == ("http://127.0.0.1:11434", "local", 300.0)
     assert loc.context_tokens == 8_192
+
+
+def test_the_default_model_has_a_built_in_price():
+    price_in, price_out = ANTHROPIC_PRICES_PER_MTOK[DEFAULT_ANTHROPIC_MODEL]
+    assert LLMSettings("anthropic").resolved().model == DEFAULT_ANTHROPIC_MODEL and 0 < price_in < price_out
 
 
 @pytest.mark.parametrize("kw", [dict(context_tokens=100), dict(max_output_tokens=9000, context_tokens=8192),
