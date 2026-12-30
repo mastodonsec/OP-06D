@@ -12,7 +12,7 @@
 {% endif %}
 {% if findings %}
 <div class="scroll"><table class="expandable">
-  <thead><tr><th class="toggle-col"><span class="sr">Details</span></th><th>Severity</th><th>Title</th><th>Type</th><th>Target</th><th>Tool</th></tr></thead>
+  <thead><tr><th class="toggle-col"><span class="sr">Details</span></th><th>Severity{{ ui.help("findings.severity", "Severity") }}</th><th>Title</th><th>Type{{ ui.help("findings.type", "Type", "type", findings|map(attribute="category")) }}</th><th>Target</th><th>Tool{{ ui.help("findings.tool", "Tool") }}</th></tr></thead>
   <tbody>
   {% for f in findings %}
   <tr class="row" data-row>

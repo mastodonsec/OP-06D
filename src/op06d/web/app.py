@@ -33,6 +33,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from op06d import __version__, console as chat, reader, report_process
+from op06d.web import help as help_texts
 
 HERE = Path(__file__).resolve().parent
 COOKIE = "op06d_web"
@@ -101,6 +102,21 @@ def status_label(run: reader.RunSummary) -> str:
     return ACTIVE_LABELS.get(run.active or "", run.status.replace("_", " ").capitalize())
 
 
+def status_key(run: reader.RunSummary) -> str:
+    """The status as ``help`` names it: what ``status_label`` says in words."""
+    return {None: run.status, reader.ACTIVE: "running"}.get(run.active, run.active)
+
+
+def help_label(value: str | None, group: str) -> str:
+    """A value of a ``help`` group as the pages write it."""
+    if value is None:
+        return "Any other value"
+    if group == "status":
+        labels = {**ACTIVE_LABELS, "running": ACTIVE_LABELS[reader.ACTIVE]}
+        return labels.get(value, value.replace("_", " ").capitalize())
+    return (value.upper() if group == "risk" else value).replace("_", " ")
+
+
 def status_tone(run: reader.RunSummary) -> str:
     """The colour class of a status; the label always says the same in words."""
     if run.active is not None:
@@ -143,8 +159,10 @@ def _templates() -> Environment:
     env = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, undefined=StrictUndefined,
                       trim_blocks=True, lstrip_blocks=True)
     env.filters.update(when=when, duration=duration, status_label=status_label, status_tone=status_tone,
-                       severity=severity_of, type=type_of, target=target, web_link=is_web_link, pretty=pretty, visible=chat.visible)
-    env.globals.update(version=__version__, severities=SEVERITIES, htmx=HTMX)
+                       severity=severity_of, type=type_of, target=target, web_link=is_web_link, pretty=pretty, visible=chat.visible,
+                       status_key=status_key, help_label=help_label)
+    env.globals.update(help_text=help_texts.text, help_key=help_texts.key, help_values=help_texts.values,
+                       version=__version__, severities=SEVERITIES, htmx=HTMX)
     return env
 
 
@@ -239,21 +257,29 @@ def _severity_total(runs: Iterable[reader.RunSummary]) -> dict[str, int]:
 
 
 def _add_chat(app: FastAPI, console: chat.Console, *, session: str, folder: Callable[[int], str],
-              page: Callable[..., HTMLResponse], panel: Callable[..., dict[str, Any] | None]) -> None:
+              page: Callable[..., HTMLResponse], panel: Callable[..., dict[str, Any] | None],
+              refuses: Callable[[reader.RunDetail], bool]) -> None:
     """The chat's routes: a question, and what has come of it so far."""
+
+    def whole_panel(number: int, run_id: str, status: int = 200, notice: str = "", draft: str = "") -> Response:
+        try:
+            refused = refuses(reader.get_run(folder(number), run_id))
+        except reader.ReadError:
+            refused = False  # not known: the panel then warns that a question may be sent
+        return page("chat.html", status, chat=panel(number, run_id, notice, draft, refused))
 
     @app.post("/runs/{number}/{run_id}/chat")
     async def ask(request: Request, number: int, run_id: str) -> Response:
         form = await _form(request, CHAT_BYTES)
         if form is None:
-            return page("chat.html", 413, chat=panel(number, run_id, "The question is too long."))
+            return await run_in_threadpool(whole_panel, number, run_id, 413, "The question is too long.")
         text = (form.get("command") or form.get("question") or [""])[0]
         try:
             await run_in_threadpool(console.ask, session, folder(number), run_id, text)
         except chat.ConsoleError as exc:
             status = 409 if isinstance(exc, chat.Busy) else 400
-            return page("chat.html", status, chat=panel(number, run_id, str(exc), text))
-        return page("chat.html", chat=panel(number, run_id))
+            return await run_in_threadpool(whole_panel, number, run_id, status, str(exc), text)
+        return await run_in_threadpool(whole_panel, number, run_id)
 
     def turn_page(name: str, number: int, run_id: str, turn: int) -> Response:
         found = console.turn(session, folder(number), run_id, turn)
@@ -293,13 +319,19 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
             raise reader.NotFound("no such output folder")
         return folders[number]
 
-    def panel(number: int, run_id: str, notice: str = "", draft: str = "") -> dict[str, Any] | None:
+    def panel(number: int, run_id: str, notice: str = "", draft: str = "",
+              refused: bool = False) -> dict[str, Any] | None:
         """What the chat's templates need; None without a chat."""
         if console is None:
             return None
         return {"base": f"/runs/{number}/{quote(run_id, safe='')}/chat", "identity": console.identity,
                 "turns": console.turns(session, folder(number), run_id)[::-1], "notice": notice, "draft": draft,
-                "max_chars": chat.MAX_QUESTION_CHARS}
+                "refused": refused, "max_chars": chat.MAX_QUESTION_CHARS}
+
+    def refuses(detail: reader.RunDetail) -> bool:
+        """Whether the run's record keeps its data from the chat's provider."""
+        return (console is not None
+                and chat.policy_refusal(console.identity.provider, detail.console_providers) is not None)
 
     @app.exception_handler(reader.NotFound)
     def _not_found(request: Request, exc: reader.NotFound) -> Response:
@@ -359,7 +391,8 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
                        key=lambda f: (SEVERITIES.index(severity_of(f.severity)), f.title, target(f)))
         return page("findings.html", number=number, detail=detail, run=detail.summary, tab="findings",
                     findings=shown, chosen=chosen, totals=_severity_total([detail.summary]),
-                    left_out=len(detail.findings) - len(findings), chat=panel(number, run_id))
+                    left_out=len(detail.findings) - len(findings),
+                    chat=panel(number, run_id, refused=refuses(detail)))
 
     @app.get("/runs/{number}/{run_id}/actions")
     def actions_page(number: int, run_id: str) -> Response:
@@ -367,7 +400,8 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
         decisions = {d.action_id: d for d in detail.gate_decisions}
         return page("actions.html", number=number, detail=detail, run=detail.summary, tab="actions",
                     actions=[(a, decisions[a.action_id]) for a in detail.actions],
-                    totals=_severity_total([detail.summary]), chat=panel(number, run_id))
+                    totals=_severity_total([detail.summary]),
+                    chat=panel(number, run_id, refused=refuses(detail)))
 
     @app.get("/runs/{number}/{run_id}/report")
     def report(number: int, run_id: str) -> Response:
@@ -376,7 +410,7 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
                                           "Content-Security-Policy": REPORT_CSP})
 
     if console is not None:
-        _add_chat(app, console, session=session, folder=folder, page=page, panel=panel)
+        _add_chat(app, console, session=session, folder=folder, page=page, panel=panel, refuses=refuses)
 
     app.add_middleware(Guard, hosts=allowed_hosts(host), session=session, chat=console is not None)
     return app

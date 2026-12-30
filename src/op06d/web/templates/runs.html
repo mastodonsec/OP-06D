@@ -8,19 +8,19 @@
 {% endfor %}
 <section class="cards" aria-label="Counts">
   {{ ui.card("Runs", runs|length) }}
-  {{ ui.card("Active", active, "live", (unconfirmed ~ " not confirmed") if unconfirmed else "") }}
+  {{ ui.card("Active", active, "live", (unconfirmed ~ " not confirmed") if unconfirmed else "", "runs.active") }}
   {% for name in severities %}{{ ui.card(name|capitalize, totals[name], "sev-line-" ~ name) }}{% endfor %}
 </section>
 <section class="card table-card">
   <h2>All runs</h2>
   {% if runs %}
   <div class="scroll"><table>
-    <thead><tr><th>Engagement</th><th>Run</th><th>Started (UTC)</th><th>Duration</th><th>Status</th><th>Planner</th><th>Findings</th></tr></thead>
+    <thead><tr><th>Engagement{{ ui.help("runs.engagement", "Engagement") }}</th><th>Run</th><th>Started (UTC)</th><th>Duration</th><th>Status{{ ui.help("runs.status", "Status", "status", runs|map("status_key")) }}</th><th>Planner{{ ui.help("runs.planner", "Planner") }}</th><th>Findings{{ ui.help("runs.findings", "Findings") }}</th></tr></thead>
     <tbody>
     {% for run in runs %}
     <tr>
       <td><a class="strong" href="/runs/{{ numbers[run.out] }}/{{ run.run_id|urlencode }}">{{ run.engagement }}</a>
-        {% if folders|length > 1 %}<div class="muted small">{{ run.out }}</div>{% endif %}</td>
+        <div class="muted small wrap">{{ run.out }}</div></td>
       <td class="mono"><a href="/runs/{{ numbers[run.out] }}/{{ run.run_id|urlencode }}" title="{{ run.run_id }}">{{ run.run_id[:8] }}</a></td>
       <td class="nowrap">{{ run.started_at|when }}</td>
       <td class="nowrap">{{ run|duration }}</td>

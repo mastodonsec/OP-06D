@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import http.client
 import json
 import os
@@ -22,11 +23,15 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("jinja2")
 
-from op06d import reader, writer_lock  # noqa: E402
+from op06d import evidence_read, reader, writer_lock  # noqa: E402
 from op06d.cli import build_parser, main  # noqa: E402
 from op06d.engagement import load_engagement  # noqa: E402
 from op06d.evidence import EvidenceStore  # noqa: E402
+from op06d.normalize import Category  # noqa: E402
+from op06d.orchestrator import Termination  # noqa: E402
+from op06d.tools import Outcome, Risk  # noqa: E402
 from op06d.web import app as web  # noqa: E402
+from op06d.web import help as help_texts  # noqa: E402
 from op06d.web import server  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,7 +142,14 @@ def contents(folder: Path) -> dict[str, tuple[int, str]]:
 
 # --- what the pages show ---------------------------------------------------------------------
 
+def without_help(page: str) -> str:
+    """The page without its "?" buttons and their texts."""
+    return re.sub(r'<span class="help">.*?</button><span class="help-text".*?</span></span>(?!\s*<span class="help-value")',
+                  "", page, flags=re.S)
+
+
 def count(page: str, label: str) -> str:
+    page = without_help(page)
     return re.search(rf'count-label">{label}</div>\s*<div class="count-value">(\d+)<', page)[1]
 
 
@@ -151,11 +163,12 @@ def test_the_runs_page_counts_and_lists_every_run_and_shows_a_folder_it_cannot_r
     assert (count(page.text, "Runs"), count(page.text, "Active"), count(page.text, "Critical")) == ("2", "0", "2")
     assert f'href="/runs/0/{run_id}"' in page.text and 'href="/runs/2/' in page.text
     for text in (ENG.engagement, "Completed", "llm", "m-1", "critical 1", "low 1"):
-        assert text in page.text
+        assert text in without_help(page.text)
     assert page.text.count("could not be read") == 2
 
 
 def tile(page: str, label: str) -> str:
+    page = without_help(page)
     return re.search(rf'<div class="card count ([^"]*)">\s*<div class="count-label">{label}</div>', page)[1]
 
 
@@ -172,7 +185,7 @@ def test_a_tile_has_its_severity_class_and_a_zero_count_the_muted_one(tmp_path):
 def test_the_run_page_lists_findings_most_severe_first_and_filters(tmp_path):
     run_id = finished(tmp_path / "out")
     browser = logged_in(tmp_path / "out")
-    page = browser.get(f"/runs/0/{run_id}").text
+    page = without_help(browser.get(f"/runs/0/{run_id}").text)
     assert page.index("Critical thing") < page.index("Low thing") < page.index("Info thing")
     for text in ("Completed", "local", "m-1", "objective_met", "app.example.com:443/tcp", "nuclei", "What it is.",
                  "at /admin", "vulnerability", "open port"):
@@ -185,7 +198,7 @@ def test_the_run_page_lists_findings_most_severe_first_and_filters(tmp_path):
 
 def test_the_actions_tab_shows_the_gate_decision_and_the_outcome(tmp_path):
     run_id = finished(tmp_path / "out")
-    page = logged_in(tmp_path / "out").get(f"/runs/0/{run_id}/actions").text
+    page = without_help(logged_in(tmp_path / "out").get(f"/runs/0/{run_id}/actions").text)
     for text in ("Allowed", "in scope and in the window", "executed", "192.0.2.10", "active recon"):
         assert text in page
 
@@ -206,6 +219,110 @@ def test_what_does_not_exist_is_not_found(tmp_path):
     for url in ("/nothing", "/runs/0/no-such-run", f"/runs/1/{run_id}", f"/runs/-1/{run_id}", f"/runs/x/{run_id}",
                 "/runs/0/no-such-run/report", "/docs", "/openapi.json", "/static/app.py", "/static/../app.py"):
         assert browser.get(url).status == 404, url
+
+
+def test_the_output_folder_is_shown_under_the_engagement(tmp_path):
+    finished(tmp_path / "only")
+    assert f'<div class="muted small wrap">{tmp_path / "only"}</div>' in logged_in(tmp_path / "only").get("/").text
+
+
+# --- the help texts --------------------------------------------------------------------------
+
+def helps(page: str) -> dict[str, str]:
+    """The "?" buttons of a page: label -> its text as the browser shows it. Each is checked to be linked to its text."""
+    found = {}
+    for controls, described, label, tip, body in re.findall(
+            r'<button type="button" class="help-button" popovertarget="([^"]+)" aria-describedby="([^"]+)" '
+            r'aria-label="Help: ([^"]+)"><span aria-hidden="true">\?</span></button>'
+            r'<span class="help-text" id="([^"]+)" role="tooltip" popover>(.*?)</span></span>', page, flags=re.S):
+        assert controls == described == tip and page.count(f'id="{tip}"') == 1
+        found[html.unescape(label)] = html.unescape(re.sub(r"<[^>]+>", "", body))
+    assert len(found) == page.count('class="help-button"')
+    return found
+
+
+def test_every_help_key_used_exists_and_every_key_is_used():
+    source = "".join(t.read_text(encoding="utf-8") for t in (web.HERE / "templates").iterdir())
+    used = {k for k in re.findall(r'"([a-z_]+\.[a-z_]+)"', source) if not k.endswith(".html")}
+    groups = set(re.findall(r'help_key\("(\w+)"', source)) | set(re.findall(r'ui\.help\("[^"]+", "[^"]+", "(\w+)"', source))
+    of_groups = {k for k in help_texts.TEXTS if k.split(".")[0] in groups}
+    assert groups == {"status", "termination", "type", "risk", "outcome"}
+    assert used | of_groups | {help_texts.UNKNOWN} == set(help_texts.TEXTS)
+    for words in help_texts.TEXTS.values():
+        assert words not in source and words.endswith(".") and len(words) < 260
+    with pytest.raises(KeyError):
+        help_texts.text("runs.nothing")
+
+
+def test_every_value_the_code_can_store_has_a_text():
+    statuses = {v for k, v in vars(evidence_read).items() if k.startswith("STATUS_")}
+    for group, known in {
+        "status": statuses | {reader.NOT_ACTIVE, reader.UNCONFIRMED}, "termination": {t.value for t in Termination} | {"none"},
+        "type": {c.value for c in Category}, "risk": {r.name.lower() for r in Risk}, "outcome": {o.value for o in Outcome},
+    }.items():
+        assert {value for value, _ in help_texts.values(group)} == known, group
+    assert help_texts.key("risk", "INTRUSIVE") == "risk.intrusive"
+    for value in ("new_thing", "", "x.y"):
+        assert help_texts.key("type", value) == help_texts.UNKNOWN
+
+
+def test_the_pages_explain_their_fields(tmp_path):
+    run_id = finished(tmp_path / "out")
+    browser = logged_in(tmp_path / "out")
+    runs, run, actions = (helps(browser.get(url).text) for url in ("/", f"/runs/0/{run_id}", f"/runs/0/{run_id}/actions"))
+    assert set(runs) == {"Active", "Engagement", "Status", "Planner", "Findings"}
+    facts = {"Status", "Planner", "Provider", "Model", "Planner ended", "Findings", "Actions run"}
+    assert set(run) == facts | {"Severity", "Type", "Tool"}
+    assert set(actions) == facts | {"Step", "Risk", "Gate decision", "Outcome"}
+    # A run's page explains the value it shows; a column header explains each value.
+    assert run["Status"] == help_texts.TEXTS["status.completed"]
+    assert run["Planner ended"] == help_texts.TEXTS["termination.objective_met"]
+    for label in ("Running", "Running (not confirmed)", "Not active, needs closing", "Completed", "Targets degraded"):
+        assert f" {label}: " in runs["Status"]
+    assert " open port: " in run["Type"] and " ACTIVE RECON: " in actions["Risk"]
+    assert "Any other value" not in runs["Status"] + run["Type"] + actions["Risk"] + actions["Outcome"]
+
+
+@pytest.mark.parametrize("state, key", [("held", "running"), ("free", "not_active"), ("unknown", "unconfirmed")])
+def test_a_run_that_is_not_closed_explains_the_status_shown(tmp_path, monkeypatch, state, key):
+    run_id = start(make_store(tmp_path / "out"))
+    monkeypatch.setattr(writer_lock, "probe", lambda out: writer_lock.LockState(
+        state, {"command": "op06d run", "run_id": run_id}))
+    page = logged_in(tmp_path / "out").get(f"/runs/0/{run_id}").text
+    assert helps(page)["Status"] == help_texts.TEXTS[f"status.{key}"]
+    assert ("op06d runs --db" in without_help(page)) is (key == "not_active")  # the notice stays on the page
+
+
+def test_an_unknown_value_gets_the_generic_text(tmp_path):
+    store = make_store(tmp_path / "out")
+    run_id = start(store)
+    add_finding(store, run_id, 1, "Odd", "low", category="new_kind")
+    store.record_planner(run_id, {"planner": "llm", "termination": EVIL})
+    store.finish_run(run_id, status="paused")
+    with store._write() as conn:
+        conn.execute("UPDATE actions SET risk='NEW_RISK', outcome='new_outcome'")
+    browser = logged_in(tmp_path / "out")
+    unknown = help_texts.TEXTS[help_texts.UNKNOWN]
+    runs, run, actions = (helps(browser.get(url).text) for url in ("/", f"/runs/0/{run_id}", f"/runs/0/{run_id}/actions"))
+    assert run["Status"] == run["Planner ended"] == unknown
+    for words in (runs["Status"], run["Type"], actions["Risk"], actions["Outcome"]):
+        assert words.endswith(f"Any other value: {unknown}")
+
+
+def test_the_help_texts_are_escaped(tmp_path, monkeypatch):
+    run_id = finished(tmp_path / "out")
+    for key in help_texts.TEXTS:
+        monkeypatch.setitem(help_texts.TEXTS, key, EVIL)
+    browser = logged_in(tmp_path / "out")
+    for url in ("/", f"/runs/0/{run_id}", f"/runs/0/{run_id}/actions"):
+        page = browser.get(url).text
+        assert "&lt;script&gt;alert(1)" in page and "<script>alert" not in page
+
+
+def test_the_runbook_explains_the_statuses_in_the_same_words():
+    runbook = (ROOT / "docs" / "operator-runbook.md").read_text(encoding="utf-8")
+    for value, words in help_texts.values("status"):
+        assert f"| {web.help_label(value, 'status')} | {words} |" in runbook
 
 
 # --- who may see them ------------------------------------------------------------------------
@@ -354,7 +471,7 @@ def test_a_held_lock_is_running_and_a_killed_run_needs_closing(tmp_path):
     state = writer_lock.probe(out).state
     assert state == (writer_lock.FREE if can_tell(out) else writer_lock.UNKNOWN)
     for url in ("/", f"/runs/0/{run_id}"):
-        page = browser.get(url).text
+        page = without_help(browser.get(url).text)
         assert ("Not active, needs closing" if can_tell(out) else "Running (not confirmed)") in page
 
 

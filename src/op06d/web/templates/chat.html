@@ -2,9 +2,11 @@
 <section class="card chat" id="chat" aria-label="Ask about this run">
   <div class="chat-head">
     <h2>Ask about this run</h2>
-    <p class="muted small">{{ chat.identity.provider }} · {{ chat.identity.model }} · {{ chat.identity.endpoint }}</p>
+    <p class="muted small">{{ chat.identity.provider }} · {{ chat.identity.model }} · {{ chat.identity.endpoint }}{{ ui.help("chat.model", "the chat's model") }}</p>
   </div>
-  {% if not chat.identity.local %}
+  {% if chat.refused %}
+  <div class="notice" role="note"><strong>Not allowed for this run.</strong> This run does not allow the provider {{ chat.identity.provider }}, so nothing is sent to it. The four commands still work and show OP-06D's own records.</div>
+  {% elif not chat.identity.local %}
   <div class="notice" role="note"><strong>Not local.</strong> The model runs at {{ chat.identity.endpoint }}: every question sends this client's findings and other records of the run there.</div>
   {% endif %}
   {# Two forms: Enter in the question must not press a command's button. #}
