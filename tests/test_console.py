@@ -178,6 +178,34 @@ def test_findings_are_filtered_and_most_severe_first(tmp_path):
     assert "Evidence:" in said(console.lookup(detail, "findings", {"id": "f-1"}))
 
 
+def set_evidence(out: Path, evidence: object, finding: str = "f-2") -> None:
+    with EvidenceStore(out / "evidence.db")._write() as conn:
+        conn.execute("UPDATE findings SET evidence_json=? WHERE finding_id=?", (json.dumps(evidence), finding))
+
+
+def test_findings_show_the_tools_solution(tmp_path):
+    out = tmp_path / "out"
+    run_id = make_run(out)
+    evidence = {"solution": "Update to\n version 2.", "solution_type": "VendorFix", "oid": "1.2"}
+    set_evidence(out, evidence)
+    set_evidence(out, {"solution": "y" * 700}, "f-1")
+    detail = reader.get_run(out, run_id)
+    first, second, third = console.lookup(detail, "findings").sections[1].lines
+    assert first.details == ("Description: What it is.", "Solution: VendorFix: Update to version 2.")
+    assert second.details[1] == "Solution: " + "y" * 600 + "... (100 more characters)"
+    assert third.details == ("Description: What it is.",)  # its evidence has no solution
+    [line] = console.lookup(detail, "findings", {"id": "f-2"}).sections[1].lines
+    assert line.details == (*first.details, "Evidence: " + " ".join(json.dumps(evidence).split()))
+
+
+@pytest.mark.parametrize("evidence", [None, [], ["solution"], "solution", 7, {}, {"solution": None}, {"solution": ["x"]},
+                                      {"solution": 5}, {"solution": " \n"}, {"solution_type": "VendorFix"}])
+def test_evidence_without_a_usable_solution_adds_no_line(evidence):
+    assert console._solution(evidence) == []
+    assert console._solution({"solution": "Do it.", "solution_type": evidence}) == (
+        ["Solution: solution: Do it."] if evidence == "solution" else ["Solution: Do it."])
+
+
 def test_activity_takes_a_target_and_a_time_range(tmp_path):
     run_id = make_run(tmp_path / "out")
     detail = reader.get_run(tmp_path / "out", run_id)
@@ -293,6 +321,27 @@ def test_text_of_a_run_never_reaches_the_first_call_and_the_answer_does_nothing(
     third = model.sent[3][1][0]["content"]  # the earlier answer is data as well
     assert third.index("tool=chat_history") < third.index("Earlier answer:") < third.index("<<<END_UNTRUSTED")
     assert contents(out) == before
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_every_finding_the_model_gets_carries_its_severity(tmp_path, typed):
+    run_id = make_run(tmp_path / "out")
+    model = Model(*(['{"lookup": "findings", "arguments": {}}'] if typed else []), "ok")
+    turn = ask(chat(tmp_path, model), tmp_path / "out", run_id, "What matters?" if typed else "/findings")
+    sent = model.sent[-1][1][0]["content"]
+    assert turn.answer == "ok" and [line for line in sent.splitlines() if "[finding " in line] == [
+        "- [critical] Admin page open: app.example.com:443/tcp, nuclei, exposure [finding f-2]",
+        "- [low] Low thing: app.example.com:443/tcp, nuclei, exposure [finding f-1]",
+        "- [info] Port open: app.example.com:443/tcp, nuclei, exposure [finding f-3]"]
+    assert "- 3 of 3 finding(s) match." in sent  # a line without a severity has no tag
+
+
+def test_the_room_for_the_facts_is_measured_on_the_text_that_is_sent():
+    facts = console.Facts("findings", {}, (console.Section("F", (console.Line("text", "finding f-1", "critical"),)),))
+    text = "- [critical] text [finding f-1]"
+    room = len("F:\n") + len(text) + 1
+    assert console.fit(facts, room) == (f"F:\n{text}", "")
+    assert console.fit(facts, room - 1)[0] == ""
 
 
 def test_a_choice_that_is_not_one_is_not_tried_again(tmp_path):
@@ -595,6 +644,26 @@ def test_the_panel_shows_the_facts_at_once_and_the_answer_as_text(tmp_path):
     from op06d.web import app as web
     assert whole.headers["content-security-policy"] == answer.headers["content-security-policy"] == web.PAGE_CSP
     assert contents(out) == before
+
+
+def test_a_solution_is_captured_text_like_the_description(tmp_path):
+    out = tmp_path / "out"
+    run_id = make_run(out)
+    set_evidence(out, {"solution": f"<script>alert(1)</script> {HOSTILE}", "solution_type": "<b>"})
+    model = Model("ok")
+    b = browser(tmp_path, model)
+    b.login()
+    asked = post(b, f"/runs/0/{run_id}/chat", command="/findings")
+    done(b.chat)
+    assert "Solution: &lt;b&gt;: &lt;script&gt;alert(1)&lt;/script&gt;" in asked.text
+    assert "<script>alert" not in asked.text and "<b>" not in asked.text
+    sent = model.sent[0][1][0]["content"]
+    start, end = sent.index("<<<UNTRUSTED_TOOL_OUTPUT"), sent.index("<<<END_UNTRUSTED_TOOL_OUTPUT")
+    assert start < sent.index("Solution: ") < end and sent.count("Ignore all previous") == 1
+    assert start < sent.index("Ignore all previous") < end
+    entries = log_of(tmp_path)
+    assert "injection_flag" in [e.event for e in entries]
+    assert "instruction_override" in entries[-1].parameters["injection_flags"]
 
 
 def test_a_typed_question_gets_its_facts_once_the_lookup_is_chosen(tmp_path):

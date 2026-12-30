@@ -16,8 +16,9 @@
 <span class="status tone-{{ run|status_tone }}"><span class="dot" aria-hidden="true"></span>{{ run|status_label }}</span>
 {%- endmacro %}
 
+{# ``class`` colours a tile; a count of 0 is muted instead. #}
 {% macro card(label, value, class="", note="") -%}
-<div class="card count {{ class }}">
+<div class="card count {{ "muted" if class and not value else class }}">
   <div class="count-label">{{ label }}</div>
   <div class="count-value">{{ value }}</div>
   {% if note %}<div class="count-note">{{ note }}</div>{% endif %}

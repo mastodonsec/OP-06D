@@ -2186,7 +2186,7 @@ Use the four buttons, or type a command with arguments:
 |---|---|
 | `/sitrep` | status, time elapsed, the end of the window, actions done, findings by severity and the last actions |
 | `/debrief` | for a run that has ended: its outcome, counts, findings by severity and what was not completed |
-| `/findings` | the findings, most severe first; filter with `severity=`, `target=`, `tool=` or `id=`. With `id=` it shows the evidence too |
+| `/findings` | the findings, most severe first; filter with `severity=`, `target=`, `tool=` or `id=`. Each one has the tool's own solution when the tool gives one. With `id=` it shows the evidence too |
 | `/activity` | what was run, when, on what and with which outcome; filter with `target=`, `since=` and `until=`, as `HH:MM` on the day the run started or `YYYY-MM-DDTHH:MM`, in UTC |
 
 The sitrep, the debrief and the activity always list every refused, declined, stopped and
@@ -2203,6 +2203,8 @@ Limits:
 
 - The explanation can be wrong or incomplete, and text in a finding can try to steer the
   model. Rely on the facts above it, and on the report.
+- A fix the model suggests for a finding without a `Solution:` line is general practice, not
+  something the tool reported. Check it before you use it.
 - It answers about the open run only, from what is stored at that moment. Ask again to see
   what a running scan did since.
 - One question at a time for the whole server. A second one is refused until the first is

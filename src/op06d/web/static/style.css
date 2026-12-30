@@ -47,16 +47,16 @@ main { display: grid; gap: 20px; padding: 24px 28px 40px; }
 
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; }
-.count { padding: 14px 18px; border-top: 3px solid var(--border); }
+.count { padding: 14px 18px; border-top: 5px solid var(--tile, var(--border)); }
 .count-label { color: var(--muted); font-size: 13px; }
-.count-value { font-size: 28px; font-weight: 700; line-height: 1.25; }
+.count-value { color: var(--tile, inherit); font-size: 28px; font-weight: 700; line-height: 1.25; }
 .count-note { color: var(--muted); font-size: 12.5px; }
-.count.live { border-top-color: var(--good); }
-.sev-line-critical { border-top-color: var(--critical); }
-.sev-line-high { border-top-color: var(--high); }
-.sev-line-medium { border-top-color: var(--medium); }
-.sev-line-low { border-top-color: var(--low); }
-.sev-line-info { border-top-color: var(--info); }
+.count.live { --tile: var(--good); }
+.sev-line-critical { --tile: var(--critical); }
+.sev-line-high { --tile: var(--high); }
+.sev-line-medium { --tile: var(--medium); }
+.sev-line-low { --tile: var(--low); }
+.sev-line-info { --tile: var(--info); }
 
 .badges { display: flex; flex-wrap: wrap; gap: 5px; }
 .badge { display: inline-block; padding: 1px 9px; border-radius: 999px; color: var(--page); font-size: 12.5px;
