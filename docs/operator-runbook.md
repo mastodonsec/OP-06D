@@ -1706,8 +1706,9 @@ status and the counts of executed, denied, declined and failed actions and of fi
 The status is one of:
 
 - `completed`: the run finished: the fixed planner ran its plan, or the LLM planner
-  met its objective or reached a run limit (`--max-iterations`, `--max-actions`,
-  `--max-wall-clock`, `--max-tokens`, `--max-cost-usd`);
+  met its objective, reached a run limit (`--max-iterations`, `--max-actions`,
+  `--max-wall-clock`, `--max-tokens`, `--max-cost-usd`) or was told to stop
+  (`operator_stop`);
 - `incomplete`: an LLM planner run that ended before its objective for another reason:
   the window (`window_expired`, `window_not_open`, `window_ending`), the model
   (`model_failure`, `model_refused`, `planner_failure`), the gate (`gate_unusable`) or

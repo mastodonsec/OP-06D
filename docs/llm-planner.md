@@ -316,7 +316,7 @@ evidence store and the report, and the HTML report is still produced.
 | `max_tokens`, `max_cost` | the next call could not fit the remaining budget, or the reported usage crossed it. A reply that crosses the budget is never acted on. |
 | `model_failure` | non-retryable API error, or retries exhausted |
 | `model_refused` | the model declined the request (`stop_reason: refusal`). Not retried. |
-| `planner_failure` | 3 consecutive malformed replies |
+| `planner_failure` | 3 planner steps in a row failed, each from an invalid reply or an unexpected exception in the model call. An `LLMError` does not count: it ends the run at once as `model_failure` or `model_refused`. |
 | `targets_degraded` | every in-scope address was quarantined as degraded during the run; the run is closed as `targets_degraded` ([orchestrator.md](orchestrator.md#target-health)) |
 | `interrupted` | the operator stopped the run (Ctrl+C or `docker stop`); the run is closed as `interrupted` and the report says no further actions were proposed ([Stopping a run](operator-runbook.md#stopping-a-run)) |
 | `window_expired`, `window_not_open`, `operator_stop`, `gate_unusable`, `audit_failure` | as in [orchestrator.md](orchestrator.md) |
