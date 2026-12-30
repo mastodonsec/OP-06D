@@ -339,7 +339,8 @@ name of another model service, lets that provider's model plan, and then the eng
 cap and every sanitized tool finding (open ports, banners, nuclei matches) leave the
 host for the model provider, under its data-retention terms. List it only when the
 authorization allows that third-party processing. A `console:` block holds the same list
-for the console role, and is independent of this one.
+for the [chat of `op06d web`](#ask-about-a-run), and is independent of this one. It is
+fixed when the run starts, so decide it before the run.
 
 **`tool_options.openvas`** and **`tool_credentials.openvas`** enable OpenVAS
 (Greenbone) for this engagement ([openvas-tool.md](openvas-tool.md)). Leave both out
@@ -1480,7 +1481,7 @@ The events, in the order a run writes them:
 | `event` | Written when |
 |---|---|
 | `log_opened` | the run starts: the authorization, scope, intensity and objective in force |
-| `run_started` | the run exists in the evidence store: `run_id` and planner |
+| `run_started` | the run exists in the evidence store: `run_id`, planner and `console_allowed_providers`, the providers the [chat](#ask-about-a-run) may use for this run |
 | `dns_pinned` | a hostname is resolved, once per hostname: `resolved_ips` |
 | `address_group` | fixed planner: one per `scope` line |
 | `planner_config` | LLM planner: role, profile name, provider, model, endpoint host, format and limits; never the key or where it is read from |
@@ -2150,6 +2151,78 @@ ssh -L 8706:127.0.0.1:8706 <user>@<scanning host>
 
 A request that names the server by any other name than `127.0.0.1`, `localhost`, `[::1]` or
 the `--host` address is refused with `Unknown host.`
+
+### Ask about a run
+
+With three more options, a run's page has the panel **Ask about this run**. OP-06D prints
+the facts from its own records, and a model explains them below, in a block marked
+`AI-written: check it against the facts above`. The chat only reads: it cannot start,
+stop, approve or change anything.
+
+```
+op06d web --out out --model-profiles model-profiles.yaml --console-profile local-ollama --chat-log chat-log
+```
+
+- `--model-profiles` and `--console-profile` choose the model from a
+  [model profiles file](llm-planner.md#model-profiles).
+- `--chat-log` is a folder for the chat's own log. It must be apart from every `--out`
+  folder: not the same, not inside one and not around one. One `op06d web` at a time uses it.
+
+Give all three or none: some of them alone is an error with exit status 2. The start then
+prints the model, its endpoint and its provider as well.
+
+**A provider other than `local` receives the client's findings.** Each question sends it
+the records that answer the question: findings, targets, actions and errors, and a
+finding's evidence when it is asked for by id. `op06d web` prints a warning at the start and the panel shows `Not local.` Use one
+only when the authorization allows that third-party processing. A run's data goes only to
+the providers its engagement file listed in `console.allowed_providers` when the run
+started; without that list, and for a run that has no record of it, only to `local`. The
+policy is fixed when a run starts: changing the engagement file later counts for new runs only.
+A refused question says so, and nothing is sent.
+
+Use the four buttons, or type a command with arguments:
+
+| Command | Shows |
+|---|---|
+| `/sitrep` | status, time elapsed, the end of the window, actions done, findings by severity and the last actions |
+| `/debrief` | for a run that has ended: its outcome, counts, findings by severity and what was not completed |
+| `/findings` | the findings, most severe first; filter with `severity=`, `target=`, `tool=` or `id=`. With `id=` it shows the evidence too |
+| `/activity` | what was run, when, on what and with which outcome; filter with `target=`, `since=` and `until=`, as `HH:MM` on the day the run started or `YYYY-MM-DDTHH:MM`, in UTC |
+
+The sitrep, the debrief and the activity always list every refused, declined, stopped and
+failed action and every target health event of the whole run, whatever the model writes.
+Each line names its audit entry or finding id. Counts are those of the run's page: findings
+collected while their target was degraded are left out, and a line says how many.
+
+You can also type a question of up to 1000 characters. The model first picks one of the
+four commands from your messages alone, without seeing anything of the run; OP-06D checks
+the choice, runs it and shows the facts; then the model explains them. If no command fits,
+the panel asks you to use one.
+
+Limits:
+
+- The explanation can be wrong or incomplete, and text in a finding can try to steer the
+  model. Rely on the facts above it, and on the report.
+- It answers about the open run only, from what is stored at that moment. Ask again to see
+  what a running scan did since.
+- One question at a time for the whole server. A second one is refused until the first is
+  answered; the pages keep working meanwhile.
+- If the model fails or does not answer in time, the facts stay and one line gives the reason.
+- If the facts do not fit the model's context, the least severe findings are left out first,
+  and the panel says how much the model did not get. The facts on the page are complete, up
+  to 300 lines per list.
+- The panel keeps the last questions in memory until `op06d web` stops.
+
+The chat log is one hash-chained file per engagement, `chat-log/audit/<engagement>.audit.jsonl`.
+It holds each question, the command and its arguments, the provider, model and endpoint host,
+the tokens, the SHA-256 of what was sent, the answer and any injection flag, with secrets
+removed. If it cannot be written, nothing is sent to the model. It is for the operator only:
+nothing of the chat goes into the report or the `out` folder. Keep it as confidential as the
+findings. Check it as you check a run's log:
+
+```
+op06d audit verify --out chat-log --engagement <id>
+```
 
 ### The launch checks after a run: op06d postflight
 

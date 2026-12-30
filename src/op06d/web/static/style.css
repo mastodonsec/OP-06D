@@ -117,6 +117,26 @@ tbody tr:hover { background: #263244; }
 .evidence dd { margin: 0; }
 .evidence pre { max-height: 360px; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+.chat { display: grid; gap: 14px; padding: 16px 20px; }
+.chat-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 20px; }
+.chat h2 { font-size: 16px; }
+.commands { display: flex; flex-wrap: wrap; gap: 8px; }
+.question { display: flex; gap: 8px; }
+.question input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--page); color: var(--text); font: inherit; }
+.turns { display: grid; gap: 14px; max-height: 70vh; overflow-y: auto; }
+.turn { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px;
+  background: #18212f; }
+.turn h3 { font-size: 15px; }
+.record { overflow-wrap: anywhere; }
+.record h4 { margin: 10px 0 4px; color: var(--muted); font-size: 13px; }
+.record ul { margin: 0; padding-left: 18px; font-size: 14px; }
+.ref { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.answer:empty { display: none; }
+.ai-label { margin-bottom: 6px; color: var(--medium); font-size: 13px; font-weight: 600; }
+.answer .pre { padding-left: 12px; border-left: 3px solid var(--medium); }
+.working { color: var(--muted); font-style: italic; }
+
 .login { display: grid; place-items: center; min-height: 100vh; background: linear-gradient(135deg, #111827, #581c87); }
 .login main { justify-items: center; width: min(380px, 92vw); padding: 32px; }
 .login form { display: grid; gap: 10px; width: 100%; }

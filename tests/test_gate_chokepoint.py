@@ -6,8 +6,8 @@ Static (AST) checks over every module in ``src/op06d/``, subpackages included:
 1. layout - ``src/op06d`` is flat except for the ``plugins`` subpackage, whose
    modules are tool modules, and the ``web`` subpackage (the web UI), whose
    modules are ordinary ones that import only the read API;
-2. process creation - only the tool layer (and the egress gateway and probe,
-   in their own containers) may start a process;
+2. process creation - only the tool layer (the egress gateway and probe,
+   in their own containers, and the web UI's report process) may start a process;
    aliased imports, attribute access, dynamic imports and third-party
    process launchers are all detected;
 3. network use - only a tool's ``run`` (and private helpers reachable only
@@ -60,9 +60,9 @@ FIXTURES = Path(__file__).parent / "fixtures" / "chokepoint"
 WRAPPER_LAYER = frozenset({"tools.py", "nmap_tool.py", "nuclei_tool.py"})
 PLUGIN_PACKAGE = "plugins"
 # The web UI: ordinary modules, under every rule below, that reach OP-06D only through
-# WEB_MAY_IMPORT: the read API, report building and the version.
+# WEB_MAY_IMPORT: the read API, the report (built in another process), the chat and the version.
 WEB_PACKAGE = "web"
-WEB_MAY_IMPORT = frozenset({"op06d.reader", "op06d.run_report", "op06d.__version__"})
+WEB_MAY_IMPORT = frozenset({"op06d.reader", "op06d.report_process", "op06d.console", "op06d.__version__"})
 CONCRETE_WRAPPER_MODULES = ("nmap_tool", "nuclei_tool")
 CONCRETE_WRAPPER_CLASSES = frozenset({"NmapTool", "NucleiTool"})
 
@@ -93,6 +93,9 @@ SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     # The OpenVAS egress gateway (op06d egress-gateway) runs nft in its own
     # container, never in an OP-06D run, and reaches no target.
     "egress_service.py": {"_run_command": frozenset({"run", "TimeoutExpired"})},
+    # The web UI's process loads no tool code, and a report's wording comes from the
+    # plugins: python -m op06d.run_report builds it, with a fixed argument list. It starts no tool.
+    "report_process.py": {"report_html": frozenset({"run", "PIPE", "DEVNULL", "TimeoutExpired"})},
     # The host launcher runs on the Docker host, never in an OP-06D run (no
     # module imports it: tests/test_host_launcher.py). It starts docker and
     # lab/check_isolation.py, with argument lists, in three methods.
@@ -105,6 +108,8 @@ SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
 }
 # Modules outside the tool layer in SUBPROCESS_USE_ALLOWLIST: the egress services.
 EGRESS_SERVICE_MODULES = frozenset({"egress_service.py"})
+# The web UI's report builder.
+REPORT_PROCESS_MODULES = frozenset({"report_process.py"})
 # The file op06d launcher prints for the Docker host.
 HOST_MODULES = frozenset({"host_launcher.py"})
 # What a plugin module may use from subprocess, anywhere in the module: it
@@ -1293,7 +1298,8 @@ def test_only_the_wrapper_layer_can_start_a_process():
 
 def test_process_allowlists_are_not_stale():
     modules = src_modules()
-    assert set(SUBPROCESS_USE_ALLOWLIST) == WRAPPER_LAYER | EGRESS_SERVICE_MODULES | HOST_MODULES
+    assert set(SUBPROCESS_USE_ALLOWLIST) == (WRAPPER_LAYER | EGRESS_SERVICE_MODULES | HOST_MODULES
+                                             | REPORT_PROCESS_MODULES)
     for filename, scopes in SUBPROCESS_USE_ALLOWLIST.items():
         attrs = {
             (n._scope, n.attr) for n in ast.walk(modules[filename])
@@ -1557,11 +1563,11 @@ def test_the_web_ui_reaches_op06d_only_through_the_read_api():
     modules = src_modules()
     assert {"web/__init__.py", "web/app.py", "web/server.py"} <= set(modules)
     assert not web_import_problems(modules)
-    # Nothing of a run is reachable from the read API either, and only the CLI starts the web UI.
+    # Nothing of a run is reachable from the read API either, and only op06d web starts the web UI.
     assert "tools.py" not in module_level_imports(modules, "reader.py")
     users = {name for name, tree in modules.items() for node in ast.walk(tree)
              if any(f"{t}.".startswith(f"op06d.{WEB_PACKAGE}.") for t in _op06d_names(node, name))}
-    assert {u for u in users if not u.startswith(f"{WEB_PACKAGE}/")} == {"cli.py"}
+    assert {u for u in users if not u.startswith(f"{WEB_PACKAGE}/")} == {"web_command.py"}
 
 
 @pytest.mark.parametrize("line", [
@@ -1572,6 +1578,110 @@ def test_the_web_import_check_catches_a_direct_import(tmp_path, line):
     (tmp_path / "web").mkdir()
     (tmp_path / "web" / "app.py").write_text(f"def f():\n    {line}\n", encoding="utf-8")
     assert web_import_problems(src_modules(tmp_path))
+
+
+# The web UI's process: what it starts from, the web package and the chat.
+WEB_PROCESS_MODULES = ("entry.py", "web_command.py", "console.py", "report_process.py")
+WEB_PROCESS_FORBIDDEN = READ_SIDE_FORBIDDEN | {"gate.py", "toolplugin.py", "remote.py", "evidence.py", "cli.py",
+                                               "report.py", REPORT_READ_MODULE}
+
+
+def web_process_problems(modules: dict[str, ast.Module]) -> list[str]:
+    """What the web UI's process would load of the tools, at any depth, or name of the toolbox."""
+    out: list[str] = []
+    for name in [*(m for m in WEB_PROCESS_MODULES if m in modules),
+                 *(m for m in modules if m.startswith(f"{WEB_PACKAGE}/"))]:
+        loaded = module_level_imports(modules, name)
+        for node in ast.walk(modules[name]):  # and what a function of its own imports
+            for module in imported_modules(node, name) if isinstance(node, (ast.Import, ast.ImportFrom)) else ():
+                path = module.removeprefix("op06d.").replace(".", "/") + ".py"
+                if module.startswith("op06d.") and path in modules and (name, path) != ("entry.py", "cli.py"):
+                    loaded |= module_level_imports(modules, path)
+        out += [f"{name} loads {m}" for m in sorted(loaded) if m in WEB_PROCESS_FORBIDDEN or is_plugin_module(m)]
+        out += [f"{name} names {n}" for n in sorted(names_used(modules[name]) & TOOLBOX_NAMES)]
+    return out
+
+
+def test_the_web_process_and_the_chat_load_no_tool_code_at_any_depth():
+    modules = src_modules()
+    assert set(WEB_PROCESS_MODULES) <= set(modules)
+    assert not web_process_problems(modules)
+    # entry.py reaches op06d.cli for every other command, and only after it has turned op06d web away.
+    main = next(n for n in modules["entry.py"].body if isinstance(n, ast.FunctionDef))
+    kinds = [type(n).__name__ for n in main.body]
+    assert kinds.index("If") < kinds.index("ImportFrom") and isinstance(main.body[kinds.index("If")].body[-1], ast.Return)
+    assert "op06d.entry:main" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("line", [
+    "from op06d.gate import Gate", "from op06d import tools", "from op06d.plugins import nmap", "import op06d.registry",
+    "from op06d.evidence import EvidenceStore", "from op06d.helper import x",
+])
+def test_the_web_process_check_catches_tool_code(tmp_path, line):
+    for name in ("gate", "tools", "registry", "evidence"):
+        (tmp_path / f"{name}.py").write_text("", encoding="utf-8")
+    (tmp_path / "plugins").mkdir()
+    (tmp_path / "plugins" / "nmap.py").write_text("", encoding="utf-8")
+    (tmp_path / "helper.py").write_text("from op06d import tools\n", encoding="utf-8")
+    for text in (line, f"def f():\n    {line}"):
+        (tmp_path / "console.py").write_text(text + "\n", encoding="utf-8")
+        assert web_process_problems(src_modules(tmp_path)), text
+    (tmp_path / "console.py").write_text("GatedToolbox\n", encoding="utf-8")
+    assert web_process_problems(src_modules(tmp_path)) == ["console.py names GatedToolbox"]
+
+
+def test_the_chat_reads_a_run_only_through_the_read_api():
+    taken = {t for node in ast.walk(src_modules()["console.py"]) for t in _op06d_names(node, "console.py")}
+    assert taken == {"op06d.reader", "op06d.writer_lock", "op06d.audit", "op06d.llm", "op06d.model_profiles",
+                     "op06d.providers", "op06d.redaction", "op06d.sanitize"}
+    assert "sqlite3" not in names_used(src_modules()["console.py"])
+
+
+WEB_PROCESS_RUN = """
+import sys, threading, time
+from pathlib import Path
+from op06d import entry, console
+from op06d.web import server
+out, run_id, profiles, log = sys.argv[1:]
+class Model:
+    last_usage = None
+    def complete(self, system, messages): return "text"
+def serve(outs, *, host, port, console):
+    console._build = lambda settings, reply: Model()
+    turn = console.ask("s", outs[0], run_id, "/activity")
+    while turn.state != "done": time.sleep(.01)
+    assert turn.answer == "text", turn.note
+    from op06d.report_process import report_html
+    assert b"<html" in report_html(outs[0], run_id)
+    return 0
+server.serve = serve
+code = entry.main(["web", "--out", out, "--model-profiles", profiles, "--console-profile", "p", "--chat-log", log])
+bad = [m for m in sys.modules if m.startswith("op06d.") and m.split(".")[1] in (
+    "tools", "registry", "orchestrator", "gate", "plugins", "toolplugin", "remote", "cli", "evidence", "nmap_tool",
+    "nuclei_tool")]
+print(code, bad)
+"""
+
+
+def test_the_running_web_process_has_loaded_no_tool_code(tmp_path):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("jinja2")
+    import os
+    import subprocess
+    import sys
+
+    from op06d.engagement import load_engagement
+    from op06d.evidence import EvidenceStore
+    (tmp_path / "out").mkdir()
+    store = EvidenceStore(tmp_path / "out" / "evidence.db")
+    run_id = store.start_run(load_engagement(ROOT / "examples" / "engagement.yaml"))
+    store.finish_run(run_id, status="completed")
+    profiles = tmp_path / "profiles.yaml"
+    profiles.write_text("profiles:\n  p: {format: ollama, base_url: 'http://127.0.0.1:9', model: m}\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, "-c", WEB_PROCESS_RUN, str(tmp_path / "out"), run_id, str(profiles),
+                           str(tmp_path / "log")], env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                          capture_output=True, text=True, timeout=120)
+    assert (done.returncode, done.stdout.strip()) == (0, "0 []"), done.stderr
 
 
 def test_a_web_server_anywhere_else_is_a_network_use(tmp_path):

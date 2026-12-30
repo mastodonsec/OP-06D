@@ -34,8 +34,9 @@ Docker, stamped with this version; ``op06d launch-info`` prints the facts
 about an engagement file it asks for (``op06d.launch_info``). This module
 never imports the launcher: it reads the file.
 
-The console entry point (``pyproject.toml``: ``op06d = "op06d.cli:main"``)
-is ``main()`` below.
+The console entry point (``pyproject.toml``: ``op06d = "op06d.entry:main"``)
+starts ``op06d web`` itself (``op06d.web_command``), so the web UI's process
+never loads this module, and passes every other command to ``main()`` below.
 
 **Gate is the only door.** Every action here goes through
 ``GatedToolbox.execute`` - never a tool directly. ``--planner fixed`` (the
@@ -60,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from op06d import __version__, children, reader, remote, writer_lock
+from op06d import __version__, children, reader, remote, web_command, writer_lock
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
 from op06d.approval import Asked, ConsoleApprover, ask, enable_line_editing
 from op06d.audit import (
@@ -661,7 +662,9 @@ def run_engagement(
         if egress is not None:
             egress.bind(record=log.record, store=lambda record: store.record_egress(run_id, record))
         try:
-            log.record(EVENT_RUN_STARTED, parameters={"run_id": run_id, "planner": planner_mode},
+            log.record(EVENT_RUN_STARTED, parameters={
+                           "run_id": run_id, "planner": planner_mode,
+                           "console_allowed_providers": list(eng.allowed_providers("console"))},
                        reason=f"run {run_id} started ({planner_mode} planner)")
         except AuditError:
             pass  # the log is now unusable, so the gate refuses every action below
@@ -1869,13 +1872,6 @@ def _add_planner_options(p: argparse.ArgumentParser) -> None:
                           help="USD per million output tokens")
 
 
-def _port(text: str) -> int:
-    value = int(text)
-    if not 1 <= value <= 65535:
-        raise argparse.ArgumentTypeError("must be between 1 and 65535")
-    return value
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="op06d", description="OP-06D: the model proposes, the gate disposes.",
@@ -2048,19 +2044,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="with --close: directory for the report (default: the store's directory)")
     runs_p.set_defaults(func=_cmd_runs)
 
-    web_p = sub.add_parser(
-        "web", help="show runs, findings and reports in the browser (read-only)",
-        description="Serve a read-only web page over one or more output folders: their runs, each run's findings, "
-                    "actions and gate decisions, and its report. It writes nothing to the folders. Every start "
-                    "prints a new access code, which the page asks for. Needs the web extra.",
-    )
-    web_p.add_argument("--out", required=True, action="append", metavar="DIR",
-                       help="an output folder of op06d run; repeat it for more folders")
-    web_p.add_argument("--host", default="127.0.0.1",
-                       help="address to listen on (default 127.0.0.1, this machine only); use 0.0.0.0 only inside a "
-                            "container whose port is published on 127.0.0.1")
-    web_p.add_argument("--port", type=_port, default=8706, help="port to listen on (default 8706)")
-    web_p.set_defaults(func=_cmd_web)
+    web_p = sub.add_parser("web", help=web_command.HELP, description=web_command.DESCRIPTION)
+    web_command.add_arguments(web_p, tools_loaded=True)
+    web_p.set_defaults(func=web_command.run)
 
     audit_p = sub.add_parser(
         "audit", help="verify an engagement's audit log, or start a new segment beside a damaged one",
@@ -2107,16 +2093,6 @@ def build_parser() -> argparse.ArgumentParser:
     probe_p.set_defaults(func=_cmd_egress_probe)
 
     return parser
-
-
-def _cmd_web(args: argparse.Namespace) -> int:
-    try:
-        from op06d.web.server import serve
-    except ModuleNotFoundError as exc:
-        print(f"error: op06d web needs the web extra ({exc.name} is not installed): pip install 'op06d[web]'",
-              file=sys.stderr)
-        return 2
-    return serve(args.out, host=args.host, port=args.port)
 
 
 def _cmd_egress_gateway(args: argparse.Namespace) -> int:

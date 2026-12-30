@@ -37,6 +37,7 @@
   {% for name in severities %}{{ ui.card(name|capitalize, totals[name], "sev-line-" ~ name) }}{% endfor %}
   {{ ui.card("Actions run", run.counts.executed, "", (run.counts.denied + run.counts.declined) ~ " refused or declined") }}
 </section>
+{% if chat %}{% include "chat.html" %}{% endif %}
 <section class="card table-card">
   <div class="tabs" role="navigation" aria-label="Run">
     <a href="{{ base }}"{% if tab == "findings" %} aria-current="page"{% endif %}>Findings</a>

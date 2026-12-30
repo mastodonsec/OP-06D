@@ -447,7 +447,7 @@ def free_port() -> int:
 def started(out: Path, port: int, host: str = "127.0.0.1") -> tuple[subprocess.Popen, list[str]]:
     """op06d web in a process of its own, and the lines it printed. It listens once it has printed them."""
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1"}
-    proc = subprocess.Popen([sys.executable, "-m", "op06d.cli", "web", "--out", str(out), "--port", str(port),
+    proc = subprocess.Popen([sys.executable, "-m", "op06d.entry", "web", "--out", str(out), "--port", str(port),
                              "--host", host], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     lines = [proc.stdout.readline().rstrip("\n") for _ in range(3)]
     if not lines[0]:

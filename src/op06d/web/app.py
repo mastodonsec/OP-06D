@@ -4,10 +4,13 @@
 * Everything needs the session cookie, which the browser gets for the access
   code; only the login page and the static files do not.
 * Every request must name this server in its Host header (DNS rebinding), and
-  the one request that is not a GET is the login.
+  the only requests that are not a GET are the login and a chat question,
+  which also needs the session and this server's own Origin.
 * What a run stored is untrusted text: the templates escape all of it, and a
   strict Content-Security-Policy allows no inline script or style. The report
   is served in a sandbox of its own.
+* The chat (``op06d.console``) is there only when the server was started with
+  it. A model's text is shown as plain text, never as markup.
 """
 
 from __future__ import annotations
@@ -20,19 +23,22 @@ import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Sequence
-from urllib.parse import parse_qs, urlsplit
+from typing import Any, Callable, Iterable, Sequence
+from urllib.parse import parse_qs, quote, urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from op06d import __version__, reader, run_report
+from op06d import __version__, console as chat, reader, report_process
 
 HERE = Path(__file__).resolve().parent
 COOKIE = "op06d_web"
 LOGIN_BYTES = 1024  # the longest login form read
+CHAT_BYTES = 16 * 1024  # the longest chat form read: every character of a question may take 12 bytes
+CHAT_PATH = re.compile(r"/runs/[0-9]+/[^/]+/chat")
 
 # htmx 2.0.11, unmodified (dist/htmx.min.js of the htmx.org npm package), Zero-Clause BSD: static/htmx-LICENSE.
 HTMX = "htmx-2.0.11.min.js"
@@ -137,7 +143,7 @@ def _templates() -> Environment:
     env = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True, undefined=StrictUndefined,
                       trim_blocks=True, lstrip_blocks=True)
     env.filters.update(when=when, duration=duration, status_label=status_label, status_tone=status_tone,
-                       severity=severity_of, type=type_of, target=target, web_link=is_web_link, pretty=pretty)
+                       severity=severity_of, type=type_of, target=target, web_link=is_web_link, pretty=pretty, visible=chat.visible)
     env.globals.update(version=__version__, severities=SEVERITIES, htmx=HTMX)
     return env
 
@@ -163,23 +169,33 @@ def host_of(header: str) -> str | None:
     return (match[1] or match[2]).lower() if match else None
 
 
+def from_here(request: Request) -> bool:
+    """Whether the request has an Origin, and it is this server's own page."""
+    origins = request.headers.getlist("origin")
+    parts = urlsplit(origins[0]) if len(origins) == 1 else None
+    return parts is not None and parts.scheme in ("http", "https") and parts.netloc == request.headers["host"]
+
+
 class Guard:
     """In front of every route: the Host check, the methods, the session, and
     the security headers on every answer."""
 
-    def __init__(self, app: Any, *, hosts: frozenset[str], session: str) -> None:
-        self.app, self.hosts, self.session = app, hosts, session
+    def __init__(self, app: Any, *, hosts: frozenset[str], session: str, chat: bool = False) -> None:
+        self.app, self.hosts, self.session, self.chat = app, hosts, session, chat
 
     def _refusal(self, request: Request) -> Response | None:
         named = request.headers.getlist("host")
         if len(named) != 1 or host_of(named[0]) not in self.hosts:
             return Response("Unknown host.\n", 421, media_type="text/plain")
         path, login = request.url.path, request.url.path == "/login"
-        if request.method != "GET" and not (login and request.method == "POST"):
+        question = self.chat and request.method == "POST" and CHAT_PATH.fullmatch(path) is not None
+        if request.method != "GET" and not (login and request.method == "POST") and not question:
             return Response("Read-only.\n", 405, {"Allow": "GET"}, media_type="text/plain")
         if login or path.startswith("/static/"):
             return None
         if hmac.compare_digest(request.cookies.get(COOKIE, "").encode(), self.session.encode()):
+            if question and not from_here(request):
+                return Response("The question came from another site.\n", 403, media_type="text/plain")
             return None
         if request.headers.get("hx-request"):  # htmx follows a redirect inside the page: send the page itself
             return Response(status_code=401, headers={"HX-Redirect": "/login"})
@@ -200,11 +216,11 @@ class Guard:
         await answer(scope, receive, send_with_headers)
 
 
-async def _form(request: Request) -> dict[str, list[str]] | None:
+async def _form(request: Request, limit: int = LOGIN_BYTES) -> dict[str, list[str]] | None:
     body = b""
     async for chunk in request.stream():
         body += chunk
-        if len(body) > LOGIN_BYTES:
+        if len(body) > limit:
             return None
     try:
         return parse_qs(body.decode("ascii"))
@@ -222,8 +238,42 @@ def _severity_total(runs: Iterable[reader.RunSummary]) -> dict[str, int]:
     return total
 
 
-def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = "127.0.0.1") -> FastAPI:
-    """The web UI over ``out_dirs``. ``host`` is the address it is served on."""
+def _add_chat(app: FastAPI, console: chat.Console, *, session: str, folder: Callable[[int], str],
+              page: Callable[..., HTMLResponse], panel: Callable[..., dict[str, Any] | None]) -> None:
+    """The chat's routes: a question, and what has come of it so far."""
+
+    @app.post("/runs/{number}/{run_id}/chat")
+    async def ask(request: Request, number: int, run_id: str) -> Response:
+        form = await _form(request, CHAT_BYTES)
+        if form is None:
+            return page("chat.html", 413, chat=panel(number, run_id, "The question is too long."))
+        text = (form.get("command") or form.get("question") or [""])[0]
+        try:
+            await run_in_threadpool(console.ask, session, folder(number), run_id, text)
+        except chat.ConsoleError as exc:
+            status = 409 if isinstance(exc, chat.Busy) else 400
+            return page("chat.html", status, chat=panel(number, run_id, str(exc), text))
+        return page("chat.html", chat=panel(number, run_id))
+
+    def turn_page(name: str, number: int, run_id: str, turn: int) -> Response:
+        found = console.turn(session, folder(number), run_id, turn)
+        if found is None:
+            return HTMLResponse('<p class="hint">This question is not kept.</p>', 404)
+        return page(name, chat=panel(number, run_id), turn=found)
+
+    @app.get("/runs/{number}/{run_id}/chat/{turn}")
+    def whole_turn(number: int, run_id: str, turn: int) -> Response:
+        return turn_page("turn.html", number, run_id, turn)
+
+    @app.get("/runs/{number}/{run_id}/chat/{turn}/answer")
+    def answer_only(number: int, run_id: str, turn: int) -> Response:
+        return turn_page("answer.html", number, run_id, turn)
+
+
+def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = "127.0.0.1",
+               console: chat.Console | None = None) -> FastAPI:
+    """The web UI over ``out_dirs``. ``host`` is the address it is served on;
+    ``console`` adds the chat to a run's page."""
     folders = list(dict.fromkeys(str(out) for out in out_dirs))
     env = _templates()
     session = secrets.token_urlsafe(32)
@@ -242,6 +292,14 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
         if not 0 <= number < len(folders):
             raise reader.NotFound("no such output folder")
         return folders[number]
+
+    def panel(number: int, run_id: str, notice: str = "", draft: str = "") -> dict[str, Any] | None:
+        """What the chat's templates need; None without a chat."""
+        if console is None:
+            return None
+        return {"base": f"/runs/{number}/{quote(run_id, safe='')}/chat", "identity": console.identity,
+                "turns": console.turns(session, folder(number), run_id)[::-1], "notice": notice, "draft": draft,
+                "max_chars": chat.MAX_QUESTION_CHARS}
 
     @app.exception_handler(reader.NotFound)
     def _not_found(request: Request, exc: reader.NotFound) -> Response:
@@ -301,7 +359,7 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
                        key=lambda f: (SEVERITIES.index(severity_of(f.severity)), f.title, target(f)))
         return page("findings.html", number=number, detail=detail, run=detail.summary, tab="findings",
                     findings=shown, chosen=chosen, totals=_severity_total([detail.summary]),
-                    left_out=len(detail.findings) - len(findings))
+                    left_out=len(detail.findings) - len(findings), chat=panel(number, run_id))
 
     @app.get("/runs/{number}/{run_id}/actions")
     def actions_page(number: int, run_id: str) -> Response:
@@ -309,12 +367,16 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
         decisions = {d.action_id: d for d in detail.gate_decisions}
         return page("actions.html", number=number, detail=detail, run=detail.summary, tab="actions",
                     actions=[(a, decisions[a.action_id]) for a in detail.actions],
-                    totals=_severity_total([detail.summary]))
+                    totals=_severity_total([detail.summary]), chat=panel(number, run_id))
 
     @app.get("/runs/{number}/{run_id}/report")
     def report(number: int, run_id: str) -> Response:
-        [file] = run_report.report_files(folder(number), run_id, "html")
-        return Response(file.content, headers={"Content-Type": file.media_type, "Content-Security-Policy": REPORT_CSP})
+        content = report_process.report_html(folder(number), run_id)
+        return Response(content, headers={"Content-Type": report_process.MEDIA_TYPE,
+                                          "Content-Security-Policy": REPORT_CSP})
 
-    app.add_middleware(Guard, hosts=allowed_hosts(host), session=session)
+    if console is not None:
+        _add_chat(app, console, session=session, folder=folder, page=page, panel=panel)
+
+    app.add_middleware(Guard, hosts=allowed_hosts(host), session=session, chat=console is not None)
     return app

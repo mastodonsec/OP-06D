@@ -431,6 +431,40 @@ Open `http://127.0.0.1:8706/` and enter the access code it prints. For more fold
 each one and repeat `--out`. To use another port on your machine, change only the first
 number: `-p 127.0.0.1:9000:8706`, then open port 9000.
 
+### The chat in the container
+
+For the [chat about a run](operator-runbook.md#ask-about-a-run), add three things to the
+command above:
+
+- **A writable folder for the chat log**, apart from the output folder, which stays
+  read-only. On Linux create it first, so that it belongs to your user.
+- **The model profiles file**, read-only.
+- **The key**, if the profile has one, as an environment variable: `key: env:NAME` in the
+  profile and `-e NAME` without a value, so that the key is not in the command. A key file
+  mounted from Windows or macOS is refused.
+
+The container also needs a network that reaches the model endpoint. The default bridge
+network reaches a cloud provider. `127.0.0.1` in a profile is the container itself: for a
+model server on the Docker host, use the host's address in `base_url` and `allow_private`.
+
+```bash
+mkdir -p chat-log
+docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -p 127.0.0.1:8706:8706 \
+  -e ANTHROPIC_API_KEY \
+  -v "$PWD/out:/out:ro" \
+  -v "$PWD/chat-log:/chat-log" \
+  -v "$PWD/model-profiles.yaml:/model-profiles.yaml:ro" \
+  ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  web --out /out --host 0.0.0.0 \
+  --model-profiles /model-profiles.yaml --console-profile claude --chat-log /chat-log
+```
+
+With a provider other than `local`, as here, every question sends the client's findings to
+that provider. The run must allow it: `console.allowed_providers` is fixed when the run
+starts.
+
 From inside its container, `op06d web` cannot see whether another container still runs a
 scan, so a run recorded as `running` shows as `Running (not confirmed)`.
 

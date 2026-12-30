@@ -190,8 +190,8 @@ class EvidenceStore(EvidenceReader):
             conn.execute(
                 "INSERT INTO runs (run_id, engagement, client, signed_scope_ref, authorized_by, "
                 "window_start, window_end, scope_json, intensity_json, objective, started_at, "
-                "ended_at, status, tool_versions_json, audit_log_path, audit_log_sha256) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "ended_at, status, tool_versions_json, audit_log_path, audit_log_sha256, console_providers_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 scrub((
                     run_id, engagement.engagement, auth.client, auth.signed_scope_ref,
                     auth.authorized_by, _iso(window_start), _iso(window_end),
@@ -199,7 +199,7 @@ class EvidenceStore(EvidenceReader):
                     json.dumps(engagement.intensity.model_dump(mode="json")),
                     engagement.objective, started_at, None, "running",
                     json.dumps(tool_versions or {}), str(audit_log_path) if audit_log_path else None,
-                    None,
+                    None, json.dumps(list(engagement.allowed_providers("console"))),
                 )),
             )
         return run_id

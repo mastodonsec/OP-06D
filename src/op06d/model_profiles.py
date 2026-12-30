@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError,
 
 from op06d.engagement import CredentialError, check_credential_source, read_credential
 from op06d.providers import LOCAL, endpoint_host, is_loopback, provider_of
-from op06d.tools import TOOL_ENV_ALLOWLIST
+from op06d.tool_env import TOOL_ENV_ALLOWLIST
 
 __all__ = ["FORMATS", "ModelProfile", "ModelProfiles", "ProfileError", "load_model_profiles", "read_profile_key",
            "request_url"]

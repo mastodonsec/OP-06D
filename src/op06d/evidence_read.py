@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS runs (
     tool_versions_json  TEXT NOT NULL,
     audit_log_path      TEXT,
     audit_log_sha256    TEXT,
-    audit_segments_json TEXT
+    audit_segments_json TEXT,
+    console_providers_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS actions (
@@ -250,6 +251,7 @@ _UPGRADE_COLUMNS = (
     ("actions", "gate_seq", "INTEGER"),
     ("actions", "executed_seq", "INTEGER"),
     ("runs", "audit_segments_json", "TEXT"),
+    ("runs", "console_providers_json", "TEXT"),
 )
 
 # finding_history.kind values.
@@ -324,6 +326,9 @@ class RunRow(_Frozen):
     # A run whose entries span a recovery of the log: every segment it spans, in
     # order, as {"path", "sha256"}; empty for a run that stayed in one segment.
     audit_segments: list[dict[str, Any]] = []
+    # The engagement's allowed_providers for the console role when the run started;
+    # None for a run that recorded none.
+    console_providers: list[str] | None = None
 
 
 class ActionRow(_Frozen):
@@ -454,6 +459,12 @@ class RunCounts(_Frozen):
     findings: int = 0
 
 
+def _names(text: str | None) -> list[str] | None:
+    """A stored list of names; None when there is none or it is not one."""
+    value = _loads(text, None)
+    return value if isinstance(value, list) and all(isinstance(v, str) for v in value) else None
+
+
 def _run_row(row: sqlite3.Row) -> RunRow:
     return RunRow(
         run_id=row["run_id"], engagement=row["engagement"], client=row["client"],
@@ -465,6 +476,7 @@ def _run_row(row: sqlite3.Row) -> RunRow:
         audit_log_path=row["audit_log_path"], audit_log_sha256=row["audit_log_sha256"],
         audit_segments=[x for x in _loads(row["audit_segments_json"], []) if isinstance(x, dict)]
         if "audit_segments_json" in row.keys() else [],
+        console_providers=_names(row["console_providers_json"]) if "console_providers_json" in row.keys() else None,
     )
 
 

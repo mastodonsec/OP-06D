@@ -467,7 +467,8 @@ def test_run_id_is_printed_and_audited_before_the_first_action(tmp_path):
     events = _events(summary)
     kinds = [e.event for e in events]
     [started] = [e for e in events if e.event == "run_started"]
-    assert started.parameters == {"run_id": summary.run_id, "planner": "fixed"}
+    assert started.parameters == {"run_id": summary.run_id, "planner": "fixed",
+                                  "console_allowed_providers": ["local"]}
     assert kinds.index("run_started") < kinds.index("gate_decision")
 
 

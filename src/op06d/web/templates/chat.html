@@ -1,0 +1,27 @@
+{% import "macros.html" as ui %}
+<section class="card chat" id="chat" aria-label="Ask about this run">
+  <div class="chat-head">
+    <h2>Ask about this run</h2>
+    <p class="muted small">{{ chat.identity.provider }} · {{ chat.identity.model }} · {{ chat.identity.endpoint }}</p>
+  </div>
+  {% if not chat.identity.local %}
+  <div class="notice" role="note"><strong>Not local.</strong> The model runs at {{ chat.identity.endpoint }}: every question sends this client's findings and other records of the run there.</div>
+  {% endif %}
+  {# Two forms: Enter in the question must not press a command's button. #}
+  <form class="commands" method="post" action="{{ chat.base }}" hx-post="{{ chat.base }}" hx-target="#chat" hx-select="unset" hx-swap="outerHTML" hx-push-url="false">
+    {% for name in ("sitrep", "debrief", "findings", "activity") %}
+    <button class="button" type="submit" name="command" value="/{{ name }}">{{ name|capitalize }}</button>
+    {% endfor %}
+  </form>
+  <form class="question" method="post" action="{{ chat.base }}" hx-post="{{ chat.base }}" hx-target="#chat" hx-select="unset" hx-swap="outerHTML" hx-push-url="false">
+    <input type="text" name="question" value="{{ chat.draft }}" maxlength="{{ chat.max_chars }}" autocomplete="off" aria-label="Question or command" placeholder="Ask a question, or type /findings severity=high">
+    <button class="button primary" type="submit">Ask</button>
+  </form>
+  {% if chat.notice %}<p class="wrong" role="alert">{{ chat.notice }}</p>{% endif %}
+  {% if chat.turns %}
+  <div class="turns" aria-live="polite">
+    {% for turn in chat.turns %}{% include "turn.html" %}{% endfor %}
+  </div>
+  {% endif %}
+  <p class="muted small">Read-only: nothing here starts, stops, approves or changes anything. Every question is kept in the chat log.</p>
+</section>

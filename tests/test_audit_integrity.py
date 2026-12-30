@@ -631,7 +631,7 @@ def test_log_recovered_is_one_audit_line(tmp_path):
 
 # --- every writer takes the lock ------------------------------------------------------------------
 
-WRITERS = ["src/op06d/cli.py", "lab/scan_driver.py", "lab/steps/end_to_end.py", "lab/steps/openvas_scope.py"]
+WRITERS = ["src/op06d/cli.py", "src/op06d/console.py", "lab/scan_driver.py", "lab/steps/end_to_end.py", "lab/steps/openvas_scope.py"]
 
 
 def test_every_module_that_opens_an_audit_log_for_writing_takes_the_writer_lock():

@@ -145,6 +145,11 @@ def _escape(text: str) -> tuple[str, bool, bool]:
     return escaped, invisible, terminal
 
 
+def visible(text: str) -> str:
+    """``text`` for a person's eyes: control, bidi and invisible characters shown as escapes."""
+    return _escape(text)[0]
+
+
 def _normalize_for_matching(text: str, keep_newlines: bool = False) -> str:
     text = "".join(ch for ch in text if not _is_invisible(ord(ch)))
     text = unicodedata.normalize("NFKC", text).casefold()

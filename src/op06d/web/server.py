@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Runs the web UI on one address until Ctrl+C. The only module that serves
-HTTP; it opens no connection to anything."""
+HTTP; it opens no connection to anything (the chat's model is called by
+``op06d.llm``)."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from op06d.console import Console
 from op06d.web.app import create_app
 
 
@@ -44,6 +46,18 @@ def warning(host: str) -> str | None:
             "port on 127.0.0.1 only.")
 
 
+def chat_line(console: Console) -> str:
+    to = console.identity
+    return f"chat: {to.model} at {to.endpoint} (provider {to.provider})"
+
+
+def chat_warning(console: Console) -> str | None:
+    if console.identity.local:
+        return None
+    return (f"warning: the chat's model is not local: each question sends findings and other records of the client's "
+            f"systems to {console.identity.provider}")
+
+
 def bind_error(host: str, port: int, exc: Exception) -> str:
     if isinstance(exc, OSError) and exc.errno == errno.EADDRINUSE:
         return (f"error: port {port} on {host} is already in use: stop the other op06d web, or choose another port "
@@ -52,7 +66,7 @@ def bind_error(host: str, port: int, exc: Exception) -> str:
     return f"error: cannot listen on {host} port {port}: {reason}"
 
 
-def serve(out_dirs: Sequence[str | Path], *, host: str, port: int) -> int:
+def serve(out_dirs: Sequence[str | Path], *, host: str, port: int, console: Console | None = None) -> int:
     """Serve until Ctrl+C. The sockets listen before anything is printed, and
     uvicorn gets those same sockets. Exit code 2 when the address cannot be used."""
     import socket
@@ -60,7 +74,7 @@ def serve(out_dirs: Sequence[str | Path], *, host: str, port: int) -> int:
     import uvicorn
 
     code = secrets.token_urlsafe(24)
-    app = create_app(out_dirs, access_code=code, host=host)
+    app = create_app(out_dirs, access_code=code, host=host, console=console)
     sockets: list[socket.socket] = []
     missing: OSError | None = None
     try:
@@ -96,10 +110,10 @@ def serve(out_dirs: Sequence[str | Path], *, host: str, port: int) -> int:
             sock.close()
         print(bind_error(host, port, exc), file=sys.stderr, flush=True)
         return 2
-    said = warning(host)
-    if said:
-        print(said, file=sys.stderr, flush=True)
-    for line in startup_lines(host, port, code):
+    for said in (warning(host), chat_warning(console) if console else None):
+        if said:
+            print(said, file=sys.stderr, flush=True)
+    for line in [*startup_lines(host, port, code), *([chat_line(console)] if console else [])]:
         print(line, flush=True)
     # No access log: it would name every run looked at. No proxy headers: nothing in front is trusted.
     running = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, proxy_headers=False,

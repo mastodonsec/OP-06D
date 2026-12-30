@@ -680,6 +680,19 @@ It listens on `http://127.0.0.1:8706/` and prints an access code for that start.
 [Look at runs in the browser](docs/operator-runbook.md#look-at-runs-in-the-browser);
 for the container, see [docs/container.md](docs/container.md#the-web-ui).
 
+With a model profile and a folder for its log, a run's page also has a chat. It shows a
+sitrep, a debrief, the findings or the activity from OP-06D's own records, and a model
+explains them:
+
+```
+op06d web --out out --model-profiles model-profiles.yaml --console-profile local-ollama --chat-log chat-log
+```
+
+The chat only reads: it cannot start, stop, approve or change anything. A provider other
+than `local` receives the client's findings, so the engagement file must list it in
+`console.allowed_providers` before the run starts. See
+[Ask about a run](docs/operator-runbook.md#ask-about-a-run).
+
 To let a model propose the actions instead (through the same gate), add
 `--planner llm --llm-provider local` (or `anthropic`), or choose a model by name from a
 model profiles file with `--planner llm --model-profiles FILE --planner-profile NAME`
@@ -719,6 +732,8 @@ intensity:
 objective: "External attack surface recon"
 planner:                  # optional; without it only the local LLM provider may plan
   allowed_providers: [local]   # local, anthropic or a service's host name (not local: findings leave the host)
+console:                  # optional; the same for the chat of op06d web, fixed when the run starts
+  allowed_providers: [local]
 target_health:            # optional; stricter thresholds for a target that degrades during the run
   request_errors_min: 10
 ```
@@ -756,7 +771,7 @@ Scope rules worth knowing:
 - Before a live engagement you need a signed, authorized scope, referenced in the
   engagement file.
 - Not supported: exploitation, breach-and-attack simulation, cloud posture auditing,
-  authenticated app testing, and starting or approving a run from the web UI, which only reads.
+  authenticated app testing, and starting or approving a run from the web UI or its chat, which only read.
 
 ## Demo
 
@@ -942,9 +957,11 @@ src/op06d/
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
   cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), web (the read-only web UI), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
+  console.py             the chat about a run: its fixed lookups, the two model calls, the provider policy and the chat log; loads no tool code
   egress.py              the OpenVAS egress gateway's client: loads and clears a run's allowlist, and the egress check
   egress_service.py      the egress gateway and the egress probe (op06d egress-gateway, op06d egress-probe)
   engagement.py          engagement-file schema and loader (the authorization boundary)
+  entry.py               where the op06d command starts: op06d web without the tools, everything else in cli.py
   evidence.py            SQLite evidence store: runs, actions, findings, their history and merge groups (the writes)
   evidence_read.py       the evidence store's schema, rows and queries, and the verified private copy it is read from while a run writes
   finding_merge.json     bundled finding merge rules: same product by CPE (OpenVAS by NVT OID), version checks per product
@@ -981,6 +998,7 @@ src/op06d/
   remote.py              long-running remote tools: the remote handle, its stop workers, the scan driver and crash recovery
   registry.py            the pinned tuple of shipped tool plugins (frozen) and build_tools, which builds every tool
   report.py              client report model and Markdown rendering
+  report_process.py      builds a report in a process of its own, for the web UI
   report_render.py       self-contained HTML report, optional PDF
   resolve.py             resolve-once DNS pinning (the only place DNS lookups happen)
   run_report.py          builds a stored run's HTML and PDF report, for op06d report and frontends
@@ -990,10 +1008,12 @@ src/op06d/
   severity_mapping.py    loads and checks the severity mapping (fail closed: op06d run refuses to start without it)
   target_health.json     bundled target health thresholds: when a target that degrades during a run is quarantined, and the watchdog's cadence
   target_health.py       loads and checks the thresholds (fail closed) and reads the tools' health signals
+  tool_env.py            the environment variables a tool process may inherit
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools
   web/                   the read-only web UI (op06d web): its pages, templates and static files, with a vendored htmx
+  web_command.py         op06d web's options, and starting the web UI with or without the chat
   watchdog.py            the target health watchdog: when its rounds during a long action stop the tool
   writer_lock.py         one writer per output folder: the OS file lock on out/op06d.lock
 examples/
