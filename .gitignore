@@ -69,6 +69,9 @@ lab/captures/gmp-password
 lab/captures/engagement-openvas.now.yaml
 lab/captures/openvas/
 lab/captures/openvas-scope/
+# The name-based site run of lab/README.md (engagement copy, report, evidence, audit log) - never committed
+lab/captures/engagement-vhost.now.yaml
+lab/captures/vhost/
 
 # Unit test / coverage reports
 htmlcov/

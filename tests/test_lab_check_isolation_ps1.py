@@ -35,6 +35,7 @@ case "$STUB_MODE:$1" in
   *:compose) printf 'juice-shop
 dvwa
 redirect
+vhost
 scanner
 '; exit 0 ;;
   no-stack:network) exit 1 ;;
@@ -48,7 +49,7 @@ STUB_CMD = """@echo off
 echo %*>> "%STUB_LOG%"
 if "%STUB_MODE%"=="no-daemon" exit /b 1
 if "%1"=="version" (echo 27.0.0& exit /b 0)
-if "%1"=="compose" (echo juice-shop& echo dvwa& echo redirect& echo scanner& exit /b 0)
+if "%1"=="compose" (echo juice-shop& echo dvwa& echo redirect& echo vhost& echo scanner& exit /b 0)
 if "%STUB_MODE%:%1"=="no-stack:network" exit /b 1
 if "%STUB_MODE%:%1"=="partial:network" exit /b 0
 if "%STUB_MODE%:%1"=="no-stack:ps" exit /b 0
@@ -87,7 +88,7 @@ def test_a_stack_that_is_not_up_is_not_run_rather_than_an_isolation_fail(tmp_pat
     cp, calls = _run(tmp_path, "no-stack")
     out = _assert_not_run(cp)
     assert "the rc-lab stack is not up" in out and "network rc-lab_labnet does not exist" in out
-    assert "not running: juice-shop, dvwa, redirect, scanner" in out and "up -d" in out
+    assert "not running: juice-shop, dvwa, redirect, vhost, scanner" in out and "up -d" in out
     assert "exec" not in calls  # the scanner-side check never started
 
 

@@ -66,6 +66,10 @@ nothing Markdown-specific belongs in ``build_report``.
   findings of the action that showed it are left out of the findings, the
   counts and the merges, and are listed in the appendix "Collected while the
   target was degraded"; the evidence store keeps them unchanged.
+* A web service that gave only a default answer is named: the Executive
+  Summary says so before the headline and Limitations has one
+  ``default_answer_only`` entry (``op06d.default_answer``). The headline and
+  the counts do not change.
 
 **Tools.** What the report says about a tool comes from its plugin
 (``op06d.registry``): an action's label, what a completed action assessed,
@@ -81,6 +85,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from op06d.default_answer import default_answers, facts_of, limitation_text, no_path_text, summary_text
 from op06d.egress import report_lines as egress_report_lines
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
 from op06d.target_health import TARGETS_DEGRADED
@@ -166,6 +171,8 @@ class ExecutiveSummary(_Frozen):
     coverage_gaps: list[str] = Field(default_factory=list)
     # Target disruption: each address the run quarantined as degraded, in order.
     disruptions: list[DisruptionView] = Field(default_factory=list)
+    # The web services that gave only a default answer (op06d.default_answer); empty when none did.
+    default_answer: str = ""
 
 
 class AddressGroupView(_Frozen):
@@ -804,7 +811,8 @@ def _counted_findings(run: ReconstructedRun, tool: str) -> list[Any]:
 
 def _assessed(run: ReconstructedRun, a: ActionRow) -> str:
     """What one action assessed: its plugin's ``coverage_text``, and what its
-    ``coverage_from`` reads from the findings the action stored."""
+    ``coverage_from`` reads from the findings the action stored, and each web
+    service where its path search completed and found nothing."""
     plugin = active_registry().get(a.tool)
     if plugin is None:
         return NOT_RECORDED
@@ -816,7 +824,8 @@ def _assessed(run: ReconstructedRun, a: ActionRow) -> str:
         except Exception:
             more = ""
         text += f" {more}" if more else ""
-    return text
+    nothing = no_path_text(facts_of(run, a))
+    return f"{text} {nothing}" if nothing else text
 
 
 _STOPPED_BY = {"operator": "stopped by the operator", "error": "stopped after the remote service failed",
@@ -1351,6 +1360,7 @@ def build_report(run: ReconstructedRun) -> Report:
         severity_counts[v.severity] = severity_counts.get(v.severity, 0) + 1
     unfinished, unfinished_issues = _not_finished(run)
     gaps = _coverage_gaps(run)
+    only_default = default_answers(run)
     coverage = _coverage_section(run, gaps)
     headline = _executive_headline(len(views), severity_counts, len(executed_targets), gaps)
     if merged:
@@ -1366,6 +1376,7 @@ def build_report(run: ReconstructedRun) -> Report:
         ],
         coverage_gaps=[g.text for g in gaps],
         disruptions=_disruptions(run),
+        default_answer=summary_text(only_default),
     )
 
     name_and_ip = str((r.intensity or {}).get("name_and_ip") or "once")
@@ -1430,7 +1441,9 @@ def build_report(run: ReconstructedRun) -> Report:
     )
 
     limitations = LimitationsSection(
-        issues=(_health_issues(run) + unfinished_issues + _stored_issues(_limitation_rows(run)) + _refusal_issues(run)
+        issues=(_health_issues(run) + unfinished_issues
+                + ([IssueView(kind=DEFAULT_ANSWER_KIND, detail=limitation_text(only_default))] if only_default else [])
+                + _stored_issues(_limitation_rows(run)) + _refusal_issues(run)
                 + _skipped_vhost_issues(address_groups, [g for g in (run.address_plan or {}).get("groups") or []
                                                          if isinstance(g, dict)])),
     )
@@ -1539,6 +1552,8 @@ def _render_header(h: Header) -> list[str]:
 
 
 DISRUPTION_HEADING = "Target disruption"
+DEFAULT_ANSWER_HEADING = "Default answer only"
+DEFAULT_ANSWER_KIND = "default_answer_only"
 DEGRADED_APPENDIX = "Collected while the target was degraded"
 DEGRADED_APPENDIX_INTRO = ("Findings recorded by the action during which their target was found degraded. The "
                            "target was no longer answering normally, so they may be incomplete or wrong (a "
@@ -1552,6 +1567,8 @@ def _render_executive_summary(s: ExecutiveSummary) -> list[str]:
         lines += [f"### {DISRUPTION_HEADING}", ""]
         for d in s.disruptions:
             lines += [_md_escape(d.text), ""]
+    if s.default_answer:
+        lines += [f"### {DEFAULT_ANSWER_HEADING}", "", _md_escape(s.default_answer), ""]
     lines += [s.headline, "", f"Assets tested: {s.assets_tested}", ""]
     lines += ["| Severity | Count |", "|---|---|"]
     lines += [f"| {c.severity.capitalize()} | {c.count} |" for c in s.severity_counts]

@@ -76,9 +76,9 @@ EXPECTED_EXTRA_HOSTS = {"local": [], "anthropic": [f"api.anthropic.com:{RELAY_IP
 # On native Linux the relay reaches host Ollama through host-gateway (the docker0 address).
 EXPECTED_RELAY_EXTRA_HOSTS = {"local": ["host.docker.internal:host-gateway"], "anthropic": []}
 INHIBIT_IPV4 = "com.docker.network.bridge.inhibit_ipv4"
-# The redirector is a labnet member like the targets; the planner baseline does not scan it,
-# so wait_for_targets does not wait for it.
-TARGET_SERVICES = ("juice-shop", "dvwa", "redirect")
+# The redirector and the name-based site are labnet members like the targets; the planner
+# baseline does not scan them, so wait_for_targets does not wait for them.
+TARGET_SERVICES = ("juice-shop", "dvwa", "redirect", "vhost")
 TARGET_READY = {"juice-shop": "http://juice-shop.lab:3000/", "dvwa": "http://dvwa.lab/"}
 READY_TIMEOUT = 180.0
 READY_INTERVAL = 3.0

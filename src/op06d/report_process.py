@@ -25,11 +25,26 @@ _KINDS: dict[str, type[ReadError]] = {"NotFound": NotFound, "StoreBusy": StoreBu
 def report_html(out: str | Path, run_id: str) -> bytes:
     """The report ``op06d report --format html`` writes for the run. Raises the
     ``ReadError``s of ``op06d.reader.get_run``."""
+    return _run_report(str(out), run_id)
+
+
+def default_answer(out: str | Path, run_id: str) -> tuple[str, str]:
+    """The report's Executive Summary statement and Limitations entry on the
+    services that gave only a default answer, both empty when none did.
+    Raises as ``report_html`` does."""
+    try:
+        said = json.loads(_run_report(str(out), run_id, "default-answer"))
+        return str(said["summary"]), str(said["limitation"])
+    except (ValueError, KeyError, TypeError):
+        raise Unreadable("the report could not be read") from None
+
+
+def _run_report(*arguments: str) -> bytes:
     env = {name: os.environ[name] for name in TOOL_ENV_ALLOWLIST if name in os.environ}
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
     try:
         done = subprocess.run(
-            [sys.executable, "-P", "-m", "op06d.run_report", str(out), run_id], env=env, stdin=subprocess.DEVNULL,
+            [sys.executable, "-P", "-m", "op06d.run_report", *arguments], env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT_S)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise Unreadable(f"the report could not be built: {type(exc).__name__}") from None

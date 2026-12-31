@@ -259,9 +259,23 @@ path left out; from SecLists Discovery/Web-Content/common.txt at commit
 0c618cfc... (sha256 47fb86ca..., 4752 entries); ...): 7411 of up to 7417
 requests sent, at most 50 per second. Auto-calibration filtered responses that
 look like a missing page. HTTP redirects are not followed; no recursion and no
-extensions; only the URL path varies." The report's "Not performed" list names
+extensions; only the URL path varies." For each service where ffuf completed and
+reported no path, the line adds "No path found on http://<ip>:<port>/: 7411
+requests sent there.", with how many of them failed when some did. It is not said
+of a service where ffuf stopped at its time limit or every request failed. The report's "Not performed" list names
 web content and directory discovery only when no ffuf action completed in the
 run.
+
+### Default answers
+
+A completed search that found no path, including one whose responses
+auto-calibration filtered completely, is one of the signs that a service gave only
+a default answer: a reverse proxy or a server with name-based sites that was not
+asked for one of its names. With a root that answered 404 or 421, or a web
+server's known default page, the report names the service in its Executive Summary
+and in Limitations as `default_answer_only`
+([operator-runbook.md](operator-runbook.md#read-limitations-before-calling-a-target-clean)).
+A path found on the service means it is not named.
 
 ## Usage
 

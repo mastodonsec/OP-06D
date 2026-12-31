@@ -8,7 +8,7 @@ and a real audit log without touching anything you aren't allowed to test.
 
 The lab is optional: OP-06D runs against any authorized target without it. It's a sealed
 Docker network with deliberately vulnerable targets (OWASP Juice Shop, DVWA and a small
-nginx redirect service) and a scanner built from the OP-06D image itself (the
+nginx redirect service and a small nginx name-based site) and a scanner built from the OP-06D image itself (the
 `Dockerfile`'s `lab` stage: the same image plus test tools), so it runs the same pinned
 nmap, httpx, ffuf, nuclei and templates. Nothing in the lab can reach the internet, your network or
 your host, and an isolation check proves that before anything scans. The one exception
@@ -39,6 +39,8 @@ the procedure for a live engagement.
   |  (OP-06D image,        ---->  dvwa        172.31.77.11  :80     |
   |   lab stage)           ---->  redirect    172.31.77.12  :80     |
   |                               (nginx redirector)                |
+  |                        ---->  vhost       172.31.77.13  :80     |
+  |                               (nginx name-based site)           |
   +-----------------------------------------------------------------+
         X  no route out: not to the internet, your network or your host
 
@@ -158,7 +160,7 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml up -d
 ```
 
-**Expected output:** each of the four containers reported as started.
+**Expected output:** each of the five containers reported as started.
 
 List the services and their state.
 
@@ -175,6 +177,7 @@ dvwa running
 juice-shop running
 redirect running
 scanner running
+vhost running
 ```
 
 DVWA needs about a minute for its database before it answers.
@@ -197,7 +200,7 @@ RESULT: PASS - lab isolation confirmed (host-side and from inside). You may proc
 
 If it prints anything else, stop. `INCONCLUSIVE` usually means the stack is still
 starting: wait and run it again. `FAIL ... REACHABLE` means the lab is not sealed: run
-step 11 and don't scan. The runbook's
+step 12 and don't scan. The runbook's
 [Step 4](RUNBOOK.md#step-4-isolation-gate-blocking) explains every result.
 
 ## 5. Generate this session's engagement
@@ -522,7 +525,7 @@ To let a model plan the actions, the model relay overlay opens one path to one u
 This uses Ollama running on your host; its setup per platform is in
 [model-relay.md](model-relay.md).
 
-Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 11 first.
+Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 12 first.
 The relay brings up its own copy of the lab.
 
 Build the overlay images (internet needed).
@@ -550,10 +553,10 @@ targets to answer. If it prints `failed: ...` instead, run `down` (below) and st
 again.
 
 `up` asks Docker what is running and starts nothing over a running lab. If the lab from
-steps 3 to 7 is still up, it prints this and exits; run step 11, then `up` again:
+steps 3 to 7 is still up, it prints this and exits; run step 12, then `up` again:
 
 ```
-refused: the base lab is already running (dvwa, juice-shop, redirect, scanner). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
+refused: the base lab is already running (dvwa, juice-shop, redirect, scanner, vhost). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
 ```
 
 Check the isolation with the relay up. This can take several minutes.
@@ -1035,7 +1038,7 @@ bash (Kali):
 docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml down
 ```
 
-Then the lab (step 11). Greenbone's volumes, with the loaded feed data, stay for the next
+Then the lab (step 12). Greenbone's volumes, with the loaded feed data, stay for the next
 session; add `-v` to the command above to remove them too.
 
 ### 9k. Optional: a stand-in for an engagement
@@ -1229,7 +1232,39 @@ A healthy quick start (step 6) shows no `health` or `probe` line, the same eight
 actions and the same plan SHA-256 in its `brief` line as before this check, and
 `merge    38 findings from the tools, reported as 37`.
 
-## 11. Tear down
+## 11. Optional: a site served only under its own host name
+
+This checks that the report says when the web scans reached only a default page.
+`vhost` (172.31.77.13) answers 404 to everything except a request for the host name
+`hidden.lab`, which resolves nowhere. `lab/engagement-vhost.yaml` scopes that target
+only, by address. Start from the lab of steps 3 and 4.
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-vhost.now.yaml --template /lab/engagement-vhost.yaml
+```
+
+Then run it and answer `run`:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-vhost.now.yaml --out /captures/vhost
+```
+
+**Expected:**
+
+- `status: completed`, four executed actions (nmap, httpx, ffuf, nuclei);
+- in the report (`lab/captures/vhost/`), the Executive Summary has **Default answer
+  only**, naming `http://172.31.77.13:80/`;
+- Limitations has one `default_answer_only` entry for it, with the signs `the root
+  answered 404; path discovery completed and found no path`;
+- Assessment coverage for ffuf ends with `No path found on http://172.31.77.13:80/:
+  <n> requests sent there.`;
+- `hidden.lab` is nowhere in the report.
+
+## 12. Tear down
 
 PowerShell 7 or bash / zsh:
 

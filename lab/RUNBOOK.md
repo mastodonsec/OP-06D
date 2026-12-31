@@ -160,6 +160,7 @@ The `latest` tag is not used anywhere. Step 5 records what is actually installed
         |   scanner  172.31.77.20  ----->  juice-shop 172.31.77.10  :3000           |
         |   (nmap, httpx, ffuf,    ----->  dvwa        172.31.77.11  :80            |
         |    nuclei, OP-06D code)  ----->  redirect    172.31.77.12  :80            |
+        |                          ----->  vhost       172.31.77.13  :80            |
         +---------------------------------------------------------------------------+
               |  no route out, no NAT, no published ports, no other network
               X  nothing reaches the internet, the host, or any other network
@@ -317,7 +318,7 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml ps
 ```
 
-Wait until all four (`juice-shop`, `dvwa`, `redirect`, `scanner`) are running (DVWA needs about a minute for its database).
+Wait until all five (`juice-shop`, `dvwa`, `redirect`, `vhost`, `scanner`) are running (DVWA needs about a minute for its database).
 From inside the scanner:
 
 PowerShell 7 or bash / zsh:
@@ -420,7 +421,7 @@ uv run python lab/check_isolation.py --with-internet-control 2>&1 | tee lab/capt
 ```
 
 (Optional, extra paranoia: `docker network inspect rc-lab_labnet` and confirm
-`"Internal": true`, four entries under `Containers`, the option
+`"Internal": true`, five entries under `Containers`, the option
 `"com.docker.network.bridge.inhibit_ipv4": "true"` and **no** `Gateway` under
 `IPAM.Config`. What matters is that **plus** the inside-scanner result: no
 default route, and every outbound attempt blocked.)

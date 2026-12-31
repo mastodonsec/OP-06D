@@ -687,6 +687,19 @@ def http_observation(finding: Any) -> dict[str, Any] | None:
     return seen
 
 
+def web_facts(coverage: Mapping[str, Any] | None, findings: list[Any]) -> list[dict[str, Any]]:
+    """The base URL's answer on each port that answered (``ToolPlugin.web_facts``)."""
+    out: list[dict[str, Any]] = []
+    for f in findings:
+        if f.scheme not in ("http", "https") or not isinstance(f.port, int):
+            continue
+        tls = f.evidence.get("tls")
+        out.append({"scheme": f.scheme, "port": f.port, "root": {
+            "status": f.evidence.get("status_code"), "title": f.evidence.get("title"),
+            "certificate": tls.get("subject_cn") if isinstance(tls, dict) else None}})
+    return out
+
+
 def health_signals(findings: object) -> list[dict[str, Any]]:
     """What one httpx result says about the probed address (``ToolPlugin.health_signals``):
     a port that answered is open; one that failed with a connection error is
@@ -738,4 +751,5 @@ PLUGIN = ToolPlugin(
     version_lines=lambda t: [f"httpx {t[NAME]} (ProjectDiscovery)"],
     http_observation=http_observation,
     health_signals=health_signals,
+    web_facts=web_facts,
 )

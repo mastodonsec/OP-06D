@@ -95,7 +95,7 @@ SUBPROCESS_USE_ALLOWLIST: dict[str, dict[str, frozenset[str]]] = {
     "egress_service.py": {"_run_command": frozenset({"run", "TimeoutExpired"})},
     # The web UI's process loads no tool code, and a report's wording comes from the
     # plugins: python -m op06d.run_report builds it, with a fixed argument list. It starts no tool.
-    "report_process.py": {"report_html": frozenset({"run", "PIPE", "DEVNULL", "TimeoutExpired"})},
+    "report_process.py": {"_run_report": frozenset({"run", "PIPE", "DEVNULL", "TimeoutExpired"})},
     # The host launcher runs on the Docker host, never in an OP-06D run (no
     # module imports it: tests/test_host_launcher.py). It starts docker and
     # lab/check_isolation.py, with argument lists, in three methods.
@@ -1633,7 +1633,8 @@ def test_the_web_process_check_catches_tool_code(tmp_path, line):
 def test_the_chat_reads_a_run_only_through_the_read_api():
     taken = {t for node in ast.walk(src_modules()["console.py"]) for t in _op06d_names(node, "console.py")}
     assert taken == {"op06d.reader", "op06d.writer_lock", "op06d.audit", "op06d.llm", "op06d.model_profiles",
-                     "op06d.providers", "op06d.redaction", "op06d.sanitize"}
+                     "op06d.providers", "op06d.redaction", "op06d.sanitize",
+                     "op06d.report_process"}  # the report's own statement, built in another process
     assert "sqlite3" not in names_used(src_modules()["console.py"])
 
 
