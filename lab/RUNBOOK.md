@@ -14,7 +14,7 @@ You use the lab for two things:
 2. To practise using OP-06D in a confined environment before you use it on a
    live, authorized engagement.
 
-More on the lab: [The lab](../README.md#the-lab) in the main README.
+More on the lab: [What the lab is for](README.md#what-the-lab-is-for).
 
 Working through this runbook shows that:
 

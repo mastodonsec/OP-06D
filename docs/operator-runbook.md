@@ -43,11 +43,32 @@ way; OP-06D provides neither.
 
 ## 2. Choose and prepare the scanning host
 
-**Choose the host** from [Where to run OP-06D](../README.md#where-to-run-op-06d): the
+**Choose the host** from [Where to run OP-06D](#where-to-run-op-06d) below: the
 scan has to leave from the agreed source IP, so for an external attack surface that is
 normally a clean Linux VM with a fixed address, and for an internal network a Linux host
 inside it. Check the host's clock: the gate compares the window with the container's
 clock, which is the host's.
+
+### Where to run OP-06D
+
+A scan has to start from the right place, so where you run OP-06D depends on what
+you're testing. It's one signed image, run the same way wherever the scan needs to
+start from.
+
+| You're testing | Run OP-06D on | Why |
+|---|---|---|
+| The lab, or a target reachable from your machine | Your Linux or Kali machine (`docker run`) | Simplest; host networking gives nmap raw sockets |
+| An external attack surface | A clean Linux VM in the cloud | A fixed source IP the client can name in the rules of engagement and recognise in their logs; one VM per client keeps evidence separate |
+| An internal network | A Linux host inside the client's network | Internal targets are only reachable from inside |
+| A network you reach over the client's VPN (also TryHackMe and HTB) | Your own machine with the VPN connected | The VPN is your vantage point; on Windows and macOS nmap is limited to connect scans, reported in Limitations |
+
+Windows and macOS (Docker Desktop) work for the lab and for connect-scan recon; raw
+scans need Linux. OP-06D ships as a container rather than an installer because the
+image carries the exact tool versions validated in the lab, so every platform runs the
+same thing.
+
+Before scanning from a cloud VM, check your cloud provider's acceptable-use policy on
+outbound scanning.
 
 ### If the scanning host is a VM, bridge it
 
@@ -148,9 +169,8 @@ cosign verify ghcr.io/mastodonsec/op06d@sha256:8bfa80d44af4815333c4b73cadb196cd8
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Without cosign installed, run it from its own image, as in the README's
-[Install](../README.md#install) step 2. The SBOM and build provenance checks are in
-[container.md](container.md#verify-the-image).
+Running cosign from its own image, without installing it, and the SBOM and build
+provenance checks are in [container.md](container.md#verify-the-image).
 
 **Check what the image runs.**
 
@@ -263,8 +283,8 @@ SYN scans or full host discovery, run it from Linux. Details:
 The engagement file is the authorization boundary: the gate enforces exactly what it
 says, and the file is validated strictly when the run starts (any unknown key, bad
 value or malformed entry stops the run before any action). The format and every rule
-are in [engagement-parser.md](engagement-parser.md), with an annotated example in the
-README's [Engagement file](../README.md#engagement-file). Put no secrets in it.
+are in [engagement-parser.md](engagement-parser.md), with an annotated example under
+[File format](engagement-parser.md#file-format). Put no secrets in it.
 
 **`engagement`** is the engagement ID: 1-128 characters of `A-Z a-z 0-9 . _ -`,
 starting with a letter or digit. It names the audit log
@@ -403,7 +423,7 @@ public interactsh servers, IP addresses, wildcards, URLs and paths are refused
 ## 4. Preflight
 
 The `op06d` commands this runbook uses are `launcher`, `plan`, `preflight`, `run`,
-`postflight`, `runs`, `report` and `audit`. `op06d plan` shows what `run` would do with the same
+`postflight`, `runs`, `report`, `audit` and `web`. `op06d plan` shows what `run` would do with the same
 engagement file and options, and does none of it. `op06d preflight` runs every check
 before a run in a fixed order, the plan among them, and stops at the first one that is
 not PASS ([The launch checks](#the-launch-checks-op06d-preflight)). `run` shows the
@@ -509,7 +529,24 @@ Before the window opens, `op06d plan` resolves nothing: it says
 `dns: not resolved: the window is not open, ...`, plans every entry on its own (no
 address grouping, no `scope` lines, each hostname `(not resolved)`) and shows every
 action `denied at the gate` with the window's start. Run it again inside the window to
-see the addresses and the grouping the run will use.
+see the addresses and the grouping the run will use. After the window has closed it
+shows the same, with the window's end. For
+[`examples/engagement.yaml`](../examples/engagement.yaml), whose window is in the past:
+
+```
+preflight: acme-saas-external-2026-11, fixed planner; nothing is sent to the targets and nothing is written
+window: closed, ended 21d20h ago (at 2026-11-10T06:00:00+00:00)
+intensity: max_rps=20 approve_ports_over=1000 name_and_ip=once destructive=false
+dns: not resolved: the window is not open, so no name was resolved and entries are not grouped by address
+plan: 2 nmap + 1 httpx + 1 ffuf + 1 nuclei
+[1/5] nmap app.acme.com (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[2/5] httpx app.acme.com (not resolved) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[3/5] ffuf app.acme.com (not resolved) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[4/5] nuclei app.acme.com (not resolved) defaults risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[5/5] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+5 actions: 0 allowed, 0 need approval, 0 refused, 5 denied at the gate
+op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
+```
 
 With the LLM planner, pass the same planner options you will give `run` (for example
 `--planner llm --llm-provider local` and the endpoint options, or `--planner llm` with
@@ -739,9 +776,8 @@ only, use the manual commands
 
 ## 5. Run and monitor
 
-Run from the working directory holding `engagement.yaml` and `out`. These are the
-commands from the README's [Usage](../README.md#usage). Every command here uses `-it`:
-the run asks you EXIT / RUN NOW before its first action ([The run
+Run from the working directory holding `engagement.yaml` and `out`. Every command here
+uses `-it`: the run asks you EXIT / RUN NOW before its first action ([The run
 brief](#the-run-brief)), and a prompt needs a terminal on both stdin and stdout.
 
 **With the host launcher.** `run` needs the latest `check` record of this engagement in
@@ -1010,6 +1046,28 @@ decided by the gate when it runs, and approvals are still asked for.
 Ctrl+C (or `docker stop`) at the prompt stops the run as at any other time
 ([Stopping a run](#stopping-a-run)): nothing runs, the run is closed as `interrupted`
 with every action of the plan listed as not run, and op06d exits with status 130 (143).
+
+RUN NOW does not open the window: outside it every action is refused at the gate, nothing
+is sent, and the report records that. The end of such a run, for
+[`examples/engagement.yaml`](../examples/engagement.yaml):
+
+```
+04:50:38Z  brief    RUN NOW from prompt (answer: "run"): 5 action(s), plan sha256 e26f014840e1
+04:50:38Z  gate     [1/5] DENIED nmap app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [2/5] DENIED httpx app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [3/5] DENIED ffuf app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [4/5] DENIED nuclei app.acme.com: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  gate     [5/5] DENIED nmap 203.0.113.0/28: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+04:50:38Z  merge    0 findings from the tools, reported as 0 (0 merged finding(s), finding_merge.json version 3)
+04:50:38Z  report   html /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
+run_id: e8914a7f-dedc-4f45-b557-b019fee89f61
+status: completed
+actions: executed=0 denied=5 declined=0 tool_errors=0
+findings: none
+report (html): /out/acme-saas-external-2026-11-e8914a7f-dedc-4f45-b557-b019fee89f61.html
+evidence store: /out/evidence.db
+audit log:      /out/audit/acme-saas-external-2026-11.audit.jsonl
+```
 
 **Unattended runs.** A run started from a script, CI or `docker run` without `-it` has
 no terminal to answer on. Add `--run-now` to answer RUN NOW in advance; the brief is
