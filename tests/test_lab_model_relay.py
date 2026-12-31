@@ -41,7 +41,7 @@ def _overlay(mode: str) -> dict:
 
 def test_base_compose_has_no_relay_and_scanner_stays_on_labnet_only():
     base = _yaml(LAB / "docker-compose.yml")
-    assert set(base["services"]) == {"juice-shop", "dvwa", "redirect", "scanner"}
+    assert set(base["services"]) == {"juice-shop", "dvwa", "redirect", "vhost", "scanner"}
     assert set(base["networks"]) == {"labnet"} and base["networks"]["labnet"]["internal"] is True
     for svc in base["services"].values():
         assert set(svc["networks"]) == {"labnet"}
@@ -134,7 +134,7 @@ def _blocked_lines(path: pathlib.Path) -> list[str]:
 def test_relay_isolation_check_keeps_every_base_egress_attempt():
     base = _blocked_lines(LAB / "check_isolation.sh")
     relay_check = set(_blocked_lines(LAB / "check_relay_isolation.sh"))
-    assert len(base) == 29
+    assert len(base) == 30
     assert [b for b in base if b not in relay_check] == []
 
 
@@ -225,7 +225,7 @@ class LabRunning(NoDocker):
         return any(c[-3:] == ["up", "-d", "--remove-orphans"] for c in self.calls)
 
 
-BASE_LAB = ["dvwa", "juice-shop", "redirect", "scanner"]
+BASE_LAB = ["dvwa", "juice-shop", "redirect", "scanner", "vhost"]
 
 
 def test_up_refuses_while_the_base_lab_is_running():
@@ -233,7 +233,7 @@ def test_up_refuses_while_the_base_lab_is_running():
     with pytest.raises(relay.RelayError) as exc:
         relay.up("local", None, run=d)
     assert str(exc.value) == (
-        "the base lab is already running (dvwa, juice-shop, redirect, scanner). The relay starts its own "
+        "the base lab is already running (dvwa, juice-shop, redirect, scanner, vhost). The relay starts its own "
         "copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, "
         "then run `up` again"
     )
@@ -611,6 +611,7 @@ import json  # noqa: E402
 
 INHIBIT = "com.docker.network.bridge.inhibit_ipv4"
 NAMES = {"juice-shop": "rc-lab-juice-shop-1", "dvwa": "rc-lab-dvwa-1", "redirect": "rc-lab-redirect-1",
+         "vhost": "rc-lab-vhost-1",
          "scanner": "rc-lab-scanner-1", "model-relay": "rc-lab-model-relay-1"}
 
 
@@ -632,6 +633,7 @@ def _topology(mode: str) -> dict:
         "juice-shop": container("juice-shop", {lab: "172.31.77.10"}),
         "dvwa": container("dvwa", {lab: "172.31.77.11"}),
         "redirect": container("redirect", {lab: "172.31.77.12"}),
+        "vhost": container("vhost", {lab: "172.31.77.13"}),
         "scanner": container("scanner", {lab: "172.31.77.20", rel: "172.31.78.20"}, cmd=["sleep", "infinity"],
                              extra_hosts=list(relay.EXPECTED_EXTRA_HOSTS[mode]) or None),
         "model-relay": container("model-relay", {rel: "172.31.78.2", egr: "172.18.0.2"}, cmd=[mode],
@@ -639,7 +641,7 @@ def _topology(mode: str) -> dict:
                                  extra_hosts=list(relay.EXPECTED_RELAY_EXTRA_HOSTS[mode]) or None),
     }
     networks = {
-        lab: {"Internal": True, "Options": {INHIBIT: "true"}, "Containers": {f"id-{s}": {"Name": NAMES[s]} for s in ("juice-shop", "dvwa", "redirect", "scanner")}},
+        lab: {"Internal": True, "Options": {INHIBIT: "true"}, "Containers": {f"id-{s}": {"Name": NAMES[s]} for s in ("juice-shop", "dvwa", "redirect", "vhost", "scanner")}},
         rel: {"Internal": True, "Options": {INHIBIT: "true"}, "Containers": {f"id-{s}": {"Name": NAMES[s]} for s in ("scanner", "model-relay")}},
         egr: {"Internal": False, "Containers": {"id-model-relay": {"Name": NAMES["model-relay"]}}},
     }
@@ -799,7 +801,7 @@ def test_internal_networks_hold_no_gateway_address_and_the_egress_network_keeps_
 def test_amd64_only_images_are_pinned_and_multi_arch_ones_are_not():
     base = _yaml(LAB / "docker-compose.yml")["services"]
     assert base["dvwa"]["platform"] == "linux/amd64"
-    for name in ("juice-shop", "redirect", "scanner"):
+    for name in ("juice-shop", "redirect", "vhost", "scanner"):
         assert "platform" not in base[name], name
     for mode in MODES:
         svcs = _overlay(mode)["services"]

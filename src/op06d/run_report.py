@@ -6,7 +6,8 @@ model of a run, and its HTML and PDF. Reads the evidence store as
 Apart from ``op06d.reader`` because a report's wording comes from the tool
 plugins, so building one loads them. It describes tools; it never runs one.
 
-``python -m op06d.run_report OUT RUN_ID`` writes the HTML to stdout, for
+``python -m op06d.run_report OUT RUN_ID`` writes the HTML to stdout, and with
+``default-answer`` after it that statement alone, as JSON, for
 ``op06d.report_process``."""
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from op06d.evidence_read import ReadError, open_snapshot
 from op06d.reader import store_path
-from op06d.report import Report, build_report
+from op06d.report import DEFAULT_ANSWER_KIND, Report, build_report
 from op06d.report_render import render_html, render_pdf
 
 FORMATS = ("html", "pdf", "both")
@@ -63,9 +64,20 @@ def report_files(out: str | Path, run_id: str, format: str = "html") -> list[Rep
     return files
 
 
+def default_answer(out: str | Path, run_id: str) -> dict[str, str]:
+    """What the report says of the services that gave only a default answer:
+    its Executive Summary statement and its Limitations entry, both empty when none did."""
+    report = load_report(store_path(out), run_id)
+    return {"summary": report.executive_summary.default_answer,
+            "limitation": next((i.detail for i in report.limitations.issues if i.kind == DEFAULT_ANSWER_KIND), "")}
+
+
 def main(argv: list[str]) -> int:
-    out, run_id = argv
+    out, run_id, *part = argv
     try:
+        if part == ["default-answer"]:
+            sys.stdout.buffer.write(json.dumps(default_answer(out, run_id)).encode("utf-8"))
+            return 0
         [file] = report_files(out, run_id, "html")
     except ReadError as exc:
         sys.stderr.buffer.write(json.dumps({"kind": type(exc).__name__, "message": str(exc)}).encode("utf-8"))

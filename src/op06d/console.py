@@ -3,7 +3,8 @@
 from its own records, and a model that explains what they returned.
 
 * A lookup (``sitrep``, ``debrief``, ``findings``, ``activity``) is code from a
-  fixed list, on the run the page shows, through ``op06d.reader`` only. Its
+  fixed list, on the run the page shows, through ``op06d.reader``; a debrief
+  adds the report's statement on default answers (``op06d.report_process``). Its
   result (``Facts``) is shown as OP-06D wrote it, whatever the model says.
 * A typed question makes at most two model calls. The first picks a lookup and
   its arguments and sees the operator's own messages, never anything of a run.
@@ -49,6 +50,7 @@ from op06d.llm import FREE_TEXT, LLMError, LLMSettings, ReplyFormat, RetryPolicy
 from op06d.model_profiles import ProfileError, load_model_profiles
 from op06d.providers import LOCAL, endpoint_host
 from op06d.redaction import scrub_text
+from op06d.report_process import default_answer
 from op06d.sanitize import sanitize_tool_output, visible
 
 __all__ = ["BadCommand", "Busy", "Console", "ConsoleError", "Facts", "Line", "LOOKUPS", "MAX_QUESTION_CHARS", "Section",
@@ -62,6 +64,7 @@ EVENT_ANSWER = "chat_answer"
 MAX_QUESTION_CHARS = 1_000
 MAX_ANSWER_CHARS = 20_000
 MAX_LINES = 300  # of a section that is not always listed in full
+MAX_STATEMENT_CHARS = 20_000  # of the report's statement on default answers
 KEPT_TURNS = 20  # per session and run
 KEPT_RUNS = 50
 HISTORY_QUESTIONS = 4  # earlier questions the first call sees
@@ -401,6 +404,15 @@ def _debrief(detail: reader.RunDetail, arguments: Mapping[str, str]) -> tuple[Se
         action = actions.get(issue.action_id or "")
         missing.append(Line(f"{_one_line(issue.kind)}: {_one_line(issue.detail)}",
                             _entry(action.executed_seq) if action else ""))
+    try:
+        summary, limitation = default_answer(detail.out, run.run_id)
+    except reader.ReadError as exc:
+        summary, limitation = (f"Whether the web scans reached only a default answer could not be worked out: "
+                               f"{_one_line(exc)}. See the report."), ""
+    if summary:
+        outcome.append(Line(_one_line(summary, MAX_STATEMENT_CHARS)))
+    if limitation:
+        missing.insert(0, Line(f"default_answer_only: {_one_line(limitation, MAX_STATEMENT_CHARS)}"))
     return (Section("Outcome", (*outcome, *_totals(detail))), _capped("Not completed, and limits the tools reported",
                                                                       missing), *_always(detail))
 

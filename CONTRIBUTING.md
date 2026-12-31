@@ -223,6 +223,7 @@ src/op06d/
   cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), web (the read-only web UI), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   console.py             the chat about a run: its fixed lookups, the two model calls, the provider policy and the chat log; loads no tool code
+  default_answer.py      web services that gave only a default answer: the known default pages and certificates, and the report's statement
   egress.py              the OpenVAS egress gateway's client: loads and clears a run's allowlist, and the egress check
   egress_service.py      the egress gateway and the egress probe (op06d egress-gateway, op06d egress-probe)
   engagement.py          engagement-file schema and loader (the authorization boundary)
@@ -308,7 +309,7 @@ lab/                     isolated Docker lab for live validation:
                          - hosts.md: host setup per platform (Windows, Kali / Linux, macOS, ARM)
                          - model-relay.md: the opt-in model relay for --planner llm runs
                          - benchmark.md: the opt-in planner model benchmark
-                         - targets: OWASP Juice Shop and DVWA, plus an nginx redirector
+                         - targets: OWASP Juice Shop and DVWA, plus an nginx redirector and an nginx name-based site
                          - greenbone/: the opt-in OpenVAS overlays on Greenbone's compose file and its isolation probe
                          - scanner: the image's `lab` stage (same image plus test tools)
                          - isolation gate: check_isolation.py (Windows, Linux, macOS)

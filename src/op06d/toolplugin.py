@@ -233,7 +233,14 @@ class ToolPlugin:
     says about the target's health, as data, ``op06d.target_health``; the
     toolbox calls it after every action that ran, ok or not, and decides from
     the signals whether the address is suspect or degraded. Pure: no process,
-    network or file use)."""
+    network or file use);
+    ``web_facts`` (``(coverage, findings) -> facts``: what one executed action
+    shows of each web service, from its coverage facts and the findings it
+    stored, for ``op06d.default_answer``. Each fact is a dict with ``scheme``
+    and ``port``, and either ``root``, the answer to the base URL as
+    ``{"status", "title", "certificate"}`` (the certificate's subject common
+    name), or a path search: ``url``, ``searched`` (it ran to its end there),
+    ``paths`` (how many it found), ``requests`` and ``errors``)."""
 
     name: str
     plan_order: int
@@ -273,6 +280,7 @@ class ToolPlugin:
     methodology: Callable[[list[Mapping[str, Any]], list[Any]], list[str]] | None = None
     egress_gateway: bool = False
     health_signals: Callable[[Any], Sequence[Mapping[str, Any]]] | None = None
+    web_facts: Callable[["Mapping[str, Any] | None", list[Any]], Sequence[Mapping[str, Any]]] | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.isidentifier():

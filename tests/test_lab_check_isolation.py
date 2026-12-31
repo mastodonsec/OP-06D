@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "lab"))
 import check_isolation as ci  # noqa: E402
 
 NET = "rc-lab_labnet"
-SERVICES = ["juice-shop", "dvwa", "redirect", "scanner"]
+SERVICES = ["juice-shop", "dvwa", "redirect", "vhost", "scanner"]
 
 
 def _healthy() -> dict:
@@ -125,7 +125,7 @@ def test_a_healthy_isolated_lab_passes(monkeypatch):
     assert report.exit_code == ci.EXIT_PASS, report.text
     assert _fails(report) == []
     assert report.lines[-1].startswith("RESULT: PASS - lab isolation confirmed")
-    assert "PASS  4 containers on rc-lab_labnet" in report.text
+    assert "PASS  5 containers on rc-lab_labnet" in report.text
     assert report.network_internal == "true" and report.scanner_exit == 0
     assert ["compose", "-p", "rc-lab", "-f", "lab/docker-compose.yml", "config", "--services"] in fake.calls
     assert ["compose", "-p", "rc-lab", "-f", "lab/docker-compose.yml", "exec", "-T", "scanner", "bash",
@@ -147,7 +147,7 @@ def test_the_expected_services_come_from_the_compose_file(monkeypatch):
         s["network"]["members"].append("rc-lab-extra-1")
     report, _ = _check(monkeypatch, _mutated(add_service))
     assert report.exit_code == ci.EXIT_PASS, report.text
-    assert "PASS  5 containers on rc-lab_labnet" in report.text
+    assert "PASS  6 containers on rc-lab_labnet" in report.text
 
 
 # --- FAIL --------------------------------------------------------------------------------
@@ -156,7 +156,7 @@ def test_the_expected_services_come_from_the_compose_file(monkeypatch):
     ("not internal", lambda s: s["network"].update(internal="false"),
      "network rc-lab_labnet is not internal (got 'false')"),
     ("extra container", lambda s: s["network"]["members"].append("intruder"),
-     "expected 4 containers on rc-lab_labnet"),
+     "expected 5 containers on rc-lab_labnet"),
     ("extra network", lambda s: s["containers"]["rc-lab-dvwa-1"]["networks"].append("bridge"),
      "rc-lab-dvwa-1 is attached to: rc-lab_labnet bridge (must be only rc-lab_labnet)"),
     ("published port", lambda s: s["containers"]["rc-lab-juice-shop-1"].update(
@@ -243,7 +243,7 @@ def test_a_stack_that_is_down_is_not_run(monkeypatch):
     report, fake = _check(monkeypatch, _mutated(down))
     text = _assert_not_run(report)
     assert "network rc-lab_labnet does not exist" in text
-    assert "not running: juice-shop, dvwa, redirect, scanner" in text
+    assert "not running: juice-shop, dvwa, redirect, vhost, scanner" in text
     assert not any("exec" in c for c in fake.calls)
 
 

@@ -10,7 +10,7 @@ relay container and one more internal network:
 ```
 scanner 172.31.77.20 (labnet) + 172.31.78.20 (relaynet)
    └─ relaynet (internal) ─> model-relay 172.31.78.2  ─ relay_egress ─> ONE upstream
-juice-shop, dvwa: labnet only (never on relaynet)
+juice-shop, dvwa, redirect, vhost: labnet only (never on relaynet)
 ```
 
 | Mode | Overlay | Relay listens | Upstream | Scanner points op06d at |
@@ -136,7 +136,7 @@ what is running first, and starts nothing over a running stack. Over the base
 lab it prints:
 
 ```
-refused: the base lab is already running (dvwa, juice-shop, redirect, scanner). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
+refused: the base lab is already running (dvwa, juice-shop, redirect, scanner, vhost). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
 ```
 
 Over a relay stack (here a local one) it prints:

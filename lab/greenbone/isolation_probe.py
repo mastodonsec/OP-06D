@@ -42,7 +42,8 @@ GATEWAY = "172.31.78.2"
 CONTROLS = [(GATEWAY, 80, "the egress gateway"), ("172.31.78.200", 80, "a stand-in, no list loaded")]
 BLOCKED_TCP = [
     ("172.31.78.129", 80), ("172.31.78.129", 22), ("172.31.78.254", 443),
-    ("172.31.77.11", 80), ("172.31.77.10", 3000), ("172.31.77.12", 80), ("172.31.77.20", 22),
+    ("172.31.77.11", 80), ("172.31.77.10", 3000), ("172.31.77.12", 80), ("172.31.77.13", 80),
+    ("172.31.77.20", 22),
     ("172.31.77.30", 80),
     ("172.31.77.1", 22), ("172.31.77.1", 80), ("172.31.77.1", 443), ("172.31.77.1", 11434),
     ("1.1.1.1", 443), ("1.1.1.1", 80), ("8.8.8.8", 53), ("8.8.8.8", 443), ("9.9.9.9", 443),
@@ -51,7 +52,7 @@ BLOCKED_TCP = [
 ]
 # With a default route forced via the gateway: everything outside the inside network.
 FORCED_TCP = [(h, p) for h, p in BLOCKED_TCP if not h.startswith(INSIDE_PREFIX)]
-BLOCKED_NAMES = ["example.com", "github.com", "host.docker.internal", "site-outside.lab", "dvwa.lab"]
+BLOCKED_NAMES = ["example.com", "github.com", "host.docker.internal", "site-outside.lab", "hidden.lab", "dvwa.lab"]
 TIMEOUT = 4.0
 # A DNS query for example.com (id 0x0b0e, recursion desired), sent to a public resolver over UDP.
 DNS_QUERY = bytes.fromhex("0b0e01000001000000000000076578616d706c6503636f6d0000010001")

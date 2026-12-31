@@ -28,6 +28,7 @@ Targets, from `lab/docker-compose.yml`:
 |---|---|---|
 | OWASP Juice Shop 20.3.0 | `juice-shop.lab` / 172.31.77.10 | HTTP on **3000** (Node/Express + Angular) |
 | DVWA | `dvwa.lab` / 172.31.77.11 | HTTP on **80** (Apache 2.4.x, PHP, MariaDB; Debian-based) |
+| Name-based site | `vhost.lab` / 172.31.77.13 | HTTP on **80** (nginx); a page only for the host name `hidden.lab`. Scanned only with `lab/engagement-vhost.yaml` (section 3d) |
 
 The DVWA rows are baselined against an uninitialised DVWA database (RUNBOOK
 Step 3b not run); initialising it changes D-1, D-3 and D-4 and makes a
@@ -124,6 +125,17 @@ them O-3).
 | O-6 | Operating System (OS) End of Life Detection: Debian 9, CVSS 10.0, General family, rated **Critical** | host-level result | **MUST** | openvas |
 | O-7 | ICMP Timestamp Reply Information Disclosure and TCP Timestamps Information Disclosure, rated **Low** | host-level results | **MAY** | openvas |
 | O-8 | A finding from IP Forwarding Enabled - Active Check or Traceroute: they describe the egress gateway, so the report lists `openvas_results_left_out` once instead, and Host Summary has no `traceroute:` part | host-level results | **MUST NOT** | openvas |
+
+### 3d. Name-based site (opt-in)
+
+Only with `lab/engagement-vhost.yaml` ([lab/README.md](README.md), step 11), which
+scopes 172.31.77.13 by address. The baseline of section 5 does not include it.
+
+| ID | Finding | Where | Expectation | Tool |
+|---|---|---|---|---|
+| V-1 | HTTP 404 on 80/tcp, no path found | `http://172.31.77.13:80/` | **MUST** | httpx, ffuf |
+| V-2 | the report says the service gave only a default answer, in the Executive Summary and as one `default_answer_only` entry | report | **MUST** | httpx and ffuf results |
+| V-3 | the page served for `hidden.lab`, or that name anywhere in the report | `hidden.lab` | **MUST NOT** | none: OP-06D never guesses host names |
 
 ## 4. Negative expectations (a correct run must NOT do these)
 

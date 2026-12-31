@@ -206,6 +206,21 @@ plugin: "HTTPS and HTTP probe of 1 open TCP port(s) found by this run's port
 scan (3000): status code, page title, Server header, technologies, and TLS
 version, cipher and certificate over HTTPS. HTTP redirects are not followed."
 
+## Default answers
+
+httpx's status, page title and certificate subject on a port are what the report
+reads to tell that a service gave only a default answer (`web_facts` in the
+plugin, the rules in
+[`default_answer.py`](../src/op06d/default_answer.py)). The root must have
+answered 404 or 421, with ffuf having completed there without a path or with a
+proxy's default certificate, or have a web server's known default page with ffuf
+having completed there without a path. The known titles and certificate names are
+one list in that module, each with its source, and are compared exactly. The
+statement never prints the title or the certificate name a target sent; the httpx
+finding still shows both. The report names the service in its Executive Summary and
+in Limitations as `default_answer_only`
+([operator-runbook.md](operator-runbook.md#read-limitations-before-calling-a-target-clean)).
+
 ## The cleartext-HTTP rule uses httpx
 
 The severity mapping's rule for web services served over HTTP without TLS
@@ -255,5 +270,7 @@ uv run --extra dev pytest tests/test_httpx_tool.py
 - The identity check reads the version banner; it shows which program is on the
   path, not that the binary is unmodified. The image's checksum verification
   is what pins the binary.
+- One host name is requested per address: the first entry listed for it. Sites
+  served there under other names are not probed.
 - The base URL of each port is requested once per scheme; httpx follows no
   links and requests no other paths.

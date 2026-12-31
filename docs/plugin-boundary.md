@@ -41,7 +41,8 @@ A tool has two parts:
   starts, runs `op06d web` without `cli.py`. A report needs the plugins'
   wording, so `report_process.py` builds it in a child process that runs
   `run_report.py` and gets only the environment variables listed in `tool_env.py`.
-- The chat reads a run only through `reader.py`, and refuses to work in a process
+- The chat reads a run only through `reader.py`, and takes the report's statement on
+  default answers from `report_process.py`. It refuses to work in a process
   that holds an output folder's writer lock, which is a process that runs a scan.
 - The tool modules are `tools.py`, `nmap_tool.py`, `nuclei_tool.py` and every
   module in `plugins/`. The rules below that mention a tool module apply to all
@@ -110,6 +111,7 @@ A `ToolPlugin` carries everything the core needs to know about its tool:
 | `check_options` | the engagement file's `tool_options.<name>`: called with the entry and the `tool_credentials` names when the file is loaded; returns the checked options or raises `ValueError`, and the load fails with `tool_options.<name>: <message>`. `Engagement.tool_options_for(name)` returns what it returned. A plugin without it takes no options, and `tool_options` naming it is refused. openvas sets it. |
 | `opt_in` | the plugin runs only when the engagement enables it: `build_tools` leaves it out, the fixed planner plans none of its steps and the plan line does not name it unless `tool_options` names the plugin. Without that, the plan, its `plan_sha256` and its counts are what they would be without the plugin. It needs `check_options`. openvas sets it. |
 | `health_signals(findings)` | target health ([orchestrator.md](orchestrator.md#target-health)): what one result says about the target, as data. Each signal is a dict with `kind` `port` (`port`, `state` `open`, `refused`, `reset`, `silent` or `no_answer`, a timeout that does not say whether the connection was made), `host_unresponsive`, `connection_failed`, `timeout` (the tool did not finish within its own run timeout) or `requests` (how many requests the tool sent, how many failed and how many it meant to send, whether it stopped at its own time limit, and whether it is paced at `max_rps`), an optional `address` (default: the address the action scanned) and a `detail`. The toolbox drops a malformed signal and decides what the signals mean. nmap, httpx, ffuf and nuclei set it. |
+| `web_facts(coverage, findings)` | the report's statement on default answers (`default_answer.py`) and its "No path found" text: what one executed action shows of each web service, as data. Each fact is a dict with `scheme` and `port`, and either `root` (`status`, `title` and `certificate`, the subject common name, of the base URL's answer) or a path search (`url`, `searched` when it ran to its end there, `paths` found, `requests`, `errors`). Titles and certificate names are compared with a reviewed list and never printed. httpx and ffuf declare it. |
 | `methodology(coverages, findings)` | the report's Methodology: lines under the tool's own heading, from the coverage of each of its completed actions and its findings (openvas: the scan config, the feed versions, the load settings and the data notices) |
 
 Correlations across tools stay in the core: the rating of an nmap port as
@@ -319,7 +321,7 @@ counters, and makes the probe's one TCP connect per request
 | `test_the_read_modules_load_no_tool_code_and_build_no_toolbox` | `reader.py` or `evidence_read.py`, the read side frontends use, importing `tools.py`, `orchestrator.py`, the registry or a plugin at any depth; either of them or `run_report.py`, which builds reports with the plugins' wording, naming `GatedToolbox` or a function that builds tools |
 | `test_the_web_ui_reaches_op06d_only_through_the_read_api` | a module in `web/` importing anything of OP-06D but the read API, the chat, `report_process.py` and the version, or a module other than `web_command.py` importing `web/` |
 | `test_the_web_process_and_the_chat_load_no_tool_code_at_any_depth` | `entry.py`, `web_command.py`, `console.py` or a module in `web/` importing a tool module, the registry, the orchestrator, the gate or a plugin at any depth, or naming `GatedToolbox` |
-| `test_the_chat_reads_a_run_only_through_the_read_api` | `console.py` importing the evidence store or another way to a run's data |
+| `test_the_chat_reads_a_run_only_through_the_read_api` | `console.py` importing anything of OP-06D but its pinned list: `reader.py`, `report_process.py` for the report's own statement, and the audit, lock, model, redaction and sanitizing modules |
 | `test_the_running_web_process_has_loaded_no_tool_code` | a tool module loaded in a web process that has answered a chat question and shown a report |
 | `test_chokepoint_boundary.py` | a tool module imported by anything but its plugin module, or a plugin module imported by anything but `registry.py` (and other plugin modules) |
 | `test_registry.py` | a shipped plugin list other than nmap, httpx, ffuf, nuclei and openvas, a registry that can be changed after it is built, or a core module that must change for a new plugin (a test-only plugin must reach the toolbox, the plan, normalization, the report and the toolchain record) |

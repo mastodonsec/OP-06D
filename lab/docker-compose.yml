@@ -1,9 +1,11 @@
-# OP-06D lab: two intentionally vulnerable targets, a redirector and a scanner,
+# OP-06D lab: two intentionally vulnerable targets, a redirector, a name-based site
+# and a scanner,
 # all on ONE internal Docker network with no route to the internet.
 #
 #   scanner (172.31.77.20)  --->  juice-shop (172.31.77.10, port 3000)
 #                           --->  dvwa       (172.31.77.11, port 80)
 #                           --->  redirect   (172.31.77.12, port 80)
+#                           --->  vhost      (172.31.77.13, port 80)
 #
 # ISOLATION
 #   * `labnet` is declared `internal: true`: Docker installs no default route and
@@ -30,6 +32,7 @@
 #   juice-shop  OWASP Juice Shop 20.3.0   image digest sha256:42843723...
 #   dvwa        vulnerables/web-dvwa      image digest sha256:dae203fe...
 #   redirect    nginx 1.28.0-alpine       image digest sha256:30f1c0d7...
+#   vhost       the same nginx image as redirect
 #   scanner     the OP-06D image (repository Dockerfile, `lab` stage):
 #               debian:bookworm-slim @ sha256:8fc23199..., nmap 7.93+dfsg1-1,
 #               nuclei v3.11.1, nuclei-templates v10.5.1 (checksums in the Dockerfile)
@@ -115,6 +118,32 @@ services:
         ipv4_address: 172.31.77.12
         aliases:
           - redirect.lab
+    # Serves HTTP on port 80. No `ports:` on purpose.
+
+  vhost:
+    # Name-based site for the default answer check. nginx 1.28.0 (alpine). The default server
+    # answers 404; a page is served only for the host name hidden.lab, which resolves nowhere.
+    # Config mounted read-only; root filesystem read-only, /tmp is a tmpfs.
+    # Scoped by lab/engagement-vhost.yaml.
+    image: nginx@sha256:30f1c0d78e0ad60901648be663a710bdadf19e4c10ac6782c235200619158284
+    restart: "no"
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./vhost/nginx.conf:/etc/nginx/nginx.conf:ro
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    sysctls:                  # no IPv6 in the container: no link-local path to the host
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+    networks:
+      labnet:
+        ipv4_address: 172.31.77.13
+        aliases:
+          - vhost.lab
     # Serves HTTP on port 80. No `ports:` on purpose.
 
   scanner:

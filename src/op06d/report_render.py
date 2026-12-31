@@ -38,6 +38,7 @@ from pathlib import Path
 
 from op06d.report import (
     COVERAGE_INTRO,
+    DEFAULT_ANSWER_HEADING,
     DEGRADED_APPENDIX,
     DEGRADED_APPENDIX_INTRO,
     DISRUPTION_HEADING,
@@ -163,6 +164,9 @@ tr { break-inside: avoid; page-break-inside: avoid; }
 .disruption { border: 1px solid #7f1d1d; border-left: 5px solid #7f1d1d; background: #fee2e2;
   border-radius: 4px; padding: 0.4rem 0.9rem; margin: 0.5rem 0 1rem; }
 .disruption h3 { color: #7f1d1d; margin-top: 0.4rem; }
+.default-answer { border: 1px solid #92400e; border-left: 5px solid #92400e; background: #fef3c7;
+  border-radius: 4px; padding: 0.4rem 0.9rem; margin: 0.5rem 0 1rem; }
+.default-answer h3 { color: #92400e; margin-top: 0.4rem; }
 .section { page-break-before: always; break-before: page; }
 .section:first-of-type { page-break-before: auto; break-before: auto; }
 code { font-family: "Consolas", "SFMono-Regular", Menlo, monospace; font-size: 9.5pt; }
@@ -211,10 +215,12 @@ def _render_executive_summary(report: Report) -> str:
     if s.disruptions:
         items = "".join(f"<p>{_e(d.text)}</p>" for d in s.disruptions)
         disruption = f'<div class="disruption"><h3>{_e(DISRUPTION_HEADING)}</h3>{items}</div>'
+    default_answer = (f'<div class="default-answer"><h3>{_e(DEFAULT_ANSWER_HEADING)}</h3>'
+                      f"<p>{_e(s.default_answer)}</p></div>" if s.default_answer else "")
     return f"""
 <div class="section">
   <h2>Executive Summary</h2>
-  {disruption}
+  {disruption}{default_answer}
   <p>{_e(s.headline)}</p>
   <p>Assets tested: <strong>{s.assets_tested}</strong></p>
   <table>

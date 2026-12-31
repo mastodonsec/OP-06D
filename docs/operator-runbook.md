@@ -301,6 +301,14 @@ starting with a letter or digit. It names the audit log
 - Plain hostname entries are exact. `acme.com` does not cover `www.acme.com`, and
   `*.acme.com` covers any subdomain but not `acme.com` itself. List what the
   authorization names.
+- Ask the client for the host names served behind each address. A reverse proxy or a
+  server with name-based sites answers a request for the bare address with a default
+  page, so a scan by address alone may not reach the sites behind it. List the names the
+  authorization covers. OP-06D never guesses host names.
+- httpx and ffuf run once per address, with the first entry listed for it. When a host
+  name and its address are both listed, put the name first. For several names on one
+  address, nuclei scans each of them, but httpx and ffuf request only the first: use a
+  separate run for each name they must cover.
 - An `out_of_scope` entry always wins over an `in_scope` match, including wildcard
   and CIDR overlaps. A hostname whose resolved address falls inside an out-of-scope
   range is refused.
@@ -2130,6 +2138,14 @@ are missing or cut, a "Coverage is incomplete" sentence. Then read Assessment co
 assessed, and Limitations & Notes
 ([Read Limitations before calling a target clean](#read-limitations-before-calling-a-target-clean)).
 
+When httpx, and ffuf where it ran, reached only a default answer on a web service, the
+Executive Summary has **Default answer only** before the finding count. It names the
+services and says that sites that may be served there under other host names were not
+tested, and that the absence of findings says nothing about them. The finding count and
+severities do not change. Limitations has the signs seen and what to do, as
+`default_answer_only`. The statement comes from the stored run, so rendering an older run
+again adds it.
+
 When the run quarantined a target, the Executive Summary opens with **Target
 disruption**: which address, when, which tool was running, the signals and the
 probe, and what was not assessed on it. Limitations lists it first as
@@ -2267,7 +2283,7 @@ Use the four buttons, or type a command with arguments:
 | Command | Shows |
 |---|---|
 | `/sitrep` | status, time elapsed, the end of the window, actions done, findings by severity and the last actions |
-| `/debrief` | for a run that has ended: its outcome, counts, findings by severity and what was not completed |
+| `/debrief` | for a run that has ended: its outcome, counts, findings by severity, what was not completed, and the report's statement when web services gave only a default answer |
 | `/findings` | the findings, most severe first; filter with `severity=`, `target=`, `tool=` or `id=`. Each one has the tool's own solution when the tool gives one. With `id=` it shows the evidence too |
 | `/activity` | what was run, when, on what and with which outcome; filter with `target=`, `since=` and `until=`, as `HH:MM` on the day the run started or `YYYY-MM-DDTHH:MM`, in UTC |
 
@@ -2664,7 +2680,8 @@ target and tool:
   and each SecLists file's source, commit, SHA-256 and entry count), how many of the
   requests it could send were sent and at what rate, that auto-calibration filtered
   missing-page responses, and that redirects are not followed, with no recursion and
-  no extensions.
+  no extensions. For each service where it completed and found no path, it says
+  `No path found on <url>: <n> requests sent there.`
 - nuclei: the template pin, the tags, the number of templates loaded, that templates
   tagged `vuln` and the other intrusive and exploit tags were excluded (so generic web
   checks tagged `vuln`, such as missing security headers, did not run), and that HTTP
@@ -2831,6 +2848,18 @@ Look for these in particular:
   missing:
   `<tool> on <target> was stopped at the authorization window end (<time>) after <n>s, before it finished. Its partial output is not used, so what this action would have assessed on <target> was not covered.`
   Rerun what it would have covered in a later window, with margin.
+- `default_answer_only`: one entry per run, with each web service that gave only a
+  default answer and the signs seen there. A service is listed when no path was found on
+  it and one of these holds: its root answered 404 or 421 and ffuf completed there; its
+  root answered 404 or 421 with the default certificate of Traefik or of the Kubernetes
+  ingress controller; its page is the default page of nginx, Apache on Debian or Ubuntu,
+  or IIS, and ffuf completed there. A search that stopped at its time limit, failed or did
+  not run does not count as completed. The entry reads
+  `OP-06D got only a default answer from: <url> (<signs>). OP-06D does not know whether other sites exist there. Sites may be served there under their own host names: ask the client for the host names served at these addresses, add them to the scope, and run again. OP-06D never guesses host names.`
+  When a listed host name was requested, it adds
+  `The in-scope host name <name> was requested at <url>: this name gave only a default answer.`
+  and says `host names this run did not request` instead of `their own host names`. In the
+  new run, list the names as in [step 3](#3-write-the-engagement-file).
 - `nuclei_default_vhost_not_scanned`: with `name_and_ip: once`, the IP's default
   virtual host was not assessed:
   `<ip>: nuclei scanned <hostname> on this address, so the default virtual host of <ip> was not assessed by nuclei. Setting intensity.name_and_ip: both in the engagement file covers it.`

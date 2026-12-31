@@ -892,6 +892,27 @@ def version_display(v: Mapping[str, Any]) -> str:
     return f"ffuf {v[NAME]} (wordlist {WORDLIST_NAME}{size})"
 
 
+def web_facts(coverage: Mapping[str, Any] | None, findings: list[Any]) -> list[dict[str, Any]]:
+    """The path search on each service (``ToolPlugin.web_facts``). It ran to its
+    end unless ffuf stopped at its time limit or every request failed."""
+    out: list[dict[str, Any]] = []
+    for s in (coverage or {}).get("services") or []:
+        try:
+            parts = urlsplit(s["url"])
+            scheme, port = parts.scheme, parts.port
+        except (KeyError, TypeError, ValueError):
+            continue
+        if scheme not in ("http", "https") or port is None:
+            continue
+        requests, errors = _int_or_none(s.get("requests")), _int_or_none(s.get("errors")) or 0
+        failed = requests is not None and errors >= requests
+        out.append({"scheme": scheme, "port": port, "url": s["url"],
+                    "searched": not s.get("stopped_at_maxtime") and not failed,
+                    "paths": sum(f.scheme == scheme and f.port == port for f in findings),
+                    "requests": requests, "errors": errors})
+    return out
+
+
 def health_signals(findings: object) -> list[dict[str, Any]]:
     """What one ffuf result says about the target (``ToolPlugin.health_signals``):
     the requests it sent over all its services, how many failed and how many
@@ -944,4 +965,5 @@ PLUGIN = ToolPlugin(
     fixed_plan_only=True,
     performs=("web content and directory discovery",),
     health_signals=health_signals,
+    web_facts=web_facts,
 )
