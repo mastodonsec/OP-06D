@@ -205,7 +205,14 @@ class ToolPlugin:
     refused as an unknown tool); ``performs`` (items of the report's
     not-performed list, ``op06d.report.NOT_PERFORMED``, that a completed
     action of the tool covers: the report leaves them out of a run in which
-    one completed); ``long_running`` (a ``LongRunning``: the tool is a remote
+    one completed); ``performs_from`` (``findings -> items``: the same list,
+    for an item the tool covers only in some runs, read from its stored
+    findings); ``coverage_from`` (``findings -> text``: a sentence or more
+    after ``coverage_text``, from the findings one action stored);
+    ``login_note`` (long-running plugins only: the tool's own checks can make
+    a login attempt. ``findings -> text``: what the report's approach text
+    says about it once a scan of the tool was started in the run);
+    ``long_running`` (a ``LongRunning``: the tool is a remote
     service the toolbox drives through a remote handle; it must be
     ``fixed_plan_only``, and its ``rate_below_floor`` refusal, and without a
     packets-per-second cap its ``uncapped_not_authorized`` refusal, are listed
@@ -257,6 +264,9 @@ class ToolPlugin:
     decline_examples: str | None = None
     fixed_plan_only: bool = False
     performs: tuple[str, ...] = ()
+    performs_from: Callable[[list[Any]], Sequence[str]] | None = None
+    coverage_from: Callable[[list[Any]], str] | None = None
+    login_note: Callable[[list[Any]], str] | None = None
     long_running: LongRunning | None = None
     check_options: Callable[[Mapping[str, Any], frozenset[str]], Mapping[str, Any]] | None = None
     opt_in: bool = False
@@ -269,6 +279,8 @@ class ToolPlugin:
             raise ValueError(f"plugin name {self.name!r} must be a non-empty identifier")
         if self.opt_in and self.check_options is None:
             raise ValueError(f"plugin {self.name}: an opt-in plugin needs check_options")
+        if self.login_note is not None and self.long_running is None:
+            raise ValueError(f"plugin {self.name}: login_note needs a long-running plugin")
         object.__setattr__(self, "status_causes", MappingProxyType(dict(self.status_causes)))
         refusals = dict(self.refusal_limitations)
         if self.long_running is not None:

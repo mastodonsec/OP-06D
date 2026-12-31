@@ -429,6 +429,9 @@ class ReconstructedRun(_Frozen):
     # findings collected while their target was degraded: finding_id -> {reason, audit_seq}.
     health_events: list[dict[str, Any]] = Field(default_factory=list)
     degraded_findings: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # The plugins of the remote tasks still recorded for the run: a scan whose action is not stored
+    # (the run is still going, or its process died), or one whose stop was not confirmed.
+    remote_plugins: list[str] = Field(default_factory=list)
 
 
 class ChildRow(_Frozen):
@@ -801,6 +804,7 @@ class EvidenceReader:
             address_plan=self.get_address_plan(run_id), interruption=self.get_interruption(run_id),
             merges=self.get_merges(run_id), egress=self.get_egress(run_id),
             health_events=self.list_health_events(run_id), degraded_findings=self.degraded_findings(run_id),
+            remote_plugins=[t.plugin for t in self.list_remote_tasks(run_id)],
         )
 
     def list_health_events(self, run_id: str) -> list[dict[str, Any]]:

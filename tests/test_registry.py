@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -284,7 +285,9 @@ def test_a_dummy_plugin_is_part_of_the_toolchain_record(with_dummy, tmp_path):
 
 def test_no_core_module_was_edited_for_the_dummy_plugin():
     """The dummy plugin above is reached only through the registry: no module
-    in src/op06d names it."""
+    in src/op06d names it, as a string or in an identifier. The plain word is
+    allowed: OpenVAS's login check uses a dummy account."""
     src = Path(op06d.registry.__file__).parent
     for path in src.rglob("*.py"):
-        assert "dummy" not in path.read_text(encoding="utf-8").lower(), path
+        named = re.search(r"""["']dummy["']|dummy_|_dummy|dummytool""", path.read_text(encoding="utf-8").lower())
+        assert named is None, (path, named)

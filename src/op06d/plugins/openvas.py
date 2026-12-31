@@ -49,6 +49,13 @@ run's port scans found there (``open_ports_from_run``):
   mention of the stand-in in its text become the pinned address, and a result
   whose text shows the gateway (a traceroute) is labelled as seen through
   the OP-06D egress gateway.
+* **Results left out.** A few checks cannot describe a target behind the
+  gateway (``LEFT_OUT_CHECKS``). Their results are not findings: one
+  Limitation says so and keeps them as its raw data. The Host Summary keeps
+  its finding, without its traceroute.
+* **What the stored results show.** When the report is built, the SSL/TLS
+  version check shows that TLS was checked, and on which ports, and the SSH
+  check shows a login attempt with OpenVAS's dummy account.
 * **Versions.** gvmd's ``get_version`` answers the GMP protocol version; it
   and the NVT feed version go into the report's tool versions.
 
@@ -752,6 +759,9 @@ class OpenvasHandle(RemoteHandle):
             self.facts["results_total"] = total
         self.facts["results_below_qod"] = self._count_below_qod(gmp, total if total is not None and total >= 0
                                                                 else len(rows))
+        left_out = sum(1 for r in rows if r["oid"] in LEFT_OUT_CHECKS)
+        if left_out:
+            self.facts["results_left_out"] = left_out
         egress = self._request.egress
         if egress is not None:
             rows = [map_back(r, egress.stand_in, self._request.target, egress.gateway) for r in rows]
@@ -858,6 +868,37 @@ RATE_NOT_CAPPED = "openvas_rate_not_capped"
 MAY_DISRUPT = "openvas_may_disrupt"
 NOT_RUN = "openvas_not_run"
 FAILED = "openvas_failed"
+LEFT_OUT = "openvas_results_left_out"
+
+_OID = "1.3.6.1.4.1.25623.1.0."
+# Checks whose results cannot describe the target, because the scanner reaches it only
+# through the egress gateway: OID -> (the check's name, why).
+LEFT_OUT_CHECKS: Mapping[str, tuple[str, str]] = {
+    _OID + "147205": ("IP Forwarding Enabled - Active Check",
+                      "it tests the next hop, which is always the gateway"),
+    _OID + "51662": ("Traceroute", "the gateway hides the real route"),
+}
+# The same words for every action, so the report lists it once per run.
+_LEFT_OUT_TEXT = (
+    "The results of these OpenVAS checks are left out of the findings, because OpenVAS reaches a target only "
+    "through the OP-06D egress gateway and they cannot describe the target: "
+    + "; ".join(f"{name} ({why})" for name, why in LEFT_OUT_CHECKS.values())
+    + ". Whether the target forwards IP packets, and the network route to it, were not assessed.")
+HOST_SUMMARY_OID = _OID + "810003"
+SSH_LOGIN_OID = _OID + "10267"  # SSH Server type and version
+SSH_LOGIN_PHRASE = "Concluded from remote connection attempt with credentials"
+TLS_VERSIONS_OID = _OID + "105782"  # SSL/TLS: Version Detection
+TLS_REVIEW = "TLS/SSL configuration review"  # an item of op06d.report.NOT_PERFORMED
+_TRACEROUTE_PART = re.compile(r"\btraceroute:.*?(?=\s(?:TCP|UDP) ports:|$)", re.S)
+
+
+def _without_traceroute(detection: str) -> str:
+    """A Host Summary's text without its ``traceroute:`` part, and without the
+    gateway label when only that part named the gateway."""
+    text = _TRACEROUTE_PART.sub("", detection)
+    if "(the OP-06D egress gateway)" not in text:
+        text = re.sub(rf"^{re.escape(GATEWAY_LABEL)} \([^)]*\)\. ", "", text)
+    return text.strip()
 _FAILURE_CODES = frozenset({"remote_error", "tool_exception"})
 
 
@@ -869,7 +910,8 @@ def normalize_openvas(findings: object, *, provenance: Provenance, in_scope=None
     services. A scan that failed is noted with gvmd's answer: ``openvas_not_run``
     when it never started (gvmd not ready, no connection or login, a GMP call
     refused while setting up), ``openvas_failed`` when it failed after it
-    started. Never raises."""
+    started. The results of ``LEFT_OUT_CHECKS`` are one ``openvas_results_left_out``
+    issue, with the results in its raw data, instead of findings. Never raises."""
     if not isinstance(findings, dict):
         return [], [tool_issue("malformed_openvas_output", "findings is not a dict", findings)]
     issues: list[NormalizationIssue] = []
@@ -895,10 +937,16 @@ def normalize_openvas(findings: object, *, provenance: Provenance, in_scope=None
         else:
             issues.append(tool_issue(NOT_RUN, f"The OpenVAS scan of {hosts} did not run: {why}.", raw))
     out: list[Finding] = []
+    left_out: list[dict[str, Any]] = []
     for r in findings.get("results") or []:
         if not isinstance(r, dict) or not isinstance(r.get("host"), str) or not r.get("oid"):
             issues.append(tool_issue("malformed_openvas_result", "a result is not an OpenVAS result", r))
             continue
+        if r["oid"] in LEFT_OUT_CHECKS:
+            left_out.append({k: r.get(k) for k in ("oid", "name", "host", "port_text", "detection", "result_id")})
+            continue
+        if r["oid"] == HOST_SUMMARY_OID:
+            r = {**r, "detection": _without_traceroute(str(r.get("detection") or ""))}
         score = float(r.get("severity") or 0)
         severity = severity_band(score)
         port = r.get("port") if isinstance(r.get("port"), int) else None
@@ -918,6 +966,8 @@ def normalize_openvas(findings: object, *, provenance: Provenance, in_scope=None
             + [f"DFN-CERT {c}" for c in r.get("dfn_cert") or []]
         out.append(finding.model_copy(update={"cve": list(r.get("cves") or []), "cvss_score": score,
                                               "references": references}))
+    if left_out:
+        issues.append(tool_issue(LEFT_OUT, _LEFT_OUT_TEXT, {"results": left_out}))
     return out, issues
 
 
@@ -938,6 +988,44 @@ def coverage_text(c: Mapping[str, Any] | None) -> str:
     text += (f", alive test {facts.get('alive_test') or ALIVE_TEST}, max_hosts={limits.get('max_hosts')}, "
              f"max_checks={limits.get('max_checks')}: {c.get('results', 0)} result(s) with a QoD of "
              f"{qod} or more{_below_text(facts.get('results_below_qod'), qod)}.")
+    if facts.get("results_left_out"):
+        text += (f" {facts['results_left_out']} of the results read cannot describe the target and were left out "
+                 "(see Limitations & Notes).")
+    return text
+
+
+def _with_oid(findings: list[Any], oid: str) -> list[Any]:
+    return [f for f in findings if f.evidence.get("oid") == oid]
+
+
+def coverage_from(findings: list[Any]) -> str:
+    """After ``coverage_text``: that TLS was checked and on which ports, when
+    the action's stored results show it."""
+    tls = _with_oid(findings, TLS_VERSIONS_OID)
+    if not tls:
+        return ""
+    ports = ", ".join(str(p) for p in sorted({f.port for f in tls if f.port is not None})) or "not recorded"
+    return f"TLS versions, cipher suites and certificates were checked on TCP port(s) {ports}."
+
+
+def performs_from(findings: list[Any]) -> tuple[str, ...]:
+    """The TLS review, only when OpenVAS found a TLS service and checked it. Its
+    family "SSL and TLS" does not show that: it also holds an SSH check."""
+    return (TLS_REVIEW,) if _with_oid(findings, TLS_VERSIONS_OID) else ()
+
+
+def login_note(findings: list[Any]) -> str:
+    """The login attempt OpenVAS's own checks can make, and where a stored
+    result shows one. The detection text comes from the target: it is only
+    matched against a fixed phrase, never shown here."""
+    text = ("OpenVAS's checks can make a login attempt with a fixed dummy account (user OpenVASVT) to identify a "
+            "service, which leaves a failed login in the target's logs and can trigger an automatic block.")
+    seen = sorted({(str(f.ip or f.hostname or "an unrecorded host"), f.port or 0)
+                   for f in _with_oid(findings, SSH_LOGIN_OID)
+                   if SSH_LOGIN_PHRASE in str(f.evidence.get("detection") or "")})
+    if seen:
+        text += (" A stored result shows such an attempt on "
+                 + ", ".join(f"{host} port {port}/tcp" if port else host for host, port in seen) + ".")
     return text
 
 
@@ -999,8 +1087,10 @@ def methodology(coverages: list[Mapping[str, Any]], findings: list[Any]) -> list
     counted = [b for b in below if isinstance(b, int) and not isinstance(b, bool)]
     below_text = ("" if not below else f" ({sum(counted)} result(s) below {qod} not reported)"
                   if len(counted) == len(below) else f" (results below {qod}: {NOT_COUNTED})")
+    left_out = any(c["facts"].get("results_left_out") for c in coverages if isinstance(c.get("facts"), dict))
+    each = "finding each" + (" except the results left out (see Limitations & Notes)" if left_out else "")
     lines.append(f"Results kept: QoD {qod} or more (Greenbone's default filter){below_text}, one "
-                 "finding each; severity from Greenbone's CVSS score in Greenbone's bands: Critical 9.0 to 10.0, "
+                 f"{each}; severity from Greenbone's CVSS score in Greenbone's bands: Critical 9.0 to 10.0, "
                  "High 7.0 to 8.9, Medium 4.0 to 6.9, Low 0.1 to 3.9, Log (0.0) as Info.")
     lines.append(ODBL_NOTICE + ".")
     if any(f.evidence.get("cert_bund") for f in findings):
@@ -1072,9 +1162,12 @@ PLUGIN = ToolPlugin(
                          grouped_verb="vulnerability-scanned"),),
     status_causes={},
     refusal_limitations={NO_OPEN_PORTS: f"{NAME}_not_run"},
-    once_per_run_issue_kinds=frozenset({RATE_NOT_CAPPED, MAY_DISRUPT}),
+    once_per_run_issue_kinds=frozenset({RATE_NOT_CAPPED, MAY_DISRUPT, LEFT_OUT}),
     finding_view=finding_view,
     fixed_plan_only=True,
+    performs_from=performs_from,
+    coverage_from=coverage_from,
+    login_note=login_note,
     long_running=LONG_RUNNING,
     check_options=check_options,
     opt_in=True,

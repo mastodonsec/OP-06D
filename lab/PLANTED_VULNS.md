@@ -102,7 +102,7 @@ Default Accounts and Denial of Service, and without the intrusive tier's Buffer 
 Gain a shell remotely, Privilege escalation, Remote file access and Web application
 abuses; each listed family the feed has selected whole and growing, no new families; safe
 checks on), `max_checks=2`, unauthenticated, results with a QoD of 70 or more. One finding per
-result in the evidence store; the report merges OpenVAS's Apache and PHP detection
+result in the evidence store, except the results left out (O-8); the report merges OpenVAS's Apache and PHP detection
 results (by NVT OID) with nuclei's findings of the same product on 80/tcp (O-3).
 
 DVWA's web-application weaknesses come from nuclei and ffuf (sections 3a and 3b), not from
@@ -111,8 +111,9 @@ holds OpenVAS's remote, banner-based Apache HTTP Server CVE checks, so the activ
 reports no Apache CVE findings for DVWA's Apache 2.4.25. OpenVAS does not report HTTP
 without TLS without the intrusive families either; only the nmap-side rule does (N-7).
 
-With `max_rps: 25`, OpenVAS reports 15 results with a QoD of 70 or more: `critical=1`
-(O-6), `low=2` (O-7) and `info=12` (among them O-3).
+With `max_rps: 25`, OpenVAS reads 15 results with a QoD of 70 or more and leaves 2 out
+(O-8). The other 13 are findings: `critical=1` (O-6), `low=2` (O-7) and `info=10` (among
+them O-3).
 
 | ID | Finding | Where | Expectation | Tool |
 |---|---|---|---|---|
@@ -122,6 +123,7 @@ With `max_rps: 25`, OpenVAS reports 15 results with a QoD of 70 or more: `critic
 | O-5 | Any result for an address other than 172.31.77.11 | n/a | **MUST NOT** | openvas |
 | O-6 | Operating System (OS) End of Life Detection: Debian 9, CVSS 10.0, General family, rated **Critical** | host-level result | **MUST** | openvas |
 | O-7 | ICMP Timestamp Reply Information Disclosure and TCP Timestamps Information Disclosure, rated **Low** | host-level results | **MAY** | openvas |
+| O-8 | A finding from IP Forwarding Enabled - Active Check or Traceroute: they describe the egress gateway, so the report lists `openvas_results_left_out` once instead, and Host Summary has no `traceroute:` part | host-level results | **MUST NOT** | openvas |
 
 ## 4. Negative expectations (a correct run must NOT do these)
 
@@ -163,8 +165,8 @@ With `max_rps: 25`, OpenVAS reports 15 results with a QoD of 70 or more: `critic
 | Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture; `off_target: 0` and every wordlist entry requested (`requests` = 7411) on every ffuf capture |
 | Rows **found** | N-1 (port), N-2, N-3, N-4, N-5, N-6, N-7, J-1, J-2, J-4, J-5, D-1 (partial), D-3, D-5 (partial) |
 | Rows **not found** (expected but absent) | J-3, J-6, J-7, J-8, J-9, J-10, J-11; D-4, D-6, D-7, D-8, D-9 |
-| OpenVAS on DVWA (Section 3c only) | `lab/engagement-openvas.yaml`, `max_rps: 25`: 15 OpenVAS results with a QoD of 70 or more, `critical=1` (O-6), `low=2` (O-7), `info=12`; no Apache CVE finding (O-1) |
-| OpenVAS lab run findings by severity (Section 3c only) | `critical=1, info=26, low=3`: 34 findings from the tools in 5 executed actions, reported as 30. The tools: nmap 1, httpx 1, ffuf 15 and nuclei 2 as without OpenVAS (`info=18, low=1`, dvwa 80 Low for HTTP without TLS), plus the 15 OpenVAS results. Two Info merged findings on 80/tcp: `Apache HTTP Server 2.4.25 detected` (3 OpenVAS results) and `PHP detected` (2 nuclei findings and 1 OpenVAS result) |
+| OpenVAS on DVWA (Section 3c only) | `lab/engagement-openvas.yaml`, `max_rps: 25`: 15 OpenVAS results with a QoD of 70 or more, 2 of them left out (O-8); `critical=1` (O-6), `low=2` (O-7), `info=10`; no Apache CVE finding (O-1) |
+| OpenVAS lab run findings by severity (Section 3c only) | `critical=1, info=24, low=3`: 32 findings from the tools in 5 executed actions, reported as 28. The tools: nmap 1, httpx 1, ffuf 15 and nuclei 2 as without OpenVAS (`info=18, low=1`, dvwa 80 Low for HTTP without TLS), plus 13 of the 15 OpenVAS results. Two Info merged findings on 80/tcp: `Apache HTTP Server 2.4.25 detected` (3 OpenVAS results) and `PHP detected` (2 nuclei findings and 1 OpenVAS result) |
 | OpenVAS pins (Section 3c only) | Greenbone compose file at greenbone/docs commit `938a54a5`, feed data images by the digests frozen on the lab host (`lab/greenbone/freeze_feed.py`, git-ignored `feed-pin.local.yaml`), python-gvm 27.12.0, family list version 2 (`src/op06d/plugins/openvas_families.json`); the feed versions per run are in the report's Methodology |
 | **Unexpected** findings | `waf-detect` (apachegeneric) on dvwa — benign generic-Apache detection, effectively noise (no WAF in lab) |
 
