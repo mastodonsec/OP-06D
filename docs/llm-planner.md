@@ -4,8 +4,15 @@
 
 | `--planner` | What decides the next action |
 |---|---|
-| `fixed` (default) | `plan_recon()`: an nmap service scan once per in-scope address or range, then an httpx probe of the open ports it found, an ffuf path discovery on the HTTP(S) services httpx confirmed and a nuclei default-tag scan, each once per listed host name by `intensity.name_and_ip` ([engagement-parser.md](engagement-parser.md#how-the-fixed-planner-uses-name_and_ip)) |
+| `fixed` (default) | `plan_recon()`: an nmap service scan once per in-scope address or range, then an httpx probe of the open ports it found, an ffuf path discovery on the HTTP(S) services httpx confirmed and a nuclei default-tag scan of the same services, each once per listed host name by `intensity.name_and_ip` ([engagement-parser.md](engagement-parser.md#how-the-fixed-planner-uses-name_and_ip)) |
 | `llm` | the `Orchestrator` loop ([orchestrator.md](orchestrator.md)), driven by a model through an adapter in `op06d.llm` |
+
+A nuclei action the model proposes without `port` or `scheme` scans the HTTP(S)
+services httpx confirmed in this run for the same target; the model does not choose or see
+that list as a parameter. Without a confirmed service, nuclei gets the bare address and
+for web services tries only ports 80 and 443, so the model should run httpx first. With
+`port` or `scheme`, nuclei scans that one URL
+([nuclei-tool.md](nuclei-tool.md#targets)).
 
 Both planners use the same `GatedToolbox`, audit log, evidence store and report.
 Both store each action, with its findings and issues, in the evidence store as

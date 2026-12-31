@@ -98,7 +98,7 @@ def test_wrapper_argv_text_is_one_line_per_argv():
     lines = wrapper_argv.format_argvs(argvs).splitlines()
     assert len(lines) == len(argvs)
     assert sum(line.startswith("/usr/bin/nmap ") for line in lines) == 8
-    assert sum(line.startswith("/usr/bin/nuclei ") for line in lines) == 2
+    assert sum(line.startswith("/usr/bin/nuclei ") for line in lines) == 5
     httpx = [line for line in lines if line.startswith("/usr/bin/httpx ")]
     assert len(httpx) == 2 and "-version" not in " ".join(httpx)
     assert " -u 172.31.77.11 -p 80 -allow 172.31.77.11 " in httpx[0] and "-H Host: dvwa.lab -sni dvwa.lab" in httpx[0]

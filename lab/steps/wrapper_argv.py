@@ -8,7 +8,7 @@ Runs inside the scanner:
 
     python3 /lab/steps/wrapper_argv.py [--json]
 
-Prints one argv per line (eight nmap, two httpx, three ffuf, two nuclei);
+Prints one argv per line (eight nmap, two httpx, three ffuf, five nuclei);
 ``--json`` prints the list of argvs for lab/validation_harness.py.
 
 Lab-only: it calls ``NmapTool.run``, ``HttpxTool.run``, ``FfufTool.run`` and ``NucleiTool.run`` directly, outside
@@ -67,6 +67,8 @@ def build_argvs(nmap_kwargs: dict[str, Any] | None = None,
     nu = NucleiTool(50, template_dir=TEMPLATE_DIR, runner=cap, **(nuclei_kwargs or {}))
     nu.run(TARGET_HOST, {})
     nu.run(TARGET_HOST, {"tags": ["tech", "cve"], "severity": ["info", "high"]})
+    # On confirmed services: web, network and SSL templates, one process each.
+    nu.run(TARGET_IP, {}, hostname=TARGET_HOST, http_services=(("http", 80), ("https", 8443)))
     return seen
 
 

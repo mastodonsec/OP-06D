@@ -10,14 +10,34 @@ allow-list whose members cannot carry a host or URL; the rate limit derived from
 selection; secrets redacted before they reach the audit log; errors returned as
 structured results, never raised.
 
-Non-default ports: the gate approves a bare host/IP/CIDR, so by default nuclei is
-pointed at the bare target and probes 80/443, which cannot reach a service on a
-non-default port (e.g. Juice Shop on 3000 in the lab). Two optional
-parameters fix this without opening a host-smuggling path: ``port`` (a strict
-int, 1-65535) and ``scheme`` (the fixed enum ``http``/``https``). Neither can
-hold a host string, so the request's host is always exactly the gate-approved
-target - ``_target_url`` builds ``scheme://target[:port]`` from the approved
-target, never from anything the planner supplies.
+What it scans: the toolbox passes the HTTP(S) services httpx confirmed in this
+run for the pinned address and the requested host name (``http_services``, from
+``optional_http_services_from_run``); they are never a parameter. ``_passes``
+turns them into at most three nuclei processes, one after another, so
+``max_rps`` holds for the whole action:
+
+* ``web``: HTTP templates (``-pt http``) on every confirmed service, as
+  ``scheme://<pinned ip>:<port>``, in one process.
+* ``network``: every other template type (``-ept http,headless``) on the bare
+  address. nuclei aims a network or JavaScript template at its own port (21,
+  22, ...) only for a target without a port: given ``http://ip:5000`` it sends
+  the template to 5000, and given ``http://ip:80`` a network template to 80. A
+  bare address cannot join the ``web`` process, because nuclei would then also
+  send the HTTP templates to 80 or 443.
+* ``tls``: SSL templates (``-pt ssl``) on the confirmed https services on
+  other ports than 443, which is where the bare address sends them.
+
+An HTTP template that names a port of its own (``op06d.nuclei_port_audit``,
+bundled as ``nuclei_fixed_port_templates.json``) is excluded unless all its
+ports are confirmed. Without confirmed services nuclei gets the bare address in
+one process and tries 80 and 443, and the coverage facts say so.
+
+Explicit port: the planner may set ``port`` (a strict int, 1-65535) and
+``scheme`` (the fixed enum ``http``/``https``); either one replaces the
+confirmed services. Neither can hold a host string, so the request's host is
+always exactly the gate-approved target - ``_target_url`` builds
+``scheme://target[:port]`` from the approved target, never from anything the
+planner supplies.
 
 The three nuclei-specific controls:
 
@@ -34,8 +54,9 @@ The three nuclei-specific controls:
    (``interactsh_server``); public servers are refused in the engagement schema
    and again here.
 3. Redirects are never followed (``-disable-redirects``). As a second layer,
-   any result whose host is not the approved target is removed from the findings
-   and reported as ``off_target_activity``.
+   any result whose host is not the approved target, and any web result on a
+   port that was not scanned, is removed from the findings and reported as
+   ``off_target_activity``.
 
 Reproducibility: templates come from the pinned ``template_dir`` and are
 never updated by the tool (``-disable-update-check``); an optional
@@ -125,7 +146,7 @@ rather than silently running without the backstop.
 
 The authorization window bounds every call (``op06d.tools``, "Deadline"): the
 subprocess timeout is capped at the time left before the call's deadline, and
-a call with less than ``MIN_RUN_SECONDS`` left is refused as
+a call with less than ``MIN_RUN_SECONDS`` left per service is refused as
 ``window_too_short`` (``window_refusal``, before the gate; ``_run`` refuses it
 again). A run cut off by the capped timeout ends as ``deadline_reached``.
 """
@@ -139,11 +160,13 @@ import re
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from op06d.engagement import PUBLIC_INTERACTSH_DOMAINS, Engagement
+from op06d.normalize import url_scheme_port
 if TYPE_CHECKING:
     from op06d.toolplugin import BuildContext
 
@@ -165,8 +188,17 @@ from op06d.tools import (
 # The least time left before the deadline that a call is started with. The
 # default-tag selection against one host took 49 s at the median and 63 s at
 # the 95th percentile over 156 lab runs (2 took more than 90 s); with less
-# time, most calls would be cut off and report a partial scan.
+# time, most calls would be cut off and report a partial scan. An action on
+# several confirmed services needs it once per service.
 MIN_RUN_SECONDS = 90
+
+# What the plan and the run brief show as nuclei's input.
+SERVICES_FROM_RUN = ("template checks on the HTTP(S) services httpx confirmed for this target in this run, "
+                     "or on ports 80 and 443 when there are none")
+# The ports nuclei's own probe tries for a bare address.
+BARE_WEB_PORTS = (80, 443)
+_SCHEME_PORTS = {"http": 80, "https": 443}
+_WEB_TYPES = ("", "http", "headless")  # result types that are about a web service
 
 # --- curated vocabulary -----------------------------------------------------
 
@@ -265,6 +297,37 @@ def load_false_positive_suppressions(path: str) -> dict[tuple[str, str], str]:
             )
         out[(fields[0].strip(), fields[1].strip())] = fields[2].strip()
     return out
+
+
+# The bundled list of HTTP templates that request a port of their own, shipped
+# next to this module: template id -> those ports. Regenerate with
+# scripts/generate_nuclei_fixed_port_templates.py when the pin changes.
+DEFAULT_FIXED_PORTS_PATH = os.path.join(
+    os.path.dirname(__file__), "nuclei_fixed_port_templates.json",
+)
+
+
+class FixedPortListError(Exception):
+    """The fixed-port template list could not be loaded. Fail-closed: callers
+    must refuse to run rather than request ports the run did not confirm."""
+
+
+def load_fixed_port_templates(path: str) -> dict[str, frozenset[int]]:
+    """Load the list as ``{template id: ports}``. Raises
+    ``FixedPortListError`` if it is missing, unreadable, not JSON or not that
+    shape."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise FixedPortListError(f"could not read the fixed-port template list {path!r}: {exc}") from None
+    entries = data.get("fixed_port_templates") if isinstance(data, dict) else None
+    if not isinstance(entries, dict) or not all(
+            isinstance(ports, list) and ports
+            and all(isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 65535 for n in ports)
+            for ports in entries.values()):
+        raise FixedPortListError(f"{path!r} does not have the expected 'fixed_port_templates' map of ports")
+    return {tid: frozenset(ports) for tid, ports in entries.items()}
 
 
 def _csv(items: Any) -> str:
@@ -458,6 +521,12 @@ def parse_request_stats(stderr: str) -> dict[str, Any]:
     return out
 
 
+def _total(counts: Iterable[int | None]) -> int | None:
+    """The sum, or None when one of them is unknown."""
+    values = list(counts)
+    return None if None in values else sum(n for n in values if n is not None)
+
+
 def _hostname_of(value: str) -> str:
     value = value.strip()
     if "://" not in value:
@@ -496,6 +565,34 @@ def on_target(finding: Mapping[str, Any], target: str) -> bool:
     return True
 
 
+def on_scanned_port(finding: Mapping[str, Any], scanned: frozenset[int],
+                    fixed_ports: Mapping[str, frozenset[int]]) -> bool:
+    """False for a web result (type http or headless, or none) on a port
+    nuclei was not given: neither in ``scanned`` nor one the template names
+    itself (``fixed_ports``). A network, SSL, JavaScript or DNS template
+    connects to its own port, so its result counts on any."""
+    if str(finding.get("type") or "").strip().lower() not in _WEB_TYPES:
+        return True
+    _, port = url_scheme_port(finding.get("matched_at"))
+    return port is None or port in scanned or port in fixed_ports.get(str(finding.get("template_id")), ())
+
+
+def nothing_selected(stderr: str) -> bool:
+    """Whether nuclei ended because no template matched its selection."""
+    return "no templates provided for scan" in stderr.lower()
+
+
+@dataclass(frozen=True)
+class ScanPass:
+    """One nuclei process of an action: its ``-u`` targets, its template type
+    flags, and the template ids it leaves out besides the write-method ones."""
+
+    name: str  # "single", "web", "network" or "tls"
+    targets: tuple[str, ...]
+    types: tuple[str, ...] = ()
+    excluded_ids: frozenset[str] = frozenset()
+
+
 # --- the tool ---------------------------------------------------------------
 
 class NucleiTool:
@@ -504,8 +601,10 @@ class NucleiTool:
         "Templated web and service checks via nuclei, using a curated, pinned template set. "
         "Select with 'severity' (a list from info, low, medium, high, critical) and 'tags' (a list; "
         + ", ".join(sorted(ACTIVE_TAGS)) + " are low impact; intrusive tags need operator approval). "
-        "Optional 'port' (1-65535) and 'scheme' (http, https) target a non-default port or force "
-        "a scheme; both apply only to the gate-approved target, never a second host. "
+        "Without 'port' or 'scheme' it scans every HTTP(S) service httpx confirmed on the target in this "
+        "run, so run httpx first; with none confirmed it tries only ports 80 and 443. "
+        "Optional 'port' (1-65535) and 'scheme' (http, https) scan that one port or scheme "
+        "instead; both apply only to the gate-approved target, never a second host. "
         "Default: low-impact detection tags only. Redirects are not followed."
     )
     risk = Risk.ACTIVE_RECON  # baseline; risk_for refines it per invocation
@@ -513,6 +612,7 @@ class NucleiTool:
     allowed_parameters = frozenset({"severity", "tags", "template_ids", "port", "scheme"})
     sensitive_parameters: frozenset[str] = frozenset()
     SCHEMES = ("http", "https")
+    optional_http_services_from_run = SERVICES_FROM_RUN
 
     def __init__(
         self,
@@ -526,6 +626,7 @@ class NucleiTool:
         config_path: str | None = None,
         write_method_exclusions_path: str = DEFAULT_WRITE_METHOD_EXCLUSIONS_PATH,
         false_positives_path: str = DEFAULT_FALSE_POSITIVES_PATH,
+        fixed_ports_path: str = DEFAULT_FIXED_PORTS_PATH,
         run_timeout_s: float = 900.0,
         request_timeout_s: int = 10,
         runner: Callable[..., ProcessResult] = run_subprocess,
@@ -581,6 +682,11 @@ class NucleiTool:
         except FalsePositiveListError:
             self._false_positives = None
         self._false_positives_path = false_positives_path
+        try:
+            self._fixed_ports: dict[str, frozenset[int]] | None = load_fixed_port_templates(fixed_ports_path)
+        except FixedPortListError:
+            self._fixed_ports = None  # every run is refused (fixed_port_list_unavailable)
+        self._fixed_ports_path = fixed_ports_path
 
         self.max_rps = max_rps
         self._template_dir = template_dir
@@ -696,23 +802,33 @@ class NucleiTool:
             self._curated[i] >= Risk.EXPLOIT for i in parameters.get("template_ids", []) or []
         )
 
-    def window_refusal(self, parameters: Mapping[str, Any], seconds_left: float) -> str | None:
+    @staticmethod
+    def takes_http_services(parameters: Mapping[str, Any]) -> bool:
+        """An explicit ``port`` or ``scheme`` replaces the confirmed services."""
+        return "port" not in parameters and "scheme" not in parameters
+
+    def window_refusal(self, parameters: Mapping[str, Any], seconds_left: float, *,
+                       http_services: Sequence[tuple[str, int]] | None = None) -> str | None:
         """Refused before the gate and the approval prompt: less than
-        ``MIN_RUN_SECONDS`` left before the deadline."""
-        short = self._too_short(seconds_left)
+        ``MIN_RUN_SECONDS`` left before the deadline for each of the
+        ``http_services`` the action scans (one when there are none)."""
+        short = self._too_short(seconds_left, len(http_services or ()))
         return f"{WINDOW_TOO_SHORT}: {short}" if short else None
 
     @staticmethod
-    def _too_short(seconds_left: float) -> str | None:
-        if seconds_left >= MIN_RUN_SECONDS:
+    def _too_short(seconds_left: float, services: int = 1) -> str | None:
+        need = MIN_RUN_SECONDS * max(1, services)
+        if seconds_left >= need:
             return None
-        return (f"nuclei needs at least {MIN_RUN_SECONDS}s, but only {max(0, int(seconds_left))}s are "
+        what = f" for {services} services" if services > 1 else ""
+        return (f"nuclei needs at least {need}s{what}, but only {max(0, int(seconds_left))}s are "
                 "left before the deadline, so nuclei was not started. Plan a longer window.")
 
-    def run_timeout_for(self, seconds_left: float | None = None) -> float:
-        """Subprocess timeout: ``run_timeout_s``, capped at the time left
-        before the deadline when ``seconds_left`` is given."""
-        return self._run_timeout if seconds_left is None else max(0.0, min(self._run_timeout, seconds_left))
+    def run_timeout_for(self, seconds_left: float | None = None, services: int = 1) -> float:
+        """The action's time limit: ``run_timeout_s`` per service, capped at
+        the time left before the deadline when ``seconds_left`` is given."""
+        limit = self._run_timeout * max(1, services)
+        return limit if seconds_left is None else max(0.0, min(limit, seconds_left))
 
     # -- argv -----------------------------------------------------------------
     @staticmethod
@@ -728,25 +844,51 @@ class NucleiTool:
         port = parameters.get("port")
         scheme = parameters.get("scheme")
         if port is None and scheme is None:
-            return target  # unchanged: nuclei is given the bare target, as before
-        host = f"[{target}]" if ":" in target and not target.startswith("[") else target
-        url = f"{scheme or 'https'}://{host}"
+            return target  # the bare target: nuclei probes 80 and 443 itself
+        url = f"{scheme or 'https'}://{NucleiTool._url_host(target)}"
         return f"{url}:{port}" if port is not None else url
+
+    @staticmethod
+    def _url_host(target: str) -> str:
+        return f"[{target}]" if ":" in target and not target.startswith("[") else target
+
+    def _passes(self, target: str, parameters: Mapping[str, Any],
+                http_services: Sequence[tuple[str, int]]) -> list[ScanPass]:
+        """The nuclei processes of one action, in the order they run (see the
+        module docstring). ``http_services`` are the toolbox's, and every URL's
+        host is ``target``."""
+        if not http_services:
+            return [ScanPass("single", (self._target_url(target, parameters),))]
+        def url(scheme: str, port: int) -> str:
+            return f"{scheme}://{self._url_host(target)}:{port}"
+
+        ports = {port for _, port in http_services}
+        elsewhere = frozenset(tid for tid, own in (self._fixed_ports or {}).items() if not own <= ports)
+        passes = [
+            ScanPass("web", tuple(url(*s) for s in http_services), ("-pt", "http"), elsewhere),
+            ScanPass("network", (target,), ("-ept", "http,headless")),
+        ]
+        tls = tuple(url(scheme, port) for scheme, port in http_services if scheme == "https" and port != 443)
+        return passes + ([ScanPass("tls", tls, ("-pt", "ssl"))] if tls else [])
 
     def build_argv(
         self, nuclei: str, target: str, parameters: Mapping[str, Any], hostname: str | None = None,
-        *, config_path: str | None = None,
+        *, config_path: str | None = None, scan: ScanPass | None = None,
     ) -> list[str]:
         """Pure: never touches the filesystem. ``config_path``, when given,
         overrides what ``-config`` points at for this call (``_run`` always
         passes the real per-run path here); otherwise falls back to the
         operator's ``config_path`` or, failing that, a deterministic
-        placeholder - either way, ``-config`` is now unconditional."""
+        placeholder - either way, ``-config`` is now unconditional. ``scan``
+        is the process to build for (default: the run without confirmed
+        services)."""
+        scan = scan or self._passes(target, parameters, ())[0]
         resolved_config = config_path or self._config or self._fallback_config_path
         concurrency = max(1, min(self.max_rps, 10))
         argv = [nuclei, "-config", resolved_config]
+        for one in scan.targets:
+            argv += ["-u", one]
         argv += [
-            "-u", self._target_url(target, parameters),
             "-t", self._template_dir,  # the operator's pinned set: the only -t
             # No -silent: it hides the max-host-error skip line ("Skipped <host>
             # from target list as found unresponsive"). Results stay JSONL on
@@ -761,11 +903,12 @@ class NucleiTool:
             "-disable-redirects",
             "-stats", "-stats-json", "-si", "1",  # templates-loaded instrumentation, stderr only
         ]
-        if self._write_method_exclusion_ids:
+        excluded_ids = (self._write_method_exclusion_ids or frozenset()) | scan.excluded_ids
+        if excluded_ids:
             # Structural, regardless of tags or template_ids - a
             # write-method template is excluded even if it carries no
             # danger tag at all.
-            argv += ["-eid", _csv(sorted(self._write_method_exclusion_ids))]
+            argv += ["-eid", _csv(sorted(excluded_ids))]
         if hostname:
             # ``target`` is the gate-pinned IP, never a hostname (the
             # tool performs no DNS of its own), so vhost routing and TLS SNI
@@ -785,27 +928,32 @@ class NucleiTool:
             argv += ["-exclude-tags", _csv(blocked)]
         if parameters.get("template_ids"):
             argv += ["-id", _csv(sorted(set(parameters["template_ids"])))]
-        return argv
+        return argv + list(scan.types)
 
     # -- run ------------------------------------------------------------------
     def run(self, target: str, parameters: Mapping[str, Any], *, hostname: str | None = None,
-            deadline: datetime | None = None) -> ToolOutput:
+            deadline: datetime | None = None,
+            http_services: Sequence[tuple[str, int]] | None = None) -> ToolOutput:
+        """``http_services``: the ``(scheme, port)`` services httpx confirmed,
+        from the toolbox; ignored with an explicit ``port`` or ``scheme``."""
         try:
-            return self._run(target, parameters, hostname, deadline)
+            return self._run(target, parameters, hostname, deadline, tuple(http_services or ()))
         except Exception as exc:  # a wrapper bug must not kill the loop
             return _error("wrapper_error", f"{type(exc).__name__}: {exc}")
 
     def _run(self, target: str, parameters: Mapping[str, Any], hostname: str | None = None,
-             deadline: datetime | None = None) -> ToolOutput:
+             deadline: datetime | None = None, http_services: tuple[tuple[str, int], ...] = ()) -> ToolOutput:
         problem = self.validate_parameters(parameters) or self.target_problem(target)
         if problem:
             return _error("invalid_input", problem)
-        left = seconds_left(deadline, self._clock()) if deadline is not None else None
-        short = self._too_short(left) if left is not None else None
+        services = http_services if self.takes_http_services(parameters) else ()
+        started = self._clock()
+        left = seconds_left(deadline, started) if deadline is not None else None
+        short = self._too_short(left, len(services)) if left is not None else None
         if short:  # the toolbox refuses this first (window_refusal)
             return _error(WINDOW_TOO_SHORT, short)
-        run_timeout = self.run_timeout_for(left)
-        capped = run_timeout < self._run_timeout
+        run_timeout = self.run_timeout_for(left, len(services))
+        capped = run_timeout < self.run_timeout_for(None, len(services))
         if self._write_method_exclusion_ids is None:
             # Fail-closed. Without the exclusion list we cannot
             # guarantee a write-method template can't run - refuse the
@@ -822,6 +970,12 @@ class NucleiTool:
                 f"the false-positive list could not be loaded from "
                 f"{self._false_positives_path!r}; refusing to run rather than report or drop "
                 f"known false positives unchecked",
+            )
+        if self._fixed_ports is None:
+            return _error(
+                "fixed_port_list_unavailable",
+                f"the fixed-port template list could not be loaded from {self._fixed_ports_path!r}; "
+                "refusing to run rather than request ports this run did not confirm",
             )
         try:
             nuclei = self.check_available()
@@ -840,6 +994,11 @@ class NucleiTool:
         # coverage blind spot). Cleaned up even on a timeout/exec error: the
         # context manager's __exit__ still runs on every exception path
         # below, before it propagates.
+        stdout = ""
+        stats: dict[str, dict[str, Any]] = {}  # request stats, per process
+        loaded: dict[str, int | None] = {}  # per process
+        nothing: tuple[int, str] | None = None  # (exit code, stderr) of the first process with no templates
+        passes = self._passes(target, parameters, services)
         try:
             with tool_home("nuclei") as scrubbed_home:
                 if self._config:
@@ -848,44 +1007,71 @@ class NucleiTool:
                     config_path = os.path.join(scrubbed_home, "config.yaml")
                     with open(config_path, "w", encoding="utf-8"):
                         pass  # empty: validated safe against a hostile ambient config (lab Step 11 run C)
-
-                argv = self.build_argv(nuclei, target, parameters, hostname, config_path=config_path)
                 env = tool_environment(home=scrubbed_home, extra={"XDG_CONFIG_HOME": scrubbed_home})
-                proc = self._runner(argv, run_timeout, env=env)
+                for scan in passes:
+                    argv = self.build_argv(nuclei, target, parameters, hostname, config_path=config_path, scan=scan)
+                    remaining = run_timeout - max(0.0, (self._clock() - started).total_seconds())
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(argv, run_timeout)
+                    proc = self._runner(argv, remaining, env=env)
+                    out = proc.stdout.decode("utf-8", errors="replace")
+                    err = proc.stderr.decode("utf-8", errors="replace")
+                    stdout += out if not stdout or stdout.endswith("\n") else "\n" + out
+                    if len(stdout.encode("utf-8")) > MAX_RAW_BYTES:
+                        return _error("output_too_large", f"nuclei output exceeded {MAX_RAW_BYTES} bytes",
+                                      raw=stdout[:MAX_RAW_BYTES])
+                    if proc.returncode != 0:
+                        if len(passes) == 1 or not nothing_selected(err):
+                            return nuclei_failed(target, hostname, proc.returncode, err, stdout)
+                        nothing = nothing or (proc.returncode, err)  # the selection has none of this type
+                        loaded[scan.name] = 0
+                    else:
+                        loaded[scan.name] = parse_templates_loaded(err)
+                    stats[scan.name] = parse_request_stats(err)
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout if isinstance(exc.stdout, bytes) else b""
+            raw = stdout + partial.decode("utf-8", errors="replace")
             if capped:
                 return _error(DEADLINE_REACHED, f"nuclei was stopped at its deadline after {run_timeout:.0f}s",
-                              raw=partial.decode("utf-8", errors="replace"))
-            return _error("timeout", f"nuclei did not finish within {run_timeout:.0f}s",
-                          raw=partial.decode("utf-8", errors="replace"))
+                              raw=raw)
+            on = (f" on {len(services)} services. Its partial output is not used, so none of them counts as scanned"
+                  if len(services) > 1 else "")
+            return _error("timeout", f"nuclei did not finish within {run_timeout:.0f}s{on}", raw=raw)
         except FileNotFoundError:
             return _error("nuclei_not_found", f"could not execute {nuclei!r}; refusing to run")
         except OSError as exc:
             return _error("exec_failed", f"could not start nuclei: {exc}")
 
-        stdout = proc.stdout.decode("utf-8", errors="replace")
-        stderr = proc.stderr.decode("utf-8", errors="replace")
-        if len(proc.stdout) > MAX_RAW_BYTES:
-            return _error("output_too_large", f"nuclei output exceeded {MAX_RAW_BYTES} bytes",
-                          raw=stdout[:MAX_RAW_BYTES])
-        if proc.returncode != 0:
-            return nuclei_failed(target, hostname, proc.returncode, stderr, stdout)
+        if nothing is not None and not any(n != 0 for n in loaded.values()):
+            return nuclei_failed(target, hostname, *nothing, stdout)
         findings, bad = parse_nuclei_jsonl(stdout)
         if bad and not findings:
             return _error("malformed_output", f"{bad} output line(s) were not nuclei JSON results",
                           raw=stdout)
 
-        kept = [f for f in findings if on_target(f, target)]
+        if services:
+            scanned = frozenset(port for _, port in services)
+        elif parameters.get("port") is not None:
+            scanned = frozenset({parameters["port"]})
+        elif parameters.get("scheme") is not None:
+            scanned = frozenset({_SCHEME_PORTS[parameters["scheme"]]})
+        else:
+            scanned = frozenset(BARE_WEB_PORTS)
+        kept, removed = [], []
+        for f in findings:
+            ok = on_target(f, target) and on_scanned_port(f, scanned, {} if services else self._fixed_ports)
+            (kept if ok else removed).append(f)
         for f in kept:
             # Marked, not removed: normalization turns a marked result into a
             # stored note instead of a finding.
             reason = self._false_positives.get((f["template_id"], f["matcher_name"]))
             if reason:
                 f["suppressed"] = {"reason": reason}
-        off =sorted({f["matched_at"] or f["host"] for f in findings if not on_target(f, target)})
-        templates_loaded = parse_templates_loaded(stderr)
-        stats = parse_request_stats(stderr)
+        off = sorted({f["matched_at"] or f["host"] for f in removed})
+        # The web and network processes split the selection by template type, so their
+        # counts add up; the tls process loads SSL templates the network one has too.
+        counts = [n for name, n in loaded.items() if name != "tls"]
+        templates_loaded = _total(counts)
         result: dict[str, Any] = {
             "scanner": "nuclei",
             "templates_pin": self._pin,
@@ -896,20 +1082,24 @@ class NucleiTool:
             },
             "out_of_band": "self-hosted" if self._interactsh else "off",
             "findings": kept,
-            "summary": {"findings": len(kept), "off_target": len(findings) - len(kept),
+            "summary": {"findings": len(kept), "off_target": len(removed),
                         "unparsed_lines": bad, "templates_loaded": templates_loaded,
-                        "requests": stats["requests"], "errors": stats["errors"],
-                        "unresponsive": stats["unresponsive"],
-                        "unresponsive_ports": stats["unresponsive_ports"]},
+                        "requests": _total(s["requests"] for s in stats.values()),
+                        "errors": _total(s["errors"] for s in stats.values()),
+                        "unresponsive": any(s["unresponsive"] for s in stats.values()),
+                        "unresponsive_ports": [p for s in stats.values() for p in s["unresponsive_ports"]]},
         }
         if hostname:
             result["target_hostname"] = hostname  # which name this pinned IP was
+        if "web" in stats:
+            # Requests to services httpx confirmed, and nothing else: a health signal.
+            result["summary"]["service_requests"] = stats["web"]["requests"]
+            result["summary"]["service_errors"] = stats["web"]["errors"]
         tags = self._effective_tags(parameters)
         result["coverage"] = {
             # What this call assessed, for the report's Assessment coverage section.
             "templates_pin": self._pin,
-            # what nuclei was given: a URL with an explicit scheme/port, or the bare target
-            "url": self._target_url(target, parameters),
+            **self._scanned_facts(target, parameters, passes, loaded),
             "tags": tags,
             "excluded_tags": sorted((INTRUSIVE_TAGS | EXPLOIT_TAGS) - set(tags)) if tags else [],
             "template_ids": len(set(parameters.get("template_ids") or [])),
@@ -932,13 +1122,29 @@ class NucleiTool:
             result["status"] = "error"
             result["error"] = {
                 "code": "off_target_activity",
-                "message": "nuclei produced results for hosts other than the approved target; "
-                           "those results were removed. Redirects are meant to be disabled, so "
+                "message": "nuclei produced results for hosts other than the approved target, or for "
+                           "ports it was not given; those results were removed. Redirects are meant to be disabled, so "
                            "this needs review.",
             }
             result["off_target_hosts"] = [_clip(h, 300) for h in off[:20]]
             return ToolOutput(result, raw=stdout, status="off_target_activity")
         return ToolOutput(result, raw=stdout, status="ok")
+
+    def _scanned_facts(self, target: str, parameters: Mapping[str, Any], passes: list[ScanPass],
+                       loaded: Mapping[str, int | None]) -> dict[str, Any]:
+        """The coverage facts that say where nuclei looked: ``urls``, the web
+        services it scanned (none when no web template was selected), with
+        ``network_templates`` and ``tls_urls`` for the other processes; or, for
+        a bare address, ``url`` and the ``web_ports`` it tried."""
+        if passes[0].name == "single":
+            url = self._target_url(target, parameters)
+            return {"url": url, "urls": [url]} if "://" in url else {"url": url, "web_ports": list(BARE_WEB_PORTS)}
+        tls = [p for p in passes if p.name == "tls" and loaded.get("tls") != 0]
+        return {
+            "urls": list(passes[0].targets) if loaded.get("web") != 0 else [],
+            "network_templates": loaded.get("network"),
+            "tls_urls": list(tls[0].targets) if tls else [],
+        }
 
 
 def build(context: "BuildContext") -> NucleiTool | None:

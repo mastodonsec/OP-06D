@@ -33,7 +33,7 @@ FFUF_FLAGS = ("-config", "-u", "-w", "-X", "-mc", "-ac", "-rate", "-t", "-timeou
               "-o", "-of", "-H", "-sni")
 NUCLEI_FLAGS = ("-config", "-u", "-t", "-jsonl", "-silent", "-no-color", "-disable-update-check", "-rate-limit",
                 "-c", "-bs", "-timeout", "-retries", "-disable-redirects", "-no-interactsh", "-interactsh-server",
-                "-severity", "-tags", "-exclude-tags", "-id")
+                "-severity", "-tags", "-exclude-tags", "-id", "-eid", "-H", "-sni", "-pt", "-ept")
 
 
 def listed(help_text: str, tool: str, flag: str) -> bool:

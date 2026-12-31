@@ -144,7 +144,7 @@ def test_the_same_suppressed_match_from_two_actions_is_one_note(tmp_path):
 def test_the_note_adds_a_matched_url_with_a_port_or_path():
     tool, _ = _tool(_waf_line("apachegeneric").replace(f'"http://{HOST}"', f'"https://{HOST}:8443/app"'))
     prov = Provenance(engagement=ENG.engagement, scanner="nuclei")
-    found, issues = normalize_nuclei(tool.run(HOST, {}).findings, provenance=prov)
+    found, issues = normalize_nuclei(tool.run(HOST, {"port": 8443}).findings, provenance=prov)
     assert found == []
     [note] = [i for i in issues if i.kind == "nuclei_known_false_positive"]
     assert note.detail.startswith(f"waf-detect matched apachegeneric on {HOST} (https://{HOST}:8443/app); ")

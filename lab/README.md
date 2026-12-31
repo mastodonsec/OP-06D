@@ -227,7 +227,7 @@ If a session outlasts the window, run it again.
 
 The fixed planner runs, through the gate, an nmap service scan once per address, an
 httpx probe of the open TCP ports that scan found, an ffuf GET path discovery on the
-HTTP(S) services httpx confirmed, and a nuclei default-tag scan, the last three once per
+HTTP(S) services httpx confirmed, and a nuclei default-tag scan of the same services, the last three once per
 listed host name. The lab scope lists each target by name and by IP, so each address gets
 one nmap scan, and httpx, ffuf and nuclei each scan the hostname: 8 actions.
 
@@ -254,11 +254,11 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+[8/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
@@ -316,11 +316,11 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+[8/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
@@ -337,7 +337,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 23:46:33Z  running  [3/8] ffuf still running (2m)
 23:47:02Z  done     [3/8] ffuf ok 2m28s findings: medium=1, low=3, info=13
 23:47:02Z  gate     [4/8] allowed nuclei juice-shop.lab
-23:47:02Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+23:47:02Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
 23:47:08Z  done     [4/8] nuclei ok 6s findings: none
 23:47:08Z  gate     [5/8] allowed nmap dvwa.lab
 23:47:08Z  start    [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
@@ -351,7 +351,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 23:49:36Z  running  [7/8] ffuf still running (2m)
 23:50:04Z  done     [7/8] ffuf ok 2m28s findings: info=15
 23:50:04Z  gate     [8/8] allowed nuclei dvwa.lab
-23:50:04Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
+23:50:04Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
 23:50:54Z  done     [8/8] nuclei ok 49s findings: info=2
 23:50:54Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
 23:50:54Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
@@ -447,9 +447,9 @@ PASS, the sequence stops there and nothing scans.
   80 is Medium. The `dvwa.lab` one is Low,
   `Served over HTTP without TLS: Open 80/tcp - HTTP (Apache httpd 2.4.25)`. The audit
   log's `action_executed` entries for httpx record the ports it was given
-  (`open_tcp_ports=3000`, `open_tcp_ports=80`), and those for ffuf the services it was
+  (`open_tcp_ports=3000`, `open_tcp_ports=80`), and those for ffuf and nuclei the services they were
   given (`http_services=http://172.31.77.10:3000`, `http_services=http://172.31.77.11:80`)
-  and the wordlist (`wordlist_entries=7411 wordlist_files=...`). Limitations & Notes includes a
+  and, for ffuf, the wordlist (`wordlist_entries=7411 wordlist_files=...`). Limitations & Notes includes a
   `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric` on
   `dvwa.lab`: that match is a known false positive, so it is not a finding. It includes a
   `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a
@@ -887,7 +887,7 @@ plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
 [1/5] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [2/5] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [3/5] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/5] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+[4/5] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 [5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed; pre-approved by the engagement (authorized_by operator@example.com, LAB-INTERNAL-NOT-A-CLIENT): openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1
 5 actions: 5 allowed, 0 need approval, 0 refused, 0 denied at the gate
 ```

@@ -212,8 +212,9 @@ section 5 does not include it.
   missing-security-headers / metrics / `/ftp` findings surface. Against the
   pinned v10.5.1 template set, `summary.templates_loaded`
   (`-stats -stats-json`) shows why:
-  - The default selection loads **2,820** templates against DVWA (from
-    `summary.templates_loaded`), so the gap is not "nothing loaded"; it is
+  - The default selection holds **2,820** templates (`summary.templates_loaded` of a
+    run on a bare address or an explicit port; on services httpx confirmed, the HTTP
+    templates that name another port of their own are left out), so the gap is not "nothing loaded"; it is
     specific exclusions.
   - `http-missing-security-headers` (`tags: misconfig,headers,generic,vuln`)
     and `cors-misconfig` (`tags: cors,generic,misconfig,vuln`) are both

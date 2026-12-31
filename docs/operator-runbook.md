@@ -330,7 +330,8 @@ Plan the window with margin: at `max_rps` 50 an nmap `service` scan needs about 
 per host, `quick` about 65 s, httpx needs 55 s for up to 10 open ports and 40 s more per
 further 10, ffuf needs 15 s plus about 160 s per web service httpx confirmed (its
 7,417 requests per service at 50 per second, plus 10 s), and nuclei is not started with
-less than 90 s left. httpx, ffuf and nuclei need their time again for each host name on an
+less than 90 s left per web service httpx confirmed (90 s when there is none); it may use up
+to 15 minutes per service. httpx, ffuf and nuclei need their time again for each host name on an
 address: ffuf sends its whole wordlist once per name and per service, so each extra name
 adds that time to the run, and the window must allow for it. The
 last minutes of a window run only short actions, or none.
@@ -501,11 +502,11 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+[8/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
@@ -527,7 +528,9 @@ op06d run decides each action again when it runs it, and also applies the rate c
   nuclei once per listed hostname (and per IP, as `name_and_ip` decides). httpx probes the open TCP ports that nmap scan finds there, so its line says
   where its ports come from, not which. ffuf requests the wordlist's paths on the HTTP(S)
   services httpx confirms for the same name, so its line says where its services come from
-  and names the wordlist and its entry count.
+  and names the wordlist and its entry count. nuclei's line says the same of its
+  services; when httpx confirms none, nuclei still runs, and for web services tries only
+  ports 80 and 443.
 - Each numbered line is one action, in the order the run takes them: tool, target, the
   address it would scan, its parameters (redacted as in the audit log), its risk, and
   what the run would decide before the tool runs: `allowed`; `needs approval` with the
@@ -1161,11 +1164,11 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
+[8/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
@@ -1182,7 +1185,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 23:46:33Z  running  [3/8] ffuf still running (2m)
 23:47:02Z  done     [3/8] ffuf ok 2m28s findings: medium=1, low=3, info=13
 23:47:02Z  gate     [4/8] allowed nuclei juice-shop.lab
-23:47:02Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+23:47:02Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
 23:47:08Z  done     [4/8] nuclei ok 6s findings: none
 23:47:08Z  gate     [5/8] allowed nmap dvwa.lab
 23:47:08Z  start    [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
@@ -1196,7 +1199,7 @@ EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer w
 23:49:36Z  running  [7/8] ffuf still running (2m)
 23:50:04Z  done     [7/8] ffuf ok 2m28s findings: info=15
 23:50:04Z  gate     [8/8] allowed nuclei dvwa.lab
-23:50:04Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON
+23:50:04Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
 23:50:54Z  done     [8/8] nuclei ok 49s findings: info=2
 23:50:54Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
 23:50:54Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
@@ -1622,11 +1625,12 @@ starting `deny:`, for example:
   `deny: profile_too_slow: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, over the 3600s limit, so nmap was not started. Use the 'quick' profile, a shorter 'ports' list, or an engagement with a higher max_rps.`
   No `approval` entry follows it, even for a scan that would need approval.
 - would not finish before the window end (nmap's estimate, httpx's for the open ports
-  it would probe, ffuf's for the web services it would scan, or nuclei's 90 s minimum):
+  it would probe, ffuf's for the web services it would scan, or nuclei's minimum of 90 s per web service):
   `deny: window_too_short: profile '<profile>' scans <ports> ports per host; at max_rps <max_rps> that needs about <estimate>s, but only <left>s are left before the deadline, so nmap was not started. Use the 'quick' profile or a shorter 'ports' list, or plan a longer window. (deadline: the authorization window end, <time>)`
   or `deny: window_too_short: httpx needs about <estimate>s to probe <ports> port(s), but only <left>s are left before the deadline, so httpx was not started. Plan a longer window. (deadline: ...)`
   or `deny: window_too_short: ffuf needs about <estimate>s to send up to <requests> requests (<services> service(s) x <per service>) at <max_rps> per second, but only <left>s are left before the deadline, so ffuf was not started. Plan a longer window. (deadline: ...)`
-  or `deny: window_too_short: nuclei needs at least 90s, but only <left>s are left before the deadline, so nuclei was not started. Plan a longer window. (deadline: ...)`.
+  or `deny: window_too_short: nuclei needs at least 90s, but only <left>s are left before the deadline, so nuclei was not started. Plan a longer window. (deadline: ...)`
+  (`needs at least 270s for 3 services` when httpx confirmed three).
   Like `profile_too_slow`, no rate slot is taken and no approval is asked for; the run
   goes on with the next action. An action that waited for your approval is checked
   again before it runs, and the reason then ends with `(after operator approval)`.
@@ -1701,7 +1705,7 @@ In the activity stream a stop looks like this (lab, stopped while nuclei ran); t
 
 ```
 04:11:41Z  gate     [4/8] allowed nuclei juice-shop.lab
-04:11:41Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON
+04:11:41Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
 04:11:41Z  stop     SIGINT received: stopping the run (press again to exit at once)
 04:11:41Z  stop     [4/8] nuclei juice-shop.lab: stopped by SIGINT while running; partial output discarded
 04:11:41Z  stop     run stopped by SIGINT; closing it as interrupted; stopped: nuclei juice-shop.lab; not run: 4 action(s)
@@ -2687,7 +2691,12 @@ target and tool:
 - nuclei: the template pin, the tags, the number of templates loaded, that templates
   tagged `vuln` and the other intrusive and exploit tags were excluded (so generic web
   checks tagged `vuln`, such as missing security headers, did not run), and that HTTP
-  redirects are not followed.
+  redirects are not followed. It names every web service nuclei scanned
+  (`Web services scanned: http://203.0.113.5:80, https://203.0.113.5:8443.`): web checks
+  did not run on a port that is not named. Its other templates (network, SSL, JavaScript,
+  DNS) connect only to the ports they name themselves, not to every open port. When httpx
+  confirmed no service, it says that nuclei tried only ports 80 and 443 for web services,
+  and that a web service on any other port was not scanned.
 - an action stopped at its deadline:
   `Stopped at the authorization window end before it finished: what it would have assessed was not covered, and its partial output is not used. See Limitations & Notes.`
   (with the LLM planner, `Stopped at the run's wall-clock limit ...` when that came first).
@@ -2844,9 +2853,9 @@ Look for these in particular:
   `http://<ip>:<port>/ answered with a redirect to <location>; checks were not run past the redirect.`
   followed by `<origin> was assessed by this run.` when a completed nuclei action in
   this run was given that scheme and port on the same host, or
-  `<origin> is covered only if it is scanned separately.` otherwise. A nuclei action
-  given the bare target (the fixed planner's) does not count, because nuclei chose
-  the scheme and port itself. A redirect to another host is
+  `<origin> is covered only if it is scanned separately.` otherwise. The services httpx
+  confirmed and nuclei scanned count. A nuclei action given the bare address does not,
+  because nuclei chose the scheme and port itself. A redirect to another host is
   `redirect_target_not_assessed` when that host is out of scope.
 - `deadline_reached`: an action was stopped at its deadline and its results are
   missing:

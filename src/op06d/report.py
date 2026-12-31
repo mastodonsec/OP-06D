@@ -936,25 +936,30 @@ COVERAGE_INTRO = "What each completed action assessed, from the run's own record
 NO_COVERAGE = "No action completed, so nothing was assessed."
 
 def _assessed_origins(run: ReconstructedRun) -> set[tuple[str, str, int]]:
-    """(host, scheme, port) of every completed action given an explicit URL,
-    by a tool whose plugin records one (``url_coverage``: nuclei); a bare
-    target lets the tool choose, so it does not count."""
+    """(host, scheme, port) of every web service a completed action scanned by
+    URL, for a tool whose plugin records them (``url_coverage``: nuclei, as
+    ``urls``, or one ``url``); a bare target lets the tool choose, so it does
+    not count."""
     registry = active_registry()
     origins: set[tuple[str, str, int]] = set()
     for a in run.actions:
         plugin = registry.get(a.tool)
-        url = (a.coverage or {}).get("url") if plugin is not None and plugin.url_coverage else None
-        if not a.executed or (a.status or "ok") != "ok" or not isinstance(url, str) or "://" not in url:
+        if plugin is None or not plugin.url_coverage or not a.executed or (a.status or "ok") != "ok":
             continue
-        try:
-            parts = urlsplit(url)
-            port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
-        except ValueError:
-            continue
-        if port is None:
-            continue
-        for host in {parts.hostname, a.target, a.scanned_ip} - {None, ""}:
-            origins.add((str(host).lower(), parts.scheme.lower(), port))
+        coverage = a.coverage or {}
+        urls = coverage.get("urls") if isinstance(coverage.get("urls"), list) else [coverage.get("url")]
+        for url in urls:
+            if not isinstance(url, str) or "://" not in url:
+                continue
+            try:
+                parts = urlsplit(url)
+                port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+            except ValueError:
+                continue
+            if port is None:
+                continue
+            for host in {parts.hostname, a.target, a.scanned_ip} - {None, ""}:
+                origins.add((str(host).lower(), parts.scheme.lower(), port))
     return origins
 
 

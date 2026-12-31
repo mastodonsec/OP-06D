@@ -655,7 +655,7 @@ def _nuclei_finding(
     tags = {str(t).strip().lower() for t in (f.get("tags") or []) if str(t).strip()}
     category = _nuclei_category(tags, tag_categories)
     severity = _nuclei_severity(f.get("severity"), issues)
-    scheme, port = _nuclei_scheme_port(f.get("matched_at"))
+    scheme, port = url_scheme_port(f.get("matched_at"))
     asset = Asset(hostname=hostname, ip=f.get("ip") or None, port=port,
                   protocol="tcp" if port else None, scheme=scheme)
     template_id = f.get("template_id") or ""

@@ -1,0 +1,45 @@
+{
+  "templates_pin": "v10.5.1",
+  "generated_by": "scripts/generate_nuclei_fixed_port_templates.py",
+  "fixed_port_templates": {
+    "CVE-2018-8024": [
+      4040
+    ],
+    "CVE-2024-6396": [
+      43800
+    ],
+    "CVE-2025-52665": [
+      9780
+    ],
+    "anonymous-distribution-point-sccm": [
+      80
+    ],
+    "apache-mesos-panel": [
+      5050
+    ],
+    "apachespark-ui-exposed": [
+      4040
+    ],
+    "hpe-autopass-panel": [
+      5814
+    ],
+    "milvus-detect": [
+      9091
+    ],
+    "novnc-login-panel": [
+      6080
+    ],
+    "openshift-oauth-proxy-panel": [
+      9001
+    ],
+    "unifi-create-user": [
+      9780
+    ],
+    "unifi-nfc-credentials": [
+      9780
+    ],
+    "versa-director-api": [
+      9182
+    ]
+  }
+}

@@ -245,6 +245,8 @@ src/op06d/
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)
   normalize.py           maps every tool's output to one findings schema; the severity rules
   nuclei_method_audit.py finds nuclei templates that declare an HTTP write method
+  nuclei_port_audit.py   finds nuclei HTTP templates that name a port of their own
+  nuclei_fixed_port_templates.json  bundled ids and ports of those templates for the pinned template set
   nuclei_false_positives.json  bundled known false-positive nuclei matches (template id, matcher, reason)
   nuclei_tool.py         nuclei wrapper (curated templates, no out-of-band, no redirects, write-method backstop)
   nuclei_write_method_exclusions.json  bundled write-method template ids for the pinned template set
@@ -291,6 +293,7 @@ examples/
 scripts/
   check_image.py         checks a built image: non-root, baked pins, no secrets, capabilities on nmap-raw only, tini entrypoint, the host launcher
   check_repo_hygiene.py  repository hygiene guard (ticket keys, history and status wording in Markdown)
+  generate_nuclei_fixed_port_templates.py  regenerates the fixed-port template list on a template re-pin
   generate_nuclei_write_method_exclusions.py   regenerates the write-method list on a template re-pin
   update_docker_requirements.py  regenerates the hash-pinned docker/ requirements from uv.lock
 Dockerfile               the release image (product stage) and the lab scanner (lab stage)

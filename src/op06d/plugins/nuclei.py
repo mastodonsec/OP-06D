@@ -25,6 +25,7 @@ from op06d.severity_mapping import SeverityMappingError
 from op06d.target_health import (
     KIND_HOST,
     KIND_PORT,
+    KIND_REQUESTS,
     NO_ANSWER,
     connection_state,
     failed_connection,
@@ -66,8 +67,33 @@ def coverage_text(c: Mapping[str, Any] | None) -> str:
         text += " Templates with the intrusive or exploit tags not selected are excluded."
     elif not tags:
         text += " Only the selected templates ran."
+    text += _scanned_text(c)
     if c.get("follows_redirects") is False:
         text += " HTTP redirects are not followed."
+    return text
+
+
+def _scanned_text(c: Mapping[str, Any]) -> str:
+    """Where nuclei looked. Empty for coverage facts that do not say."""
+    if c.get("web_ports"):
+        return (" No HTTP(S) service confirmed by httpx was available to scan, so for web services nuclei tried "
+                f"only ports {' and '.join(str(p) for p in c['web_ports'])}, and the few ports single templates "
+                "name themselves; a web service on any other port was not scanned.")
+    urls = c.get("urls")
+    if not isinstance(urls, list):
+        return ""
+    if not urls:
+        text = " No web template was selected, so no HTTP(S) service was scanned."
+    else:
+        text = f" Web services scanned: {', '.join(str(u) for u in urls)}."
+        if "network_templates" in c:  # the confirmed services, not one URL the planner chose
+            text += " Templates that request a port of their own that httpx did not confirm were left out."
+    others = c.get("network_templates")
+    if others:
+        text += (f" The other {others} templates (network, SSL, JavaScript, DNS) connect to the address only on "
+                 "the ports they name themselves, not on every open port.")
+    if c.get("tls_urls"):
+        text += f" SSL templates also checked {', '.join(str(u) for u in c['tls_urls'])}."
     return text
 
 
@@ -150,8 +176,9 @@ def health_signals(findings: object) -> list[dict[str, Any]]:
     """What one nuclei result says about the target (``ToolPlugin.health_signals``):
     each ``host:port`` it skipped as unresponsive (its max-host-error skip) as
     that port's state (refused, reset or silent as the skip line's cause names
-    it, else no answer), or the host when the line names no port. Its request
-    stats are not a signal. A nuclei run that
+    it, else no answer), or the host when the line names no port; and, for a
+    run on the services httpx confirmed, the requests it sent them and how
+    many failed. A nuclei run that
     failed with a connection error is ``connection_failed``; one stopped at
     its own run timeout is ``timeout``. Pure: reads the result only."""
     if not isinstance(findings, dict):
@@ -168,9 +195,14 @@ def health_signals(findings: object) -> list[dict[str, Any]]:
                     "detail": f"nuclei skipped it as unresponsive: {cause}".rstrip(": ")})
     if summary.get("unresponsive") is True and not skipped:
         out.append({"kind": KIND_HOST, "detail": "nuclei skipped the host as unresponsive (max host errors)"})
-    # No requests signal: nuclei's request stats cover every port it tried,
-    # including 80 and 443 it guesses for a bare address, so they say nothing
-    # about the ports this run saw open.
+    # Only the web process on confirmed services records these. A bare address or a
+    # port the planner chose covers ports this run may never have seen open, and
+    # network templates fail on every closed port they try. Not paced: nuclei often
+    # sends below max_rps against a healthy target.
+    sent, errors = summary.get("service_requests"), summary.get("service_errors")
+    if isinstance(sent, int) and isinstance(errors, int):
+        out.append({"kind": KIND_REQUESTS, "sent": sent, "errors": errors, "planned": None,
+                    "stopped_at_time_limit": False, "paced": False})
     return out
 
 

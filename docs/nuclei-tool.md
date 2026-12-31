@@ -3,7 +3,8 @@
 Modules: [`src/op06d/nuclei_tool.py`](../src/op06d/nuclei_tool.py) ·
 [`src/op06d/tools.py`](../src/op06d/tools.py) ·
 [`src/op06d/engagement.py`](../src/op06d/engagement.py) ·
-Tests: [`tests/test_nuclei_tool.py`](../tests/test_nuclei_tool.py) ·
+Tests: [`tests/test_nuclei_tool.py`](../tests/test_nuclei_tool.py),
+[`tests/test_nuclei_services.py`](../tests/test_nuclei_services.py) ·
 Fixture: [`tests/fixtures/nuclei_findings.jsonl`](../tests/fixtures/nuclei_findings.jsonl)
 
 ## Purpose
@@ -41,14 +42,16 @@ template pinning, the shared helpers moved into `tools.py`, and the optional
 planner: {"type":"action","tool":"nuclei","target":"app.acme.com","parameters":{"tags":["tech","exposure"],"severity":["info","low","medium"]}}
    |
    v  GatedToolbox.execute
-   |- allowed parameters only (severity, tags, template_ids); NucleiTool.validate_parameters
+   |- allowed parameters only (severity, tags, template_ids, port, scheme); NucleiTool.validate_parameters
    |- risk_for(params) -> invocation risk;  destructive_for(params)
-   |- window_refusal   -> window_too_short with less than 90 s left (before the gate)
+   |- services         -> the HTTP(S) services httpx confirmed for this address and host name
+   |                      (skipped when the action sets port or scheme; none is not a refusal)
+   |- window_refusal   -> window_too_short with less than 90 s left per service (before the gate)
    |- Gate.check       -> window / scope / rate
    |- approval         -> only if invocation risk >= threshold (default INTRUSIVE)
-   |- NucleiTool.run   -> argv list, no shell, -jsonl, -rate-limit <max_rps>,
-   |                      timeout capped at the time left before the deadline
-   |- parse JSONL      -> structured findings; drop and flag anything off the approved target
+   |- NucleiTool.run   -> up to three nuclei processes, one after another: argv list, no shell,
+   |                      -jsonl, -rate-limit <max_rps>, timeout capped at the time left before the deadline
+   |- parse JSONL      -> structured findings; drop and flag anything off the approved target or its scanned ports
    |- false positives  -> mark results on the known false-positive list as suppressed
    |- sanitize         -> wrapped for the planner
    `- audit record     -> status, risk, output sha256, raw sha256
@@ -63,22 +66,78 @@ Five, none of which can carry a host, URL or path:
 | `severity` | non-empty list from `info`, `low`, `medium`, `high`, `critical` (default: all) |
 | `tags` | non-empty list from the curated vocabulary below (default: the low-impact detection tags) |
 | `template_ids` | list of ids from the operator's curated manifest; refused unless a manifest is configured |
-| `port` | a strict integer, 1-65535 (default: none - nuclei probes 80/443 against the bare target) |
-| `scheme` | `http` or `https` (default: `https` if `port` is given and `scheme` is not; otherwise the bare target is passed as given) |
+| `port` | a strict integer, 1-65535 (default: none - nuclei scans the services httpx confirmed) |
+| `scheme` | `http` or `https` (default: `https` if `port` is given and `scheme` is not; otherwise none) |
+
+The list of confirmed services is not a parameter: the planner can neither
+set it nor see it in the tool's description.
+
+### Targets
+
+The toolbox gives nuclei the HTTP(S) services httpx confirmed in this run for
+the same pinned address and the same requested host name, through the
+`optional_http_services_from_run` hook
+([plugin-boundary.md](plugin-boundary.md#tool-hooks-that-pass-data-between-actions)).
+The fixed plan and an LLM planner's action without `port` or `scheme` both use
+them. There are three cases:
+
+| The action | nuclei's targets |
+|---|---|
+| no `port` or `scheme`, services confirmed | each confirmed service, and the bare address for the templates that are not HTTP ones |
+| no `port` or `scheme`, none confirmed (httpx failed, was refused, did not run or confirmed nothing) | the bare address, in one process: for web templates nuclei tries only 80 and 443 |
+| `port` or `scheme` set | the one URL they build, in one process |
+
+With confirmed services, the action is up to three nuclei processes. They run
+one after another, never at the same time, so `max_rps` holds for the whole
+action:
+
+| Process | Templates | Targets |
+|---|---|---|
+| web | `-pt http` | one `-u scheme://<pinned ip>:<port>` per confirmed service |
+| network | `-ept http,headless`: network, JavaScript, SSL, DNS and the other types | the bare address |
+| SSL | `-pt ssl`; only when an https service is confirmed on a port other than 443 | those https services |
+
+The split follows how nuclei 3.11.1 picks the port of each template type:
+
+| Template type | Bare address | `http://<ip>:5000` | `http://<ip>:80` |
+|---|---|---|---|
+| HTTP | 443 or 80, whichever nuclei finds | 5000 | 80 |
+| network (`tcp`) | the template's own port (21, 22, 6379, ...) | 5000 | 80 |
+| JavaScript | the template's own port | 5000 | the template's own port |
+| SSL | 443 | 5000 | 80 |
+
+Service URLs alone would therefore lose the network checks, and a bare address
+in the web process would send HTTP requests to a port httpx did not confirm.
+
+**Templates with a port of their own.** A few HTTP templates name the port
+they request (`{{BaseURL}}:9091/healthz`), whatever the target. On confirmed
+services such a template is left out (`-eid`) unless every port it names is
+confirmed. `src/op06d/nuclei_fixed_port_templates.json` lists them for the
+pinned template set; `op06d.nuclei_port_audit` finds them. Regenerate the file
+whenever the template set is re-pinned:
+
+bash / zsh:
+
+```bash
+python3 scripts/generate_nuclei_fixed_port_templates.py /opt/nuclei-templates <pin>
+```
+
+If the list cannot be loaded, every run is refused with status
+`fixed_port_list_unavailable`. Operators with a custom template set pass
+`fixed_ports_path=` to `NucleiTool`.
 
 ### `port` / `scheme`
 
-The gate approves a bare host, IP or CIDR (never a port), so by default nuclei
-is pointed at the bare target and only reaches 80/443. That misses anything on
-a non-default port - the lab's Juice Shop listens on 3000. `port` and
-`scheme` close that gap without opening a host-smuggling path: `port` is a
+The gate approves a bare host, IP or CIDR (never a port). `port` and `scheme`
+let the planner aim nuclei at one web service, and replace the confirmed
+services for that action, without opening a host-smuggling path: `port` is a
 strict `int` (never a string, so it cannot carry `;` or a second host) and
 `scheme` is the fixed two-value enum `http`/`https` (never a URL). The wrapper
 builds the request URL itself, `scheme://target[:port]`, always from the
 gate-approved `target` - neither parameter can ever supply the host part.
 IPv6 targets are bracketed automatically (`https://[2001:db8::1]:3000`).
-Omitting both keeps the prior behavior exactly (the bare target passed to
-`-u`), so existing engagements are unaffected.
+Every template type goes to that one URL, so network templates are sent to its
+port instead of their own.
 
 Tag vocabulary and risk:
 
@@ -132,7 +191,11 @@ As a second layer, after parsing, every finding's `host` and `matched-at` must
 be the approved target (an IP or hostname match, or an address inside the
 approved CIDR) - with resolve-once DNS, `target` here is the gate-pinned IP for an
 originally-hostname action, so this comparison is against that pinned IP, not
-the hostname. A subdomain or look-alike host does not count. Anything else is
+the hostname. A subdomain or look-alike host does not count. A web result (type
+`http` or `headless`) must also be on a port that was scanned: a confirmed
+service, the port of the action's URL, or, for a bare address, 80, 443 or the
+port its template names itself. Results of the other types may be on any port of
+the address, because their templates name their own. Anything else is
 **removed from the findings** and the run returns status `off_target_activity`
 with the host list. That is a tool error, so it is visible to the loop and in
 the audit log; the raw JSONL keeps everything as evidence. Note the request to
@@ -250,7 +313,9 @@ Statuses: `invalid_input`, `nuclei_not_found`, `templates_not_found`, `timeout`
 [The window bounds every call](#the-window-bounds-every-call)), `exec_failed`, `nuclei_failed` (non-zero exit),
 `malformed_output` (only non-JSON lines), `output_too_large` (over 5 MB),
 `off_target_activity`, `method_exclusions_unavailable` (the write-method
-exclusion list could not be loaded - fail-closed), `wrapper_error`. No findings
+exclusion list could not be loaded - fail-closed), `fixed_port_list_unavailable`
+(the same for the list of templates with a port of their own), `wrapper_error`. A
+failure or a timeout in any of an action's processes is the action's status. No findings
 with exit 0 is a normal `ok`
 result with an empty list, unlike nmap where a down host is an error.
 
@@ -261,15 +326,20 @@ wall-clock end when that is earlier
 ([gate-rate-and-window.md](gate-rate-and-window.md#the-window-bounds-every-action)).
 The time left is the time to the deadline less 3 s, the stop grace.
 
-- **Minimum: 90 s.** With less than 90 s left, the action is refused as
+- **Minimum: 90 s per service.** An action needs 90 s for each confirmed service,
+  and 90 s when there is one, none, or a `port` or `scheme`. With less left, the action is refused as
   `window_too_short` through the wrapper's `window_refusal` hook, before the
   gate: a denied `gate_decision`, no rate-limit slot, no approval prompt, and
   the same line in `op06d plan` and the run brief. `run` refuses it again
   (status `window_too_short`, nuclei not started). 90 s covers the
   default-tag selection against one host in the lab (median 49 s, 95th
   percentile 63 s); with less, most calls would be cut off.
-- **Timeout capped.** The subprocess timeout is `run_timeout_s` (default
-  900 s) capped at the time left.
+- **Timeout capped.** The time limit is `run_timeout_s` (default 900 s) for each
+  confirmed service (once without any), capped at the time left. The action's
+  processes share it.
+- **Out of time.** When the limit is reached, the action ends with status `timeout`
+  and none of its services counts as scanned: the report lists it as incomplete
+  coverage, never as a result without findings.
 - **Cut off at the deadline.** If the capped timeout fires, or nuclei is still
   running at the deadline and is stopped there, the action ends with status
   `deadline_reached`; its partial output is not used as findings, and the
@@ -334,18 +404,32 @@ sees, after sanitization):
  "selection": {"severity": ["info","low","medium","high","critical"], "tags": ["tech","detect","..."], "template_ids": []},
  "out_of_band": "off",
  "findings": [{"template_id": "git-config", "name": "Git Configuration - Detect", "severity": "medium",
-               "tags": ["config","git","exposure"], "host": "app.acme.com",
-               "matched_at": "https://app.acme.com/.git/config", "ip": "203.0.113.5",
+               "tags": ["config","git","exposure"], "host": "203.0.113.5",
+               "matched_at": "https://203.0.113.5:8443/.git/config", "ip": "203.0.113.5",
                "extracted": ["[core]"], "references": ["..."], "cve": "", "cvss_score": 5.3, "timestamp": "..."}],
- "summary": {"findings": 1, "off_target": 0, "unparsed_lines": 0, "templates_loaded": 2820},
- "coverage": {"templates_pin": "templates-2026-11-01", "url": "app.acme.com", "tags": ["tech","detect","..."],
+ "summary": {"findings": 1, "off_target": 0, "unparsed_lines": 0, "templates_loaded": 2814,
+             "requests": 5012, "errors": 163, "service_requests": 4844, "service_errors": 2},
+ "coverage": {"templates_pin": "templates-2026-11-01",
+              "urls": ["http://203.0.113.5:80", "https://203.0.113.5:8443"], "network_templates": 181,
+              "tls_urls": ["https://203.0.113.5:8443"], "tags": ["tech","detect","..."],
               "excluded_tags": ["auth-bypass","bruteforce","..."], "template_ids": 0,
-              "severity": ["info","low","medium","high","critical"], "templates_loaded": 2820,
+              "severity": ["info","low","medium","high","critical"], "templates_loaded": 2814,
               "follows_redirects": false}}
 ```
 
-`coverage` is what the call assessed. `url` is what nuclei was given: the bare
-target, or a URL when the action set `scheme` or `port`. The evidence store keeps
+`coverage` is what the call assessed:
+
+- on confirmed services, `urls` lists them, `network_templates` counts the templates
+  of the network process, and `tls_urls` lists the targets of the SSL process;
+- with `port` or `scheme`, `urls` holds the one URL and `url` repeats it;
+- for a bare address, `url` is the address and `web_ports` is `[80, 443]`.
+
+`summary.requests` and `summary.errors` add up all processes; `service_requests` and
+`service_errors` count only the web process on confirmed services. Assessment
+coverage names each service scanned
+(`Web services scanned: http://203.0.113.5:80, https://203.0.113.5:8443.`), and for a
+bare address says that nuclei tried only ports 80 and 443 for web services. The
+evidence store keeps
 `coverage` per action, and the report's Assessment coverage section and its
 `redirect_not_followed` notes are written from it.
 
@@ -354,16 +438,15 @@ execution audit record carries `raw_sha256`. Request and response bodies are not
 requested from nuclei and are not copied into the findings.
 
 Normalization takes a finding's port from `matched_at`: the port of a URL
-(none when the URL has no explicit port), or the port of a network template's
-`host:port`, such as `app.acme.com:22`. The port is part of the finding's
+(80 for `http` and 443 for `https` when the URL names none), or the port of a network template's
+`host:port`, such as `app.acme.com:22`. A result with neither has no port. The port is part of the finding's
 `finding_id`, and so is the requested host name when the target was a name and
 the result's `type` is `http` or `headless` (without a type, when `matched_at` is an
 `http` or `https` URL). Findings of the other types are about the address: the same
 one seen through two names is one finding.
 
 In the report, `php-detect` and `tech-detect`'s `php` match merge with OpenVAS's
-PHP findings on the same host and port (the port of `matched_at`, 80 or 443 when the
-URL names none) into one `PHP <version> detected` finding; `apache-detect`,
+PHP findings on the same host and port into one `PHP <version> detected` finding; `apache-detect`,
 `nginx-version`, `openssh-detect` and `tech-detect`'s `apache` and `nginx` matches
 merge with nmap's and OpenVAS's findings of that product's CPE the same way. The
 rule file maps each of these to a CPE; other templates are not merged
@@ -405,14 +488,21 @@ that port's state (refused, reset or silent as the skip line names it, else no
 answer), and counts only for a port the run saw open; a skip line that names no
 port is the host unresponsive; a run stopped at nuclei's own run timeout is a
 soft `tool_timeout`; a run that failed with a connection error is
-`connection_failed`. Its request and error counts are not a signal: given a bare
-address, nuclei also tries ports 80 and 443, so the counts mix in ports the run
-never saw open.
+`connection_failed`. On confirmed services, the requests of the web process and how
+many of them failed are a `requests` signal, judged with the same request-error
+thresholds as ffuf's. For a bare address, or a `port` or `scheme` the planner chose,
+the counts are not a signal: they can cover ports the run never saw open. The
+network process's counts never are, because its templates try ports that may be
+closed.
 `parse_templates_loaded` reads the last such line (nuclei reports `templates`
 as a numeric string, e.g. `"templates":"2820"`; both that and a real integer
 are accepted) and falls back to the plain-text `Templates loaded for scan: N`
 line nuclei prints if `-stats-json` never ticked (a very short scan). Missing
 or garbled stats parse to `None`, never a crash.
+
+For an action on confirmed services, `templates_loaded` is the web process's count
+plus the network process's. The SSL process is not added: its templates are in the
+network process too.
 
 If `templates_loaded` is `0` or `None`, the result also carries
 `coverage_warning`, e.g.:
@@ -445,6 +535,8 @@ nuclei_low_template_coverage: nuclei on dvwa.lab (172.31.77.11) loaded 0 templat
 When the count could not be read, the entry says the number of templates
 loaded could not be read, so it is not known what the scan checked.
 
+On confirmed services, a selection with no template for one of the processes (only
+`favicon`, say, which has no network template) is no failure: the others count.
 A selection that matches no template at all does not get this far: nuclei
 3.11.1 exits 1 (its stats report `"templates":"n/a"`), the wrapper returns
 `nuclei_failed`, the action counts as a tool error, and Limitations lists the
@@ -486,7 +578,7 @@ The rule:
    once per run for the same template, matcher and target, for example:
 
 ```
-nuclei_known_false_positive: waf-detect matched apachegeneric on dvwa.lab (http://172.31.77.11); not reported as a finding (known false positive: this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF).
+nuclei_known_false_positive: waf-detect matched apachegeneric on dvwa.lab (http://172.31.77.11:80); not reported as a finding (known false positive: this matcher keys on generic Apache response traits, so it matches plain Apache servers and does not show a WAF).
 ```
 
 The bracketed part is the URL nuclei matched at. A run scans the pinned
@@ -605,7 +697,7 @@ nuclei is registered only when `nuclei_template_dir` is given. For tests, inject
 bash / zsh:
 
 ```bash
-uv run --extra dev pytest tests/test_nuclei_tool.py
+uv run --extra dev pytest tests/test_nuclei_tool.py tests/test_nuclei_services.py
 ```
 
 ## Known limits
@@ -653,6 +745,10 @@ uv run --extra dev pytest tests/test_nuclei_tool.py
   its tags suggest. Review what goes in the pinned directory; the tag mapping is
   a classification, not a sandbox.
 - The off-target check detects after the fact; it cannot stop a request.
-- The 90 s minimum is measured for the default-tag selection on the lab
+- Without a service confirmed by httpx, a web application on a port other than 80 or
+  443 is not scanned. Assessment coverage says so.
+- On confirmed services, network templates try only the ports they name themselves,
+  not every open port.
+- The 90 s minimum per service is measured for the default-tag selection on the lab
   targets. A larger selection, or a slower target, can still be cut off at
   the deadline; plan the window with margin.

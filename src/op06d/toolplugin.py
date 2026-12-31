@@ -186,7 +186,7 @@ class ToolPlugin:
     evidence); ``skipped_hosts`` (``(issue kind, detail) -> hosts`` the tool
     skipped while still finishing ok) and ``limitation_detail`` (``(kind,
     detail, planner) -> detail`` as the report shows it); ``url_coverage``
-    (its coverage may name the URL it assessed); ``finding_view`` and
+    (its coverage may name the URLs it assessed); ``finding_view`` and
     ``references`` / ``references_label`` (how the report shows its findings);
     ``toolchain_keys`` (keys the image's toolchain file carries for it) and
     ``version_lines`` (its ``op06d --version`` lines from them);
