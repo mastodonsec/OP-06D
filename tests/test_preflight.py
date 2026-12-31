@@ -253,7 +253,7 @@ def test_lab_preflight_lists_exactly_the_actions_a_fixed_run_executes(tmp_path):
     assert ("[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address "
             "in this run risk=ACTIVE_RECON: allowed") in text
     assert ("[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx "
-            "confirmed for this address in this run, wordlist SecLists web paths (7411 entries) "
+            "confirmed for this target in this run, wordlist SecLists web paths (7411 entries) "
             "risk=ACTIVE_RECON: allowed") in text
     assert "[8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed" in text
     assert "8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate" in text

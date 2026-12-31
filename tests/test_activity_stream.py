@@ -121,7 +121,7 @@ class FakePaths:
 
     name, description, risk, destructive = "ffuf", "fake ffuf", Risk.ACTIVE_RECON, False
     allowed_parameters = frozenset()
-    http_services_from_run = "discover GET paths on the HTTP(S) services httpx confirmed for this address in this run"
+    http_services_from_run = "discover GET paths on the HTTP(S) services httpx confirmed for this target in this run"
 
     def run(self, target, parameters, *, hostname=None, deadline=None, http_services=()):
         return ToolOutput({"scanner": "ffuf", "target": target, "services": [], "summary": {}},

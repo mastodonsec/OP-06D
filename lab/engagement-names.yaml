@@ -1,0 +1,30 @@
+# OP-06D lab engagement for several host names behind one address.
+# Scoped ONLY to that target, by three of its names and by its address.
+#
+# Target (see lab/docker-compose.yml and lab/vhost/nginx.conf), 172.31.77.13, HTTP on 80:
+#   site-one.lab  its own page, /admin and /careers
+#   site-two.lab  its own page, /admin and /invoices
+#   vhost.lab     no site: it gets the server's default 404
+# The scanner (172.31.77.20) is OUT of scope.
+#
+# This file is a TEMPLATE, like lab/engagement.yaml: generate a run copy with a
+# window around "now" with
+#   python3 /lab/make_lab_engagement.py <out.yaml> --template /lab/engagement-names.yaml
+engagement: rc-lab-names-2026-12
+authorization:
+  client: "OP-06D lab (self-owned, isolated)"
+  signed_scope_ref: "LAB-INTERNAL-NOT-A-CLIENT"
+  authorized_by: "thomas@mastodonsec.com"
+  window: ["2026-11-05T00:00Z", "2026-11-10T00:00Z"]
+scope:
+  in_scope:
+    - site-one.lab
+    - site-two.lab
+    - vhost.lab
+    - 172.31.77.13
+  out_of_scope:
+    - 172.31.77.20
+intensity:
+  max_rps: 50
+  destructive: false
+objective: "Lab validation: several host names behind one address"

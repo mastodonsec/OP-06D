@@ -111,7 +111,7 @@ A `ToolPlugin` carries everything the core needs to know about its tool:
 | `check_options` | the engagement file's `tool_options.<name>`: called with the entry and the `tool_credentials` names when the file is loaded; returns the checked options or raises `ValueError`, and the load fails with `tool_options.<name>: <message>`. `Engagement.tool_options_for(name)` returns what it returned. A plugin without it takes no options, and `tool_options` naming it is refused. openvas sets it. |
 | `opt_in` | the plugin runs only when the engagement enables it: `build_tools` leaves it out, the fixed planner plans none of its steps and the plan line does not name it unless `tool_options` names the plugin. Without that, the plan, its `plan_sha256` and its counts are what they would be without the plugin. It needs `check_options`. openvas sets it. |
 | `health_signals(findings)` | target health ([orchestrator.md](orchestrator.md#target-health)): what one result says about the target, as data. Each signal is a dict with `kind` `port` (`port`, `state` `open`, `refused`, `reset`, `silent` or `no_answer`, a timeout that does not say whether the connection was made), `host_unresponsive`, `connection_failed`, `timeout` (the tool did not finish within its own run timeout) or `requests` (how many requests the tool sent, how many failed and how many it meant to send, whether it stopped at its own time limit, and whether it is paced at `max_rps`), an optional `address` (default: the address the action scanned) and a `detail`. The toolbox drops a malformed signal and decides what the signals mean. nmap, httpx, ffuf and nuclei set it. |
-| `web_facts(coverage, findings)` | the report's statement on default answers (`default_answer.py`) and its "No path found" text: what one executed action shows of each web service, as data. Each fact is a dict with `scheme` and `port`, and either `root` (`status`, `title` and `certificate`, the subject common name, of the base URL's answer) or a path search (`url`, `searched` when it ran to its end there, `paths` found, `requests`, `errors`). Titles and certificate names are compared with a reviewed list and never printed. httpx and ffuf declare it. |
+| `web_facts(coverage, findings)` | the report's statement on default answers (`default_answer.py`) and its "No path found" text, judged for each requested host name: what one executed action shows of each web service, as data. Each fact is a dict with `scheme` and `port`, and either `root` (`status`, `title` and `certificate`, the subject common name, of the base URL's answer) or a path search (`url`, `searched` when it ran to its end there, `paths` found, `requests`, `errors`). Titles and certificate names are compared with a reviewed list and never printed. httpx and ffuf declare it. |
 | `methodology(coverages, findings)` | the report's Methodology: lines under the tool's own heading, from the coverage of each of its completed actions and its findings (openvas: the scan config, the feed versions, the load settings and the data notices) |
 
 Correlations across tools stay in the core: the rating of an nmap port as
@@ -137,13 +137,14 @@ the planner choosing it:
   and the `action_executed` audit entry records `open_tcp_ports=...`.
 - `http_services(findings)` on an HTTP(S) prober (httpx) returns the
   `(scheme, port)` services an ok result confirmed, per probed address. The
-  toolbox keeps them for the run.
+  toolbox keeps them for the run, per address and requested host name (or for
+  the address itself when that was the target).
 - `http_services_from_run` on a tool that works only on those services (ffuf)
   is the text the plan, preview and brief show for its input ("discover GET
-  paths on the HTTP(S) services httpx confirmed for this address in this
+  paths on the HTTP(S) services httpx confirmed for this target in this
   run"). Before the gate, the toolbox looks up the services recorded for the
-  address the gate pins and keeps only those on a port this run's port scans
-  found open there. No probe of the address completed, or none are left: the
+  address the gate pins and the action's own host name, and keeps only those on a port this run's port scans
+  found open there. No probe of that name completed, or none are left: the
   action is refused as `deny: no_http_services: ...`, with no rate slot and no
   approval. Otherwise the window check is sized for those services, `run`
   receives them as `http_services`, and the `action_executed` audit entry

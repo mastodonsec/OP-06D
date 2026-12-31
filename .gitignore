@@ -72,6 +72,9 @@ lab/captures/openvas-scope/
 # The name-based site run of lab/README.md (engagement copy, report, evidence, audit log) - never committed
 lab/captures/engagement-vhost.now.yaml
 lab/captures/vhost/
+# The several-names run of lab/README.md (engagement copy, report, evidence, audit log) - never committed
+lab/captures/engagement-names.now.yaml
+lab/captures/names/
 
 # Unit test / coverage reports
 htmlcov/

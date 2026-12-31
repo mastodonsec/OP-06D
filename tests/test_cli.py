@@ -141,7 +141,7 @@ class FakeFfufTool:
     risk = Risk.ACTIVE_RECON
     destructive = False
     allowed_parameters = frozenset()
-    http_services_from_run = "discover GET paths on the HTTP(S) services httpx confirmed for this address in this run"
+    http_services_from_run = "discover GET paths on the HTTP(S) services httpx confirmed for this target in this run"
 
     def __init__(self):
         self.calls: list[tuple[str, tuple[tuple[str, int], ...], str | None]] = []
@@ -267,8 +267,10 @@ def test_the_same_finding_from_two_actions_counts_once(tmp_path):
     )
 
     assert summary.executed == 4
-    assert len(EvidenceStore(summary.evidence_db_path).list_findings(summary.run_id)) == 2
-    assert summary.severity_counts == {"info": 2}
+    # nmap's port, a finding about the address, is one; nuclei's web finding is one per requested host name
+    findings = EvidenceStore(summary.evidence_db_path).list_findings(summary.run_id)
+    assert sorted(f.source_tool for f in findings) == ["nmap", "nuclei", "nuclei"]
+    assert summary.severity_counts == {"info": 3}
 
 
 def test_summary_severity_counts_match_the_report(tmp_path):
@@ -319,8 +321,8 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
     assert summary.executed == 4 and summary.severity_counts == {"info": 3, "low": 1}
     assert lines == [
         f"run_id: {summary.run_id}",
-        "scope: app.example.test and 203.0.113.5 resolve to the same address; nmap scans it once, "
-        "httpx scans it once, ffuf scans it once, nuclei scans app.example.test (203.0.113.5 default vhost "
+        "scope: app.example.test and 203.0.113.5 resolve to the same address; nmap scans it once; "
+        "httpx, ffuf and nuclei each scan app.example.test (203.0.113.5 default vhost "
         "not scanned; set name_and_ip: both to include it)",
         "plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei",
     ]
@@ -330,8 +332,8 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
     assert group.parameters["name_and_ip"] == "once"
     assert group.parameters["entries"] == ["app.example.test", "203.0.113.5"]
     assert group.parameters["nuclei_targets"] == ["app.example.test"]
-    assert group.parameters["httpx_target"] == "app.example.test"
-    assert group.parameters["ffuf_target"] == "app.example.test"
+    assert group.parameters["httpx_targets"] == ["app.example.test"]
+    assert group.parameters["ffuf_targets"] == ["app.example.test"]
     assert group.parameters["skipped_ips"] == ["203.0.113.5"]
     assert group.seq < min(e.seq for e in entries if e.event == "gate_decision")
     assert entries[0].parameters["intensity"]["name_and_ip"] == "once"
@@ -342,26 +344,30 @@ def test_name_and_ip_once_scans_the_address_once_and_tells_the_operator(tmp_path
     assert report.scope.name_and_ip == "once"
     [view] = report.scope.address_groups
     assert view.address == "203.0.113.5" and view.entry_targets == ["app.example.test"]
-    [skip] = [i for i in report.limitations.issues if i.kind == "nuclei_default_vhost_not_scanned"]
-    assert "203.0.113.5" in skip.detail and "name_and_ip: both" in skip.detail
+    [skip] = [i for i in report.limitations.issues if i.kind == "default_vhost_not_scanned"]
+    assert skip.detail == (
+        "203.0.113.5: httpx, ffuf and nuclei scanned app.example.test on this address, so the default virtual host of "
+        "203.0.113.5 was not assessed by httpx, ffuf and nuclei. Setting intensity.name_and_ip: both in the engagement "
+        "file covers it.")
     html = summary.report_html_path.read_text(encoding="utf-8")
     assert "intensity.name_and_ip: once" in html and "default virtual host of 203.0.113.5" in html
 
 
-def test_name_and_ip_both_adds_nuclei_on_the_ip_and_no_skip_note(tmp_path):
+def test_name_and_ip_both_adds_the_web_tools_on_the_ip_and_no_skip_note(tmp_path):
     summary, nmap, nuclei, lines = _name_and_ip_run(tmp_path, "both")
 
     assert len(nmap.calls) == 1
     assert [(c[0], c[2]) for c in nuclei.calls] == [("203.0.113.5", "app.example.test"), ("203.0.113.5", None)]
-    assert summary.executed == 5 and summary.severity_counts == {"info": 3, "low": 1}
-    assert lines[-1] == "plan: 1 nmap + 1 httpx + 1 ffuf + 2 nuclei"
-    assert lines[1].endswith("nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans both "
-                             "(2 nuclei runs for this address)")
+    # nmap's port once; httpx's, ffuf's and nuclei's findings once for the name and once for the address
+    assert summary.executed == 7 and summary.severity_counts == {"info": 6, "low": 1}
+    assert lines[-1] == "plan: 1 nmap + 2 httpx + 2 ffuf + 2 nuclei"
+    assert lines[1].endswith("nmap scans it once; httpx, ffuf and nuclei each scan both "
+                             "(2 runs each for this address)")
 
     with EvidenceStore.open(summary.evidence_db_path) as store:
         report = build_report(store.reconstruct_run(summary.run_id))
     assert report.scope.name_and_ip == "both"
-    assert not [i for i in report.limitations.issues if i.kind == "nuclei_default_vhost_not_scanned"]
+    assert not [i for i in report.limitations.issues if i.kind == "default_vhost_not_scanned"]
 
 
 def test_a_scope_without_shared_addresses_prints_only_the_plan(tmp_path):

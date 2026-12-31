@@ -237,12 +237,12 @@ def prepare_output_dir(out_dir: Path, *, require_volume: bool = False, mountinfo
 def plan_recon(engagement: Engagement, preview: Preview | None = None) -> list[ToolAction]:
     """Deterministic recon plan, built from ``engagement.scope.in_scope``: each
     registered plugin's plan steps in plugin order (an nmap service scan per
-    address or range, then a nuclei default-tag scan per host by
+    address or range, then httpx, ffuf and a nuclei default-tag scan per host by
     ``intensity.name_and_ip``; see ``op06d.targets``). Entries are grouped by
     address only with ``preview`` (``Gate.preview``, the gate's resolve-once
     pin); without it, every hostname and IP is planned on its own. A ``*.``
     wildcard entry is a scope *pattern*, not a concrete host, so it is not
-    scanned; a per-entry step (nuclei) cannot target a range.
+    scanned; a per-entry step (httpx, ffuf, nuclei) cannot target a range.
 
     Kept as a standalone function (engagement in, actions out) so the LLM
     planner can replace it without touching the run wiring below."""

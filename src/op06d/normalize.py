@@ -13,8 +13,12 @@ below are what those plugins name.
 Design rules, each load-bearing:
 
 * **Deterministic ``finding_id``.** Hashes ``(source_tool, asset.ip or
-  asset.hostname, asset.port, category, a stable key)`` - never a timestamp
-  or anything else that varies run to run - so re-running a scan or
+  asset.hostname, asset.port, category, a stable key)``, and for a web finding
+  (httpx, ffuf, and nuclei results of type http or headless) of a named target
+  also the requested host name, since each name on an address can serve its own
+  site. A finding about the address itself has the same ID whatever name was
+  scanned. The ID depends on the finding only, never on the rest of the scope,
+  a timestamp or anything else that varies run to run, so re-running a scan or
   deduplicating across runs is possible (the lab repeatability check and
   the evidence store both depend on this).
 * **No cross-tool reconciliation here.** nmap and nuclei disagreeing about a
@@ -77,6 +81,7 @@ __all__ = [
     "url_scheme_port",
     "same_host_redirect",
     "redirect_target_issue",
+    "for_host_name",
     "SeverityRule",
     "SeverityMapping",
     "apply_severity_mapping",
@@ -86,6 +91,7 @@ __all__ = [
     "normalize",
     "normalize_execution_result",
     "host_in_scope",
+    "host_name_key",
 ]
 
 
@@ -198,14 +204,23 @@ class SeverityMapping(_Frozen):
 
 # --- shared helpers ----------------------------------------------------------
 
-def _finding_id(source_tool: str, asset: Asset, category: Category, key: str) -> str:
+def host_name_key(name: str | None) -> str | None:
+    """A host name as names are compared: lower case, without a trailing dot;
+    None for no name."""
+    return (name or "").strip().lower().rstrip(".") or None
+
+
+def _finding_id(source_tool: str, asset: Asset, category: Category, key: str, *, web: bool = False) -> str:
     """16 hex chars, stable across runs: no timestamp, no raw text, nothing
-    that varies between two normalizations of the same logical finding."""
+    that varies between two normalizations of the same logical finding.
+    ``web``: a finding about what the requested host name served, so the name
+    is part of it; a target given as an IP has none."""
     ident = asset.ip or asset.hostname or ""
-    canonical = "\x1f".join((
-        source_tool, ident, "" if asset.port is None else str(asset.port),
-        category.value, key or "",
-    ))
+    parts = [source_tool, ident, "" if asset.port is None else str(asset.port), category.value, key or ""]
+    name = host_name_key(asset.hostname) if web else None
+    if name:
+        parts.append(f"host={name}")
+    canonical = "\x1f".join(parts)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
@@ -213,10 +228,10 @@ def _finding(
     source_tool: str, category: Category, title: str, severity: Severity, asset: Asset,
     description: str | None, evidence: dict[str, Any], references: list[str], cve: list[str],
     cvss_score: float | None, tags: list[str], provenance: Provenance, *, key: str,
-    id_category: Category | None = None,
+    id_category: Category | None = None, web: bool = False,
 ) -> Finding:
     return Finding(
-        finding_id=_finding_id(source_tool, asset, id_category or category, key),
+        finding_id=_finding_id(source_tool, asset, id_category or category, key, web=web),
         source_tool=source_tool, category=category, title=title, severity=severity,
         asset=asset, description=description or None, evidence=evidence,
         references=list(references), cve=list(cve), cvss_score=cvss_score,
@@ -231,12 +246,14 @@ def _malformed(kind: str, detail: str, raw: object) -> NormalizationIssue:
 def tool_finding(
     source_tool: str, category: Category, title: str, severity: Severity, asset: Asset,
     description: str | None, evidence: dict[str, Any], provenance: Provenance, *, key: str,
-    tags: Sequence[str] = (),
+    tags: Sequence[str] = (), web: bool = False,
 ) -> Finding:
     """A finding for a plugin's normalizer, with the deterministic
-    ``finding_id`` every finding gets (``key``: what identifies it on its asset)."""
+    ``finding_id`` every finding gets (``key``: what identifies it on its
+    asset; ``web``: it is about what the requested host name served, so the ID
+    includes that name)."""
     return _finding(source_tool, category, title, severity, asset, description, evidence, [], [], None,
-                    list(tags), provenance, key=key)
+                    list(tags), provenance, key=key, web=web)
 
 
 def tool_issue(kind: str, detail: str, raw: object = None) -> NormalizationIssue:
@@ -372,12 +389,20 @@ def _redirect_observation(
     return finding, redirect_target_issue(location, host, where)
 
 
-def redirect_target_issue(location: str, host: str, where: str) -> NormalizationIssue:
-    """The limitation for a redirect from ``where`` (``ip:port``) to ``location``
-    on ``host``, a host outside the engagement scope: that site was not assessed."""
+def for_host_name(where: str, hostname: str | None) -> str:
+    """``where`` (a URL or ``ip:port``), and the host name requested there when the
+    target was a name: several names can share one address."""
+    return f"{where} (host name {hostname})" if hostname else where
+
+
+def redirect_target_issue(location: str, host: str, where: str,
+                          hostname: str | None = None) -> NormalizationIssue:
+    """The limitation for a redirect from ``where`` (``ip:port``, requested as
+    ``hostname`` when given) to ``location`` on ``host``, a host outside the
+    engagement scope: that site was not assessed."""
     return _malformed(
         "redirect_target_not_assessed",
-        f"The site at {host} was not assessed: {where} redirects to {location}, and {host} is "
+        f"The site at {host} was not assessed: {for_host_name(where, hostname)} redirects to {location}, and {host} is "
         f"not in the engagement scope. If {host} belongs to the client and is covered by the "
         f"signed authorization, add it to the engagement scope to cover it.",
         {"location": location, "redirect_host": host, "redirecting_asset": where},
@@ -614,6 +639,15 @@ def _cve_list(value: object) -> list[str]:
     return []
 
 
+def _nuclei_web(result_type: object, matched_at: object) -> bool:
+    """A nuclei result about what the requested host name served: type http or
+    headless, or, for a result without a type, matched at an http(s) URL."""
+    kind = result_type.strip().lower() if isinstance(result_type, str) else ""
+    if kind:
+        return kind in ("http", "headless")
+    return (_nuclei_scheme_port(matched_at)[0] or "").lower() in ("http", "https")
+
+
 def _nuclei_finding(
     f: dict[str, Any], hostname: str | None, provenance: Provenance, issues: list[NormalizationIssue],
     tag_categories: dict[str, Category] | None = None,
@@ -636,6 +670,7 @@ def _nuclei_finding(
         "nuclei", category, title, severity, asset, f.get("description"), evidence,
         list(f.get("references") or []), _cve_list(f.get("cve")), f.get("cvss_score"),
         sorted(tags), provenance, key=template_id or title,
+        web=_nuclei_web(f.get("type"), f.get("matched_at")),
     )
 
 
@@ -696,9 +731,11 @@ def apply_severity_mapping(findings: list[Finding], mapping: SeverityMapping) ->
         evidence = {**f.evidence, "source_severity": f.severity.value,
                     "severity_rule": {"id": rule.id, "reason": rule.reason}}
         key = str(f.evidence.get("template_id") or "") or f.title
+        # The new category changes the ID; whether it holds the host name does not change.
+        web = f.finding_id == _finding_id(f.source_tool, f.asset, f.category, key, web=True)
         out[index] = f.model_copy(update={
             "severity": rule.severity, "category": category, "evidence": evidence,
-            "finding_id": _finding_id(f.source_tool, f.asset, category, key),
+            "finding_id": _finding_id(f.source_tool, f.asset, category, key, web=web),
         })
     return out
 
@@ -784,7 +821,10 @@ def _cleartext_http_view(
     title = _http_title(f.evidence)
     location = title.get("redirect_url") if title else None
     location = location if isinstance(location, str) and location else None
-    answered = next((o for _, _, o in hits if isinstance(o.get("status"), int)), None)
+    # Several host names can answer on one port: one that serves content over HTTP decides.
+    statuses = [o for _, _, o in hits if isinstance(o.get("status"), int)]
+    answered = next((o for o in statuses if _observed(o.get("location"), o["status"]) == "content"),
+                    statuses[0] if statuses else None)
     if title is not None:
         observed = "redirects_to_https" if location and _redirect_scheme(location) == "https" else "content"
         checked_by = "nmap"

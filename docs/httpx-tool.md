@@ -23,21 +23,23 @@ through `GatedToolbox.execute`
 
 ## Where it sits in the plan
 
-The fixed plan runs httpx once per in-scope address, after nmap and before
+The fixed plan runs httpx once per listed host name, after nmap and before
 ffuf and nuclei:
 
 ```
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
 ```
 
 The HTTP(S) services httpx confirms are what ffuf works on
 ([ffuf-tool.md](ffuf-tool.md)), through the plugin's `http_services` hook.
 
-A host listed by name and by IP gets one httpx action, like nmap. An address
+Every host name listed for an address gets its own httpx action, on the open ports
+the address's one nmap scan found. A listed IP gets one too when no listed name
+resolves to it, or always with `intensity.name_and_ip: both`. An address
 inside a listed range still gets its own httpx action, on the open ports the
 range scan found there; httpx never probes a range itself.
 
@@ -270,7 +272,7 @@ uv run --extra dev pytest tests/test_httpx_tool.py
 - The identity check reads the version banner; it shows which program is on the
   path, not that the binary is unmodified. The image's checksum verification
   is what pins the binary.
-- One host name is requested per address: the first entry listed for it. Sites
-  served there under other names are not probed.
+- Only listed host names are requested. Sites served on an address under names the
+  scope does not list are not probed.
 - The base URL of each port is requested once per scheme; httpx follows no
   links and requests no other paths.

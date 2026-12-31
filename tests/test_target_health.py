@@ -792,7 +792,7 @@ def _stored(summary):
 def test_a_healthy_run_is_unchanged(tmp_path):
     summary, tools = _fixed_run(tmp_path)
     assert summary.status == "completed" and summary.executed == 8 and summary.denied == 0
-    assert summary.severity_counts == {"info": 5, "low": 2}  # the fake nuclei's two findings are one
+    assert summary.severity_counts == {"info": 6, "low": 2}  # the fake nuclei's finding, once per name
     run = _stored(summary)
     assert run.health_events == [] and run.degraded_findings == {}
     entries = read_log(summary.audit_log_path)

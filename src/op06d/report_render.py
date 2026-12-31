@@ -299,11 +299,11 @@ def _members_html(f: FindingView, expanded: bool) -> str:
     if not f.members:
         return ""
     rows = "".join(f"<tr><td><code>{_e(i)}</code></td><td>{_e(tool)}</td><td>{_severity_badge(sev)}</td>"
-                   f"<td>{_e(port)}</td><td>{_e(version)}</td><td>{_e(title)}</td></tr>"
-                   for i, tool, sev, port, version, title in member_rows(f))
+                   f"<td>{_e(host)}</td><td>{_e(port)}</td><td>{_e(version)}</td><td>{_e(title)}</td></tr>"
+                   for i, tool, sev, host, port, version, title in member_rows(f))
     return (f'<details class="members"{" open" if expanded else ""}><summary>{len(f.members)} underlying '
             "findings</summary><table><thead><tr><th>Finding ID</th><th>Tool</th><th>Severity</th>"
-            f"<th>Port</th><th>Version</th><th>Title</th></tr></thead><tbody>{rows}</tbody></table></details>")
+            f"<th>Host</th><th>Port</th><th>Version</th><th>Title</th></tr></thead><tbody>{rows}</tbody></table></details>")
 
 
 def _render_finding(f: FindingView, expanded: bool = False) -> str:

@@ -537,7 +537,7 @@ def test_without_an_httpx_run_ffuf_is_refused_before_the_gate(tmp_path):
     box, gate, log, fake = _box(tmp_path, [3000], {3000: "http"})
     result = _ffuf(box, 1)
     assert result.outcome is Outcome.DENIED and not result.executed
-    assert result.decision.reason == (f"deny: no_http_services: no HTTP(S) probe of {IP} completed in this run, "
+    assert result.decision.reason == (f"deny: no_http_services: no HTTP(S) probe of app.example.test ({IP}) completed in this run, "
                                       "so ffuf had no HTTP(S) service to work on there")
     assert gate.checked == [] and fake.calls == []
     # the report lists it under Limitations as ffuf_not_run
@@ -552,8 +552,8 @@ def test_when_httpx_confirms_nothing_ffuf_is_refused_and_the_preview_says_why(tm
     preview = box.preview(ToolAction("ffuf", "app.example.test", {}))
     assert preview.inputs.startswith(SERVICES_FROM_RUN) and "7411 entries" in preview.inputs
     result = _ffuf(box)
-    assert result.decision.reason == (f"deny: no_http_services: httpx confirmed no HTTP(S) service on {IP} in "
-                                      "this run, so ffuf had nothing to work on there")
+    assert result.decision.reason == (f"deny: no_http_services: httpx confirmed no HTTP(S) service on app.example.test "
+                                      f"({IP}) in this run, so ffuf had nothing to work on there")
     assert gate.checked == ["app.example.test", "app.example.test"] and fake.calls == []
     denied = [e for e in read_log(log.path) if e.tool == "ffuf"]
     assert denied and all("no_http_services" in (e.reason or "") for e in denied)
@@ -592,7 +592,7 @@ def test_the_plan_step_sits_after_httpx_and_before_nuclei():
     names = [p.name for p in REGISTRY]
     assert names.index("httpx") < names.index("ffuf") < names.index("nuclei")
     [step] = REGISTRY.get("ffuf").plan_steps
-    assert step.reason == "recon: discover GET paths on the HTTP(S) services httpx confirmed for this address " \
+    assert step.reason == "recon: discover GET paths on the HTTP(S) services httpx confirmed for this target " \
                           "in this run"
     assert step.parameters == {} and step.range_reason is None
 

@@ -3,7 +3,8 @@
 
 ProjectDiscovery's httpx (not the Python HTTP library of the same name) is
 run against the gate-pinned address of one target, on exactly the open TCP
-ports this run's port scans found there. For each port it records whether
+ports this run's port scans found there. The fixed plan runs it once per listed
+host name (and on a listed IP by ``intensity.name_and_ip``). For each port it records whether
 the port answers HTTPS, HTTP or neither, the status code, page title,
 Server header, detected technologies and, over HTTPS, the TLS version,
 cipher and certificate subject, issuer and expiry.
@@ -61,6 +62,7 @@ from op06d.normalize import (
     NormalizationIssue,
     Provenance,
     Severity,
+    for_host_name,
     redirect_target_issue,
     same_host_redirect,
     tool_finding,
@@ -68,7 +70,7 @@ from op06d.normalize import (
 )
 from op06d.report import NOT_RECORDED
 from op06d.target_health import KIND_PORT, NO_ANSWER, connection_state, failed_connection, no_answer
-from op06d.toolplugin import PER_ADDRESS, PlanStep, ToolPlugin
+from op06d.toolplugin import PER_ENTRY, PlanStep, ToolPlugin
 from op06d.tools import (
     DEADLINE_REACHED,
     WINDOW_TOO_SHORT,
@@ -300,7 +302,7 @@ class HttpxTool:
         """The HTTP(S) services an ok probe confirmed on its pinned address, as
         ``(scheme, port)``: each port that answered HTTPS or HTTP, with the
         scheme it answered. The toolbox keeps them for tools that work on
-        them (``http_services_from_run``)."""
+        them (``http_services_from_run``), under the host name it requested."""
         if not isinstance(findings, dict) or findings.get("status") == "error":
             return None
         target, results = findings.get("target"), findings.get("results")
@@ -574,7 +576,7 @@ def normalize_httpx(
             issues.append(tool_issue("malformed_httpx_result", "a result entry is not a port result", r))
             continue
         port = r["port"]
-        where = f"{ip}:{port}/tcp"
+        where = for_host_name(f"{ip}:{port}/tcp", hostname)
         if not r.get("answered"):
             error = r.get("error")
             state = connection_state(error)
@@ -613,10 +615,10 @@ def normalize_httpx(
                 except ValueError:
                     host = ""
                 if host and not (in_scope is not None and in_scope(host)):
-                    issues.append(redirect_target_issue(location, host, f"{ip}:{port}"))
+                    issues.append(redirect_target_issue(location, host, f"{ip}:{port}", hostname))
         out.append(tool_finding(
             NAME, Category.SERVICE, _title(r), Severity.INFO, asset, description, evidence, provenance,
-            key=f"web {port}/tcp", tags=[scheme],
+            key=f"web {port}/tcp", tags=[scheme], web=True,
         ))
     return out, issues
 
@@ -733,7 +735,7 @@ PLUGIN = ToolPlugin(
     normalize=normalize_httpx,
     label=lambda parameters: "HTTP(S) probe (httpx)",
     coverage_text=coverage_text,
-    plan_steps=(PlanStep(PER_ADDRESS, {}, reason=f"recon: {PORTS_FROM_RUN}", grouped_verb="probed"),),
+    plan_steps=(PlanStep(PER_ENTRY, {}, reason=f"recon: {PORTS_FROM_RUN}", grouped_verb="probed"),),
     status_causes={
         "httpx_failed": "httpx exited with an error",
         "httpx_not_found": "httpx was not found",

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -217,8 +218,7 @@ def test_only_the_flagged_services_of_a_run_are_named_in_one_entry(tmp_path):
 def test_a_requested_host_name_is_said_to_have_given_only_a_default_answer(tmp_path):
     name = "app.acme.com"
     report = report_of(tmp_path, httpx(root(), target=name), ffuf(search(), target=name))
-    said = (f"The in-scope host name {name} was requested at http://203.0.113.10:80/: this name gave only a default "
-            "answer.")
+    said = f"http://203.0.113.10:80/ when requested as {name}"
     [entry] = limitations(report)
     for text in (report.executive_summary.default_answer, entry):
         assert said in text
@@ -303,8 +303,73 @@ def test_a_debrief_that_cannot_get_the_statement_says_so(tmp_path, monkeypatch):
 
 def test_the_lab_target_answers_the_hidden_name_only_when_asked():
     lab = Path(__file__).parent.parent / "lab"
-    default, hidden = (lab / "vhost" / "nginx.conf").read_text(encoding="utf-8").split("listen 80 default_server;")[1].split(
-        "listen 80;")
+    default, hidden, *named = (lab / "vhost" / "nginx.conf").read_text(encoding="utf-8").split(
+        "listen 80 default_server;")[1].split("listen 80;")
     assert "return 404;" in default and "hidden.lab" not in default
     assert "server_name hidden.lab;" in hidden and "return 200" in hidden
     assert json.dumps(load_engagement(lab / "engagement-vhost.yaml").scope.in_scope) == '["172.31.77.13"]'
+    # the two listed sites: a title of their own, one path both have and one each has alone, all in the wordlist
+    assert "server_name site-one.lab;" in named[0] and "server_name site-two.lab;" in named[1] and len(named) == 2
+    titles = [re.search(r"<title>(.+?)</title>", site)[1] for site in named]
+    paths = [set(re.findall(r"location = /(\w+)", site)) for site in named]
+    assert len(set(titles)) == 2 and paths == [{"admin", "careers"}, {"admin", "invoices"}]
+    words = (Path(default_answer.__file__).parent / "plugins" / "ffuf_wordlists" / "common.txt").read_text(encoding="utf-8").split()
+    assert paths[0] | paths[1] <= set(words)
+    compose = (lab / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "- site-one.lab" in compose and "- site-two.lab" in compose and "- hidden.lab" not in compose
+    names = load_engagement(lab / "engagement-names.yaml")
+    assert names.scope.in_scope == ["site-one.lab", "site-two.lab", "vhost.lab", "172.31.77.13"]
+
+
+# --- several host names on one service --------------------------------------------------------
+
+A, B = "a.acme.com", "b.acme.com"
+
+
+def _said(report) -> str:
+    return " ".join([report.executive_summary.default_answer, *limitations(report)])
+
+
+def test_a_name_with_a_site_does_not_hide_one_with_a_default_answer(tmp_path):
+    report = report_of(tmp_path, httpx(root(status=200, title="Shop"), target=A), ffuf(search(paths=["cart"]), target=A),
+                       httpx(root(), target=B), ffuf(search(), target=B))
+    said = _said(report)
+    assert f"http://203.0.113.10:80/ when requested as {B}" in said and A not in said
+    assert "from 1 web service(s)" in said
+
+
+def test_two_names_with_a_default_answer_on_one_service_count_one_service(tmp_path):
+    report = report_of(tmp_path, *[r for n in (A, B) for r in (httpx(root(), target=n), ffuf(search(), target=n))])
+    assert (f"from 1 web service(s): http://203.0.113.10:80/ when requested as {A} and http://203.0.113.10:80/ when "
+            f"requested as {B}.") in report.executive_summary.default_answer
+
+
+def test_a_search_for_one_name_says_nothing_about_another(tmp_path):
+    report = report_of(tmp_path, httpx(root(), target=A), httpx(root(), target=B), ffuf(search(), target=A))
+    said = _said(report)
+    assert f"as {A}" in said and B not in said
+
+
+@pytest.mark.parametrize("site", [
+    [root(status=200, title="Shop")], [root(status=302, location="/login")], [root(status=401)]])
+def test_the_address_is_not_reported_when_a_name_reached_a_site_on_that_service(tmp_path, site):
+    results = [httpx(root()), ffuf(search()), httpx(*site, target=A)]
+    assert limitations(report_of(tmp_path, *results)) == []
+
+
+def test_the_address_is_reported_when_the_name_reached_a_site_only_on_another_service(tmp_path):
+    report = report_of(tmp_path, httpx(root()), ffuf(search()), httpx(root(("http", 8080), 200, "Shop"), target=A))
+    [entry] = limitations(report)
+    assert "from: http://203.0.113.10:80/ (the root" in entry and "8080" not in entry
+
+
+def test_the_address_is_reported_with_the_name_when_both_got_a_default_answer(tmp_path):
+    report = report_of(tmp_path, *[r for n in (IP, A) for r in (httpx(root(), target=n), ffuf(search(), target=n))])
+    [entry] = limitations(report)
+    assert "http://203.0.113.10:80/ (the root" in entry and f"http://203.0.113.10:80/ when requested as {A} (the" in entry
+
+
+def test_the_empty_search_names_the_host_it_requested(tmp_path):
+    report = report_of(tmp_path, httpx(root(), target=A), ffuf(search(), target=A))
+    assert coverage(report, "ffuf").endswith(
+        f"No path found on http://203.0.113.10:80/ (host name {A}): 7417 requests sent there.")

@@ -4,8 +4,9 @@
 A reverse proxy or a web server with name-based sites answers a request that
 names none of them with a default: a 404, its own certificate, its welcome
 page. Scans of that answer find nothing, and say nothing about the sites
-behind it. ``default_answers`` names those services from a stored run, for the
-report's Executive Summary and Limitations & Notes.
+behind it. ``default_answers`` names those services from a stored run, and the
+host name that got the answer, for the report's Executive Summary and
+Limitations & Notes.
 
 The facts come from the tool plugins (``ToolPlugin.web_facts``); this module
 names no tool. Titles and certificate names come from the target: they are
@@ -20,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
 from op06d.evidence_read import ActionRow, ReconstructedRun
+from op06d.normalize import for_host_name, host_name_key
 from op06d.toolplugin import active_registry
 
 __all__ = ["KNOWN_DEFAULTS", "DefaultAnswer", "KnownDefault", "default_answers", "limitation_text", "no_path_text",
@@ -66,23 +68,47 @@ _LOGIN = (401, 403)        # something is served there, for those who may see it
 
 @dataclass(frozen=True)
 class DefaultAnswer:
-    """One web service that gave only a default answer."""
+    """One web service that gave only a default answer to one requested host
+    name, or to a request for the bare address."""
 
     url: str
-    names: tuple[str, ...]  # the host names requested there; empty when only the address was
+    name: str | None  # the listed host name requested there; None for the address itself
     signs: tuple[str, ...]
     other_names: bool  # an action of the run used a host name on this address
 
 
 @dataclass
-class _Service:
-    roots: list[tuple[str | None, Mapping[str, Any]]] = field(default_factory=list)
+class _Requested:
+    """What one host name (or the bare address) got from one service."""
+
+    name: str | None = None
+    roots: list[Mapping[str, Any]] = field(default_factory=list)
     searched: bool = False
     paths: int = 0
+
+    def signs(self) -> tuple[str, ...]:
+        """The signs that every root answer was a default one; empty when one was not or a path was found."""
+        found = [_signs(root, self.searched) for root in self.roots]
+        return () if self.paths or not found or not all(found) else tuple(
+            dict.fromkeys(s for signs in found for s in signs))
+
+    def reached_a_site(self) -> bool:
+        """A path was found, or a root answer shows something is served there."""
+        return bool(self.paths) or any(_served(root) for root in self.roots)
 
 
 def _known(kind: str, value: object) -> str | None:
     return next((k.label for k in KNOWN_DEFAULTS if k.kind == kind and k.value == value), None)
+
+
+def _login_or_redirect(status: object) -> bool:
+    return status in _LOGIN or (isinstance(status, int) and 300 <= status < 400)
+
+
+def _served(root: Mapping[str, Any]) -> bool:
+    status = root.get("status")
+    return _login_or_redirect(status) or (isinstance(status, int) and 200 <= status < 300
+                                          and not _known(TITLE, root.get("title")))
 
 
 def _signs(root: Mapping[str, Any], no_path: bool) -> tuple[str, ...]:
@@ -90,8 +116,7 @@ def _signs(root: Mapping[str, Any], no_path: bool) -> tuple[str, ...]:
     status = root.get("status")
     certificate, title = _known(CERTIFICATE, root.get("certificate")), _known(TITLE, root.get("title"))
     no_site = status in _NO_SITE
-    served = status in _LOGIN or (isinstance(status, int) and 300 <= status < 400)
-    if served or not ((no_site and (no_path or certificate)) or (title and no_path)):
+    if _login_or_redirect(status) or not ((no_site and (no_path or certificate)) or (title and no_path)):
         return ()
     return tuple(s for s in (
         f"the root answered {status}" if no_site else None,
@@ -126,35 +151,40 @@ def _order(key: tuple[str, str, int]) -> tuple[Any, ...]:
 
 
 def default_answers(run: ReconstructedRun) -> list[DefaultAnswer]:
-    """The services, by address and port, whose every root answer in this run
-    is a default one and where no path was found. An action that found its
-    target degraded says nothing about a service, and a path search counts as
-    completed only when its action ended ok."""
+    """The services, by address and port, that gave only a default answer, one
+    entry per host name requested there. Each name is judged on its own: every
+    root answer it got in this run is a default one and no path was found for
+    it. A request for the bare address is listed only when no name reached a
+    site on that service. An action that found its target degraded says nothing
+    about a service, and a path search counts as completed only when its action
+    ended ok."""
     degraded = {e.get("action_id") for e in run.health_events if e.get("state") == "degraded"}
-    services: dict[tuple[str, str, int], _Service] = {}
+    services: dict[tuple[str, str, int], dict[str | None, _Requested]] = {}
     named: set[str] = set()  # addresses an action used a host name on
     for a in run.actions:
         address = a.scanned_ip or a.target
-        if a.executed and a.target != address:
+        name = a.target if a.target != address else None
+        if a.executed and name:
             named.add(address)
         if a.action_id in degraded:
             continue
         for fact in facts_of(run, a):
-            service = services.setdefault((address, fact["scheme"], fact["port"]), _Service())
+            service = services.setdefault((address, fact["scheme"], fact["port"]), {})
+            requested = service.setdefault(host_name_key(name), _Requested(name))
             if isinstance(fact.get("root"), Mapping):
-                service.roots.append((a.target if a.target != address else None, fact["root"]))
-            service.paths += fact.get("paths") or 0
+                requested.roots.append(fact["root"])
+            requested.paths += fact.get("paths") or 0
             if fact.get("searched") is True and (a.status or "ok") == "ok":
-                service.searched = True
+                requested.searched = True
     out: list[DefaultAnswer] = []
     for key in sorted(services, key=_order):
         service = services[key]
-        found = [_signs(root, service.searched) for _, root in service.roots]
-        if service.paths or not found or not all(found):
-            continue
-        out.append(DefaultAnswer(
-            url=_url(*key), names=tuple(sorted({name for name, _ in service.roots if name})),
-            signs=tuple(dict.fromkeys(s for signs in found for s in signs)), other_names=key[0] in named))
+        a_site = any(r.reached_a_site() for n, r in service.items() if n is not None)
+        for n in sorted(service, key=lambda n: n or ""):
+            signs = service[n].signs()
+            if signs and not (n is None and a_site):
+                out.append(DefaultAnswer(url=_url(*key), name=service[n].name, signs=signs,
+                                         other_names=key[0] in named))
     return out
 
 
@@ -163,11 +193,9 @@ def _and(items: Iterable[str]) -> str:
     return listed[0] if len(listed) == 1 else ", ".join(listed[:-1]) + " and " + listed[-1]
 
 
-def _names_text(answers: list[DefaultAnswer]) -> str:
-    """One sentence per host name that was requested, so none reads as if no name was used."""
-    names = sorted({name for a in answers for name in a.names})
-    return "".join(f" The in-scope host name {name} was requested at {_and(a.url for a in answers if name in a.names)}: "
-                   "this name gave only a default answer." for name in names)
+def _where(a: DefaultAnswer) -> str:
+    """The service, and the host name that got the default answer there."""
+    return f"{a.url} when requested as {a.name}" if a.name else a.url
 
 
 def _which(answers: list[DefaultAnswer]) -> str:
@@ -178,30 +206,31 @@ def summary_text(answers: list[DefaultAnswer]) -> str:
     """The Executive Summary's statement; empty when no service gave only a default answer."""
     if not answers:
         return ""
-    return (f"OP-06D got only a default answer from {len(answers)} web service(s): {_and(a.url for a in answers)}."
-            f"{_names_text(answers)} If sites are served there under {_which(answers)}, they were not tested, and the "
-            "absence of findings says nothing about them. See Limitations & Notes.")
+    return (f"OP-06D got only a default answer from {len({a.url for a in answers})} web service(s): "
+            f"{_and(_where(a) for a in answers)}. If sites are served there under {_which(answers)}, they were not "
+            "tested, and the absence of findings says nothing about them. See Limitations & Notes.")
 
 
 def limitation_text(answers: list[DefaultAnswer]) -> str:
     """The run's one Limitations & Notes entry: the services, the signs seen for each and what to do."""
     if not answers:
         return ""
-    listed = "; ".join(f"{a.url} ({'; '.join(a.signs)})" for a in answers)
-    return (f"OP-06D got only a default answer from: {listed}.{_names_text(answers)} OP-06D does not know whether "
+    listed = "; ".join(f"{_where(a)} ({'; '.join(a.signs)})" for a in answers)
+    return (f"OP-06D got only a default answer from: {listed}. OP-06D does not know whether "
             f"other sites exist there. Sites may be served there under {_which(answers)}: ask the client for the host "
             "names served at these addresses, add them to the scope, and run again. OP-06D never guesses host names.")
 
 
-def no_path_text(facts: Iterable[Mapping[str, Any]]) -> str:
-    """For a completed path search: each service where it found no path, with the requests it sent there."""
+def no_path_text(facts: Iterable[Mapping[str, Any]], hostname: str | None = None) -> str:
+    """For a completed path search: each service where it found no path, with
+    ``hostname``, the name it requested there, and the requests it sent."""
     out = []
     for fact in facts:
         if fact.get("searched") is not True or fact.get("paths"):
             continue
         sent = fact.get("requests")
         failed = f", {fact['errors']} of them failed" if fact.get("errors") else ""
-        out.append(f"No path found on {fact.get('url')}: "
+        out.append(f"No path found on {for_host_name(str(fact.get('url')), hostname)}: "
                    + (f"{sent} requests sent there{failed}." if isinstance(sent, int) else
                       "the number of requests sent there was not recorded."))
     return " ".join(out)

@@ -213,7 +213,7 @@ tool credential, `tool_credentials` with an `env:` or `file:` source.
 | Same entry in both `in_scope` and `out_of_scope` | Rejected |
 | `max_rps` | Integer, 1 to 10000 |
 | `destructive` | Boolean, defaults to `false` |
-| `name_and_ip` | `once` (default) or `both`; any other value is rejected. For a host listed by name and by IP, the fixed planner runs nmap once on the address either way. `once`: nuclei scans the hostname only, and the report's Limitations names the IP whose default virtual host it did not scan. `both`: nuclei also scans the IP. See [How the fixed planner uses it](#how-the-fixed-planner-uses-name_and_ip) |
+| `name_and_ip` | `once` (default) or `both`; any other value is rejected. For a host listed by name and by IP, the fixed planner runs nmap once on the address either way. `once`: httpx, ffuf and nuclei scan the hostname only, and the report's Limitations names the IP whose default virtual host it did not scan. `both`: they also scan the IP. See [How the fixed planner uses it](#how-the-fixed-planner-uses-name_and_ip) |
 | `approve_ports_over` | Integer, at least 1, defaults to `1000`. An nmap call that scans more ports per host than this (the profile's port count, or the ports its `ports` list expands to) asks for operator approval, whatever its risk: `full` (65,535 ports) and `ports: 1-65535` do with the default, `service` and `default` (1,000 ports) do not. A high value such as `65535` turns the rule off. See [nmap-tool.md](nmap-tool.md#approval-by-volume) |
 | `allow_uncapped` | Optional list of tool names, default empty. A tool that OP-06D cannot hold to `max_rps` (its plugin declares no packets-per-second cap; today only `openvas`) runs only when it is listed here, which records that the client's written authorization allows it. A listed tool is pre-approved: the plan, the run brief and the activity stream say `pre-approved by the engagement (authorized_by <authorized_by>, <signed_scope_ref>): <tool> has no packets-per-second cap; max_rps=<n> sets its limits to <limits>`, a `pre_approved` audit entry records it, and the operator is not asked for that reason (any other approval reason on the same action is still asked). A tool without a cap that is not listed is refused before anything reaches its service, as `uncapped_not_authorized`. Listing a tool that has a cap (`nmap`, `httpx`, `ffuf`, `nuclei`), a name no plugin has, or the same tool twice is rejected on load |
 | `interactsh_server` | Optional. A plain hostname: public interactsh servers (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com` and their subdomains), IP addresses, wildcards, URLs and paths are rejected. Lowercased, trailing dot removed |
@@ -234,24 +234,24 @@ its own nmap, httpx, ffuf and nuclei actions and the gate refuses them.
   once, on its first entry.
 - A listed range is scanned by nmap as a range. An address inside it, and a
   smaller listed range inside it, get no separate nmap.
-- httpx probes each group once, on its address, after nmap: the open TCP ports
-  this run's nmap found there, including a listed address inside a listed
-  range. A range itself gets no httpx.
-- ffuf runs once per group, on its address, after httpx: GET path discovery on
-  the HTTP(S) services httpx confirmed there in this run. A range itself gets
-  no ffuf.
-- nuclei scans each hostname in the group. A listed IP in the group is scanned
-  by nuclei with `both`, or with `once` when no listed hostname resolves to it.
-  Use `both` when the IP's default virtual host differs from the named one.
-  Two hostnames on one address are two named virtual hosts and each gets its
-  own nuclei scan.
+- httpx, ffuf and nuclei each scan every hostname in the group: two hostnames on
+  one address are two named virtual hosts. A listed IP in the group is scanned
+  with `both`, or with `once` when no listed hostname resolves to it. Use `both`
+  when the IP's default virtual host differs from the named ones. A range itself
+  gets none of the three.
+- httpx probes the open TCP ports this run's nmap found on the address, and ffuf
+  searches the HTTP(S) services httpx confirmed for the same name.
+- Actions follow the order of the entries. The nmap scan that covers an address
+  comes before every other action on it: when a host is listed before the range
+  that contains it, the range's nmap runs first.
+- Only listed names are requested. OP-06D never guesses host names.
 
 `op06d plan` (the preview) prints the same group lines, the action totals and
 each action without running anything. Before any action, `op06d run` shows one
 line per group and the action totals in its activity stream, for example:
 
 ```
-04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
 04:08:39Z  plan     1 nmap + 1 httpx + 1 ffuf + 1 nuclei
 ```
 
@@ -259,7 +259,7 @@ With `--quiet` the same two lines are printed without the time and kind, as
 `scope: ...` and `plan: ...`.
 
 Each group is also written to the audit log as an `address_group` entry
-(entries, address, nmap target, httpx target, ffuf target, nuclei targets, the openvas target when the
+(entries, address, nmap target, httpx targets, ffuf targets, nuclei targets, the openvas target when the
 engagement enables openvas, skipped IPs and the mode), and
 the report's Scope section lists the mode and every group.
 

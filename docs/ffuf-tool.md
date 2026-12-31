@@ -23,14 +23,14 @@ Its risk is `ACTIVE_RECON`.
 
 ## Where it sits in the plan
 
-The fixed plan runs ffuf once per in-scope address, after httpx and before
+The fixed plan runs ffuf once per listed host name, after httpx and before
 nuclei:
 
 ```
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
 ```
 
@@ -58,8 +58,8 @@ fixed plan: {"tool": "ffuf", "target": "juice-shop.lab", "parameters": {}}
    |
    v  GatedToolbox.execute
    |- no parameters allowed; target_problem
-   |- HTTP(S) services -> the (scheme, port) services this run's httpx confirmed on the
-   |                      address the gate pins, kept only on ports this run's port scans
+   |- HTTP(S) services -> the (scheme, port) services this run's httpx confirmed for the
+   |                      same host name on the address the gate pins, kept only on ports this run's port scans
    |                      found open there (Gate.preview_decision: no rate slot, no
    |                      audit entry); none -> refused: no_http_services
    |- window_refusal   -> window_too_short, sized for those services (before the gate)
@@ -75,12 +75,14 @@ fixed plan: {"tool": "ffuf", "target": "juice-shop.lab", "parameters": {}}
 
 ### No HTTP(S) services: the action is skipped and the report says why
 
-When httpx confirmed no HTTP(S) service on the address, or no httpx probe of
-it completed in this run (httpx failed, was refused or had no open ports to
-probe), the toolbox refuses the ffuf action before the gate, with one of:
+ffuf runs once per listed host name, on what httpx confirmed for that same name. When
+httpx confirmed no HTTP(S) service for it, or no httpx probe of it completed in this
+run (httpx failed, was refused or had no open ports to probe), the toolbox refuses the ffuf action before the gate, with one of:
 
-- `deny: no_http_services: httpx confirmed no HTTP(S) service on 172.31.77.10 in this run, so ffuf had nothing to work on there`
-- `deny: no_http_services: no HTTP(S) probe of 172.31.77.10 completed in this run, so ffuf had no HTTP(S) service to work on there`
+- `deny: no_http_services: httpx confirmed no HTTP(S) service on juice-shop.lab (172.31.77.10) in this run, so ffuf had nothing to work on there`
+- `deny: no_http_services: no HTTP(S) probe of juice-shop.lab (172.31.77.10) completed in this run, so ffuf had no HTTP(S) service to work on there`
+
+For a target given as an IP, the text names the address alone.
 
 The refusal is a denied `gate_decision` audit entry; it takes no rate slot and
 asks no one. The report lists the action as denied in Assessment Activity, and
@@ -91,7 +93,7 @@ Limitations has an `ffuf_not_run` row with the same text.
 | Rule | What the wrapper does |
 |---|---|
 | Only the pinned address | The URL is `<scheme>://<pinned ip>:<port>/FUZZ`. ffuf resolves nothing. A hostname target reaches ffuf only as `-H "Host: <name>"` (and `-sni <name>` over HTTPS), so the right virtual host answers; it is never a connection target. |
-| Only this run's services | One ffuf process per `(scheme, port)` httpx confirmed on that address in this run, on a port this run's port scans found open. The planner cannot set them. |
+| Only this run's services | One ffuf process per `(scheme, port)` httpx confirmed for that host name on that address in this run, on a port this run's port scans found open. The planner cannot set them. |
 | GET only, path only | `-X GET`; `FUZZ` appears only in the URL path. No request body, no other header is varied. |
 | Rate | `-rate <max_rps>` from `intensity.max_rps`; `-t` (concurrent requests) is `min(max_rps, 10)`, at least 1, as for httpx and nuclei. `-timeout 10` per request. |
 | Matched statuses | `-mc 200-299,301,302,307,401,403,405`: ffuf's defaults without 500. A 500 says the server failed on the path, not that something is there. |
@@ -262,7 +264,8 @@ look like a missing page. HTTP redirects are not followed; no recursion and no
 extensions; only the URL path varies." For each service where ffuf completed and
 reported no path, the line adds "No path found on http://<ip>:<port>/: 7411
 requests sent there.", with how many of them failed when some did. It is not said
-of a service where ffuf stopped at its time limit or every request failed. The report's "Not performed" list names
+of a service where ffuf stopped at its time limit or every request failed. For a target given
+by name, the URL is followed by "(host name <name>)". The report's "Not performed" list names
 web content and directory discovery only when no ffuf action completed in the
 run.
 
@@ -275,7 +278,8 @@ asked for one of its names. With a root that answered 404 or 421, or a web
 server's known default page, the report names the service in its Executive Summary
 and in Limitations as `default_answer_only`
 ([operator-runbook.md](operator-runbook.md#read-limitations-before-calling-a-target-clean)).
-A path found on the service means it is not named.
+Each requested host name is judged on its own: a path found for one name does not hide
+another that got only a default answer.
 
 ## Usage
 

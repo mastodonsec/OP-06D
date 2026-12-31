@@ -65,8 +65,9 @@ class PlanStep:
 
     ``per`` is ``PER_ADDRESS`` or ``PER_ENTRY``. ``range_reason`` is the reason
     for a listed range (``PER_ADDRESS`` only); None means the step does not
-    scan ranges. ``grouped_verb`` says, in the address note, what the step did
-    once per address ("port-scanned")."""
+    scan ranges. ``grouped_verb`` says, in the report's address note, what the
+    tool did once per address ("port-scanned"), for a run whose stored address
+    groups say it ran once per address."""
 
     per: str
     parameters: Mapping[str, Any]

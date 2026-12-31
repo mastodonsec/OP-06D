@@ -10,8 +10,8 @@ benchmark: default
 
 # Per-run limits. A candidate may override any of them under its own `limits:`.
 # max_actions must leave room to match the `--planner fixed` baseline, or
-# coverage measures the cap rather than the model: the baseline executes 4
-# actions on the lab (nmap once per address, nuclei once per hostname), so 10
+# coverage measures the cap rather than the model: the baseline executes 8
+# actions on the lab (nmap once per address; httpx, ffuf and nuclei once per hostname), so 10
 # leaves room. max_iterations leaves room for re-asks and refused
 # proposals on top. (The model-relay acceptance limits, 12 / 6, are unchanged there.)
 limits:
