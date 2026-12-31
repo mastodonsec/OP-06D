@@ -2,8 +2,33 @@
 
 The lab is a sealed Docker network with deliberately vulnerable targets and a scanner
 built from the OP-06D image. You run OP-06D against it to see real scans, a real report
-and a real audit log without touching anything you aren't allowed to test. What it is
-for, and why it's built this way: [The lab](../README.md#the-lab) in the main README.
+and a real audit log without touching anything you aren't allowed to test.
+
+## What the lab is for
+
+The lab is optional: OP-06D runs against any authorized target without it. It's a sealed
+Docker network with deliberately vulnerable targets (OWASP Juice Shop, DVWA and a small
+nginx redirect service) and a scanner built from the OP-06D image itself (the
+`Dockerfile`'s `lab` stage: the same image plus test tools), so it runs the same pinned
+nmap, httpx, ffuf, nuclei and templates. Nothing in the lab can reach the internet, your network or
+your host, and an isolation check proves that before anything scans. The one exception
+is opt-in: for LLM planner runs, a model relay opens a single path, to Anthropic's API
+or to Ollama on your host, and has its own isolation check.
+
+It has two jobs:
+
+1. **A practice range:** learn how OP-06D works and what its output, report and audit
+   log look like, against targets you're allowed to break.
+2. **The project's reference environment:** changes are validated here against known,
+   planted vulnerabilities ([PLANTED_VULNS.md](PLANTED_VULNS.md)), so results
+   are repeatable. It's also where planner models are compared.
+
+Run it once after installing, before your first authorized engagement, to confirm your
+setup works and to see real output. This quick start is the place to begin; its optional
+[OpenVAS walkthrough](#9-optional-openvas-greenbone) attaches Greenbone's scanner to the
+lab and scans DVWA through the gate. The [lab runbook](RUNBOOK.md) is the step-by-step
+procedure for proving a setup, and the [operator runbook](../docs/operator-runbook.md) is
+the procedure for a live engagement.
 
 ## Topology
 

@@ -26,6 +26,20 @@ Tags: `<version>` and `<version>-nmap7.93-httpx1.13.1-ffuf2.3.0-nuclei3.11.1-tpl
 (`ghcr.io/mastodonsec/op06d@sha256:...`) and verify the signature first (see
 [Verify the image](#verify-the-image)).
 
+## What's in the box
+
+The table above is all you need to install: the image ships the tools and templates at the
+versions validated in the lab, and ffuf's wordlist (three SecLists files, pinned by commit
+and SHA-256) is part of the OP-06D package.
+
+- **What runs on a client network is what was validated and signed.** No tool, update or
+  template is fetched during an engagement, the report states which versions ran, and a
+  compromised upstream can't reach a client network through OP-06D.
+- **New tools and template updates arrive as new image releases.**
+- **The planner chooses among the included tools** and never installs anything. The LLM
+  planner is not offered ffuf or OpenVAS, which run only in the fixed plan.
+- **OpenVAS is optional and not in the image**: see [OpenVAS (Greenbone)](#openvas-greenbone).
+
 ## What the image does for you
 
 - **Entrypoint `op06d`, under tini.** `docker run IMAGE version` prints OP-06D's
@@ -154,8 +168,9 @@ docker run --rm \
   postflight --engagement engagement.yaml --out /out
 ```
 
-The PowerShell 7 and macOS forms are in the
-[README](../README.md#usage) and the [operator runbook](operator-runbook.md#4-preflight).
+The PowerShell 7 and macOS forms are in the operator runbook:
+[preflight](operator-runbook.md#the-launch-checks-op06d-preflight) and
+[postflight](operator-runbook.md#the-launch-checks-after-a-run-op06d-postflight).
 Exit status: 0 every check PASS, 1 FAIL, 2 INCONCLUSIVE, 3 could not start.
 
 ## The host launcher
@@ -485,6 +500,14 @@ workflow (GitHub OIDC; no signing key exists) and carries an SBOM and build
 provenance as attestations. The signature covers the image index, which
 references the SBOM and provenance.
 
+PowerShell 7 (install cosign with `winget install --id Sigstore.Cosign --exact`):
+
+```powershell
+cosign verify ghcr.io/mastodonsec/op06d@sha256:<digest> `
+  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v<version>" `
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 bash / zsh:
 
 ```bash
@@ -494,7 +517,27 @@ cosign verify ghcr.io/mastodonsec/op06d@sha256:<digest> \
 ```
 
 A valid signature prints the verified claims as JSON and exits 0; anything else
-is a failed verification. Then read the SBOM (SPDX, per platform):
+is a failed verification.
+
+Without installing cosign, run it from its own image.
+
+PowerShell 7:
+
+```powershell
+docker run --rm ghcr.io/sigstore/cosign/cosign:latest verify ghcr.io/mastodonsec/op06d@sha256:<digest> `
+  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v<version>" `
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+bash / zsh:
+
+```bash
+docker run --rm ghcr.io/sigstore/cosign/cosign:latest verify ghcr.io/mastodonsec/op06d@sha256:<digest> \
+  --certificate-identity "https://github.com/mastodonsec/OP-06D/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Then read the SBOM (SPDX, per platform):
 
 bash / zsh:
 

@@ -144,6 +144,7 @@ scope:
 intensity:
   max_rps: 20                              # 1..10000
   destructive: false                       # default false
+  # The next three are optional and not in examples/engagement.yaml:
   name_and_ip: once                        # once (default) or both
   approve_ports_over: 1000                 # default 1000; integer >= 1
   allow_uncapped: [openvas]                # default []; tools without a packets-per-second cap
@@ -241,6 +242,7 @@ its own nmap, httpx, ffuf and nuclei actions and the gate refuses them.
   no ffuf.
 - nuclei scans each hostname in the group. A listed IP in the group is scanned
   by nuclei with `both`, or with `once` when no listed hostname resolves to it.
+  Use `both` when the IP's default virtual host differs from the named one.
   Two hostnames on one address are two named virtual hosts and each gets its
   own nuclei scan.
 

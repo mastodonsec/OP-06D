@@ -95,8 +95,8 @@ report's Scope section says so.
 
 ## Quick start
 
-These commands run OP-06D from a source checkout (see the README's
-[For contributors](../README.md#for-contributors)) with its virtual environment
+These commands run OP-06D from a source checkout (see
+[Working from source](../CONTRIBUTING.md#working-from-source)) with its virtual environment
 active. The container image already includes the hosted provider; the `docker run`
 commands for both providers are in the
 [operator runbook](operator-runbook.md#5-run-and-monitor). Each run prints its brief
