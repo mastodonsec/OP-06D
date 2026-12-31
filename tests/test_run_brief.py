@@ -105,7 +105,7 @@ class NeverRunPaths(NeverRun):
     """ffuf as the toolbox sees it: no parameters, HTTP(S) services from the run."""
 
     allowed_parameters = frozenset()
-    http_services_from_run = "discover GET paths on the HTTP(S) services httpx confirmed for this address in this run"
+    http_services_from_run = "discover GET paths on the HTTP(S) services httpx confirmed for this target in this run"
 
     def __init__(self):
         super().__init__("ffuf")

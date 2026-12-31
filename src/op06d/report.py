@@ -88,8 +88,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from op06d.default_answer import default_answers, facts_of, limitation_text, no_path_text, summary_text
 from op06d.egress import report_lines as egress_report_lines
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
+from op06d.normalize import host_name_key
 from op06d.target_health import TARGETS_DEGRADED
-from op06d.toolplugin import PER_ADDRESS, PER_ENTRY, ToolPlugin, active_registry
+from op06d.toolplugin import active_registry
 
 __all__ = [
     "SEVERITY_ORDER",
@@ -180,8 +181,8 @@ class AddressGroupView(_Frozen):
 
     entries: list[str]
     address: str
-    address_coverage: str  # how the PER_ADDRESS plan steps covered the address
-    entry_targets: list[str]  # the entries the PER_ENTRY plan steps ran against
+    address_coverage: str  # how the port scan covered the address
+    entry_targets: list[str]  # the entries the tools that ran once per entry were planned on
     skipped_ips: list[str] = Field(default_factory=list)
     summary: str
 
@@ -237,6 +238,8 @@ class MemberView(_Frozen):
     source_tool: str
     title: str
     severity: str
+    hostname: str | None = None
+    ip: str | None = None
     port: int | None = None
     protocol: str | None = None
     cvss_score: float | None = None
@@ -721,13 +724,14 @@ def _executive_headline(total_findings: int, severity_counts: dict[str, int], as
     return headline
 
 
-def _step_plugins(per: str, stored: list[dict[str, Any]]) -> list[ToolPlugin]:
-    """The plugins with a plan step of kind ``per``; an opt-in plugin only when
-    the stored address groups name it (the engagement enabled it)."""
-    keys = {k for g in stored for k in g}
-    return list(dict.fromkeys(
-        p for p, _ in active_registry().with_steps(per)
-        if not p.opt_in or {f"{p.name}_target", f"{p.name}_targets"} & keys))
+def _stored_tools(stored: list[dict[str, Any]], suffix: str) -> list[str]:
+    """The tools the stored address groups hold a ``<name><suffix>`` for, in
+    plugin order (a name no plugin has comes last): ``_target`` for a tool that
+    ran once per address, ``_targets`` for one that ran once per entry. What
+    the run stored decides, not how today's plugins plan."""
+    names = {k.removesuffix(suffix) for g in stored for k in g if k.endswith(suffix)}
+    order = active_registry().names
+    return sorted(names, key=lambda n: (order.index(n) if n in order else len(order), n))
 
 
 def _and(names: list[str]) -> str:
@@ -736,30 +740,40 @@ def _and(names: list[str]) -> str:
 
 def _address_group_view(g: dict[str, Any]) -> AddressGroupView:
     """A stored address group (``op06d.targets.AddressGroup.as_dict``): each
-    plugin's targets are under ``<name>_target`` or ``<name>_targets``."""
+    tool's targets are under ``<name>_target`` or ``<name>_targets``."""
     entries = [str(e) for e in g.get("entries") or []]
     address = str(g.get("address") or "")
     covering = g.get("covering_range")
-    per_address, per_entry = _step_plugins(PER_ADDRESS, [g]), _step_plugins(PER_ENTRY, [g])
-    target = next((g[f"{p.name}_target"] for p in per_address if g.get(f"{p.name}_target")), None)
-    targets = next((g[f"{p.name}_targets"] for p in per_entry if f"{p.name}_targets" in g), None) or []
-    entry_targets = [str(e) for e in targets]
-    if covering:
-        coverage = f"scanned as part of {covering}"
-    elif target and target != address:
-        coverage = f"{address}, once (as {target})"
-    else:
-        coverage = f"{address}, once"
-    parts = [f"{p.name} {coverage}" for p in per_address]
+    per_address = [n for n in _stored_tools([g], "_target") if g[f"{n}_target"] or not covering or _scans_ranges(n)]
+    per_entry = _stored_tools([g], "_targets")
+    entry_targets = [str(e) for e in next((g[f"{n}_targets"] for n in per_entry), None) or []]
+
+    def covered(target: object) -> str:
+        if covering and not target:
+            return f"scanned as part of {covering}"
+        return f"{address}, once (as {target})" if target and target != address else f"{address}, once"
+
+    parts = [f"{n} {covered(g[f'{n}_target'])}" for n in per_address]
     if "/" in address:
         summary = f"{', '.join(entries)}: " + "; ".join(parts)
     else:
-        parts += [f"{p.name} " + (", ".join(entry_targets) if entry_targets else "none") for p in per_entry]
+        parts += [f"{n} " + (", ".join(str(e) for e in g[f"{n}_targets"] or []) or "none") for n in per_entry]
         summary = f"{', '.join(entries)} share {address}: " + "; ".join(parts)
     return AddressGroupView(
-        entries=entries, address=address, address_coverage=coverage, entry_targets=entry_targets,
+        entries=entries, address=address,
+        address_coverage=covered(g[f"{per_address[0]}_target"]) if per_address else "", entry_targets=entry_targets,
         skipped_ips=[str(e) for e in g.get("skipped_ips") or []], summary=summary,
     )
+
+
+def _scans_ranges(tool: str) -> bool:
+    plugin = active_registry().get(tool)
+    return plugin is not None and any(s.range_reason is not None for s in plugin.plan_steps)
+
+
+def _grouped_verb(tool: str) -> str:
+    plugin = active_registry().get(tool)
+    return next((s.grouped_verb for s in plugin.plan_steps), "scanned") if plugin is not None else "scanned"
 
 
 def _address_note(mode: str, run: ReconstructedRun, groups: list[AddressGroupView]) -> str:
@@ -775,11 +789,9 @@ def _address_note(mode: str, run: ReconstructedRun, groups: list[AddressGroupVie
     if not groups:
         return "No in-scope entries were merged by address; each entry had its own actions."
     stored = [g for g in (run.address_plan or {}).get("groups") or [] if isinstance(g, dict)]
-    planned = set(_step_plugins(PER_ADDRESS, stored))
-    grouped = "; ".join(f"{s.grouped_verb} once by {p.name}"
-                        for p, s in active_registry().with_steps(PER_ADDRESS) if p in planned)
+    grouped = "; ".join(f"{_grouped_verb(n)} once by {n}" for n in _stored_tools(stored, "_target"))
     note = f"Entries that resolve to the same address were {grouped}." if grouped else ""
-    per_entry = [p.name for p in _step_plugins(PER_ENTRY, stored)]
+    per_entry = _stored_tools(stored, "_targets")
     if per_entry:
         scanned = ("each listed hostname, and a listed IP only when no listed hostname resolves to it"
                    if mode == "once" else "each listed hostname and each listed IP")
@@ -804,6 +816,11 @@ NOT_PERFORMED: tuple[str, ...] = (
 NOT_RECORDED = "what this action covered was not recorded."
 
 
+def _requested_name(a: ActionRow) -> str | None:
+    """The host name the action requested; None when its target was an address or a range."""
+    return a.target if a.scanned_ip and a.scanned_ip != a.target else None
+
+
 def _counted_findings(run: ReconstructedRun, tool: str) -> list[Any]:
     """The tool's stored findings, without those collected while their target was degraded."""
     return [f for f in run.findings if f.source_tool == tool and f.finding_id not in run.degraded_findings]
@@ -824,7 +841,7 @@ def _assessed(run: ReconstructedRun, a: ActionRow) -> str:
         except Exception:
             more = ""
         text += f" {more}" if more else ""
-    nothing = no_path_text(facts_of(run, a))
+    nothing = no_path_text(facts_of(run, a), _requested_name(a))
     return f"{text} {nothing}" if nothing else text
 
 
@@ -952,6 +969,17 @@ def _redirect_detail(i: IssueRow, assessed: set[tuple[str, str, int]]) -> str:
     return f"{i.detail} {raw['origin']} {tail}"
 
 
+def _redirect_names(i: IssueRow, run: ReconstructedRun) -> str:
+    """For a redirect from an address this run requested by several host names:
+    the name the redirect answered, when the tool sent one; else empty."""
+    action = next((a for a in run.actions if a.action_id == i.action_id), None)
+    plugin = active_registry().get(action.tool) if action is not None else None
+    if action is None or plugin is None or plugin.web_facts is None or not _requested_name(action):
+        return ""
+    names = {host_name_key(_requested_name(a)) for a in run.actions if a.scanned_ip == action.scanned_ip}
+    return f" Host name requested: {action.target}." if len(names) > 1 else ""
+
+
 def _limitation_rows(run: ReconstructedRun) -> list[IssueRow]:
     """The stored issues as the report lists them, each detail as the plugins
     show it for this run's planner (an nmap_degraded entry that names hosts
@@ -966,7 +994,7 @@ def _limitation_rows(run: ReconstructedRun) -> list[IssueRow]:
     rows: list[IssueRow] = []
     for i in run.issues:
         if i.kind == "redirect_not_followed":
-            i = i.model_copy(update={"detail": _redirect_detail(i, assessed)})
+            i = i.model_copy(update={"detail": _redirect_detail(i, assessed) + _redirect_names(i, run)})
         if _skipped_hosts(i) is not None and i.action_id:
             described.add(i.action_id)
         detail = i.detail
@@ -1010,20 +1038,26 @@ def _refusal_issues(run: ReconstructedRun) -> list[IssueView]:
     return issues
 
 
-def _skipped_vhost_issues(groups: list[AddressGroupView], stored: list[dict[str, Any]]) -> list[IssueView]:
-    """For each PER_ENTRY plugin, a listed IP it did not scan (name_and_ip: once)."""
+def _skipped_vhost_issues(stored: list[dict[str, Any]]) -> list[IssueView]:
+    """One entry per listed IP whose default virtual host was not assessed
+    (name_and_ip: once), naming the tools the run's stored address groups say
+    were planned on the host names instead."""
     issues = []
-    per_entry = _step_plugins(PER_ENTRY, stored)
-    for g in groups:
-        hosts = [e for e in g.entry_targets if e not in g.skipped_ips]
-        for ip in g.skipped_ips:
-            for p in per_entry:
-                issues.append(IssueView(
-                    kind=f"{p.name}_default_vhost_not_scanned",
-                    detail=(f"{ip}: {p.name} scanned {', '.join(hosts)} on this address, so the default "
-                            f"virtual host of {ip} was not assessed by {p.name}. Setting "
-                            "intensity.name_and_ip: both in the engagement file covers it."),
-                ))
+    for g in stored:
+        skipped = [str(e) for e in g.get("skipped_ips") or []]
+        by_targets: dict[tuple[str, ...], list[str]] = {}
+        for n in _stored_tools([g], "_targets"):
+            by_targets.setdefault(tuple(str(e) for e in g[f"{n}_targets"] or [] if e not in skipped), []).append(n)
+        if not by_targets:
+            continue
+        scanned = " and ".join(f"{_and(tools)} scanned {', '.join(hosts)}" for hosts, tools in by_targets.items())
+        tools = [n for names in by_targets.values() for n in names]
+        for ip in skipped:
+            issues.append(IssueView(
+                kind=DEFAULT_VHOST_KIND,
+                detail=(f"{ip}: {scanned} on this address, so the default virtual host of {ip} was not assessed "
+                        f"by {_and(tools)}. Setting intensity.name_and_ip: both in the engagement file covers it."),
+            ))
     return issues
 
 
@@ -1271,12 +1305,25 @@ def _merge_groups(run: ReconstructedRun, known: set[str]) -> list[dict[str, Any]
     return out
 
 
-def _tool_finding_view(f) -> FindingView:
+def _host_names(run: ReconstructedRun, findings: list[Any]) -> list[str]:
+    """Every host name ``findings`` were seen on: each finding's own, and the
+    target of each action that recorded it (the store keeps one row for a
+    finding about the address, whichever name was scanned)."""
+    names = [f.hostname for f in findings if f.hostname]
+    actions = {a.action_id: a for a in run.actions}
+    for f in findings:
+        names += [n for i in run.finding_actions.get(f.finding_id) or [] if i in actions
+                  and (n := _requested_name(actions[i]))]
+    return sorted({host_name_key(n): n for n in reversed(names)}.values())
+
+
+def _tool_finding_view(f, names: list[str]) -> FindingView:
+    """``names``: every host name it was seen on (_host_names), shown as its asset."""
     note = severity_note(f.source_tool, f.severity, f.evidence)
     title, details, evidence = _finding_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)
     return FindingView(
         finding_id=f.finding_id, title=title, severity=f.severity, severity_note=note,
-        category=f.category, source_tool=f.source_tool, hostname=f.hostname,
+        category=f.category, source_tool=f.source_tool, hostname=", ".join(names) or None,
         ip=f.ip, port=f.port, protocol=f.protocol, scheme=f.scheme, details=details,
         description=f.description, evidence=_shown_evidence(evidence, note),
         references=report_references(f.source_tool, f.references, f.cve, f.category),
@@ -1285,7 +1332,7 @@ def _tool_finding_view(f) -> FindingView:
     )
 
 
-def _merged_view(g: dict[str, Any], rows: dict[str, Any]) -> FindingView:
+def _merged_view(run: ReconstructedRun, g: dict[str, Any], rows: dict[str, Any]) -> FindingView:
     members = sorted((rows[i] for i in g["member_ids"]),
                      key=lambda f: (f.source_tool, f.port or -1, f.title, f.finding_id))
     sources = [str(t) for t in g.get("sources") or sorted({f.source_tool for f in members})]
@@ -1299,18 +1346,21 @@ def _merged_view(g: dict[str, Any], rows: dict[str, Any]) -> FindingView:
                         + ("; the sources report different versions" if differ else "")))
     for seen in g.get("also_seen") or []:
         if isinstance(seen, list) and len(seen) == 3:
+            row = rows.get(str(seen[1]))
+            name = f" on {row.hostname}" if row is not None and row.hostname and len(g["also_seen"]) > 1 else ""
             details.append((f"Also seen by {seen[0]}",
-                            f"{seen[2]} (finding {seen[1]}, reported on its own)"))
+                            f"{seen[2]}{name} (finding {seen[1]}, reported on its own)"))
     return FindingView(
         finding_id=g["merged_id"], title=str(g.get("title") or g["merged_id"]),
         severity=str(g.get("severity") or "info"), category=str(g.get("category") or "other"),
-        source_tool=", ".join(sources), hostname=g.get("hostname"), ip=g.get("ip"), port=g.get("port"),
+        source_tool=", ".join(sources), hostname=", ".join(_host_names(run, members)) or None, ip=g.get("ip"), port=g.get("port"),
         protocol=g.get("protocol"), details=details, description=g.get("description") or None,
         cve=[str(c) for c in g.get("cve") or []], cvss_score=g.get("cvss_score"),
         merge_rule=str(g.get("rule_id") or ""), sources=sources,
         members=[MemberView(finding_id=f.finding_id, source_tool=f.source_tool,
                             title=_finding_view(f.source_tool, f.title, f.port, f.protocol, f.evidence)[0],
-                            severity=f.severity, port=f.port, protocol=f.protocol, cvss_score=f.cvss_score,
+                            severity=f.severity, hostname=f.hostname, ip=f.ip, port=f.port, protocol=f.protocol,
+                            cvss_score=f.cvss_score,
                             cve=list(f.cve), version=by_member.get(f.finding_id))
                  for f in members],
     )
@@ -1352,9 +1402,9 @@ def build_report(run: ReconstructedRun) -> Report:
     # them in their own appendix and leaves them out of the findings, the counts and the merges.
     kept = [f for f in run.findings if f.finding_id not in run.degraded_findings]
     rows = {f.finding_id: f for f in kept}
-    merged = [_merged_view(g, rows) for g in _merge_groups(run, set(rows))]
+    merged = [_merged_view(run, g, rows) for g in _merge_groups(run, set(rows))]
     in_groups = {m.finding_id for v in merged for m in v.members}
-    views = [_tool_finding_view(f) for f in kept if f.finding_id not in in_groups] + merged
+    views = [_tool_finding_view(f, _host_names(run, [f])) for f in kept if f.finding_id not in in_groups] + merged
     severity_counts: dict[str, int] = {}
     for v in views:
         severity_counts[v.severity] = severity_counts.get(v.severity, 0) + 1
@@ -1421,7 +1471,8 @@ def build_report(run: ReconstructedRun) -> Report:
             groups.append(SeverityGroup(severity=severity, findings=matching))
     findings_section = FindingsSection(
         groups=groups, total=len(views), tool_findings=len(kept) if merged else None,
-        degraded=sorted((_tool_finding_view(f) for f in run.findings if f.finding_id in run.degraded_findings),
+        degraded=sorted((_tool_finding_view(f, _host_names(run, [f])) for f in run.findings
+                         if f.finding_id in run.degraded_findings),
                         key=_finding_sort_key))
 
     audit_trail = AuditTrailSection(
@@ -1444,8 +1495,8 @@ def build_report(run: ReconstructedRun) -> Report:
         issues=(_health_issues(run) + unfinished_issues
                 + ([IssueView(kind=DEFAULT_ANSWER_KIND, detail=limitation_text(only_default))] if only_default else [])
                 + _stored_issues(_limitation_rows(run)) + _refusal_issues(run)
-                + _skipped_vhost_issues(address_groups, [g for g in (run.address_plan or {}).get("groups") or []
-                                                         if isinstance(g, dict)])),
+                + _skipped_vhost_issues([g for g in (run.address_plan or {}).get("groups") or []
+                                           if isinstance(g, dict)])),
     )
 
     return Report(
@@ -1554,6 +1605,7 @@ def _render_header(h: Header) -> list[str]:
 DISRUPTION_HEADING = "Target disruption"
 DEFAULT_ANSWER_HEADING = "Default answer only"
 DEFAULT_ANSWER_KIND = "default_answer_only"
+DEFAULT_VHOST_KIND = "default_vhost_not_scanned"
 DEGRADED_APPENDIX = "Collected while the target was degraded"
 DEGRADED_APPENDIX_INTRO = ("Findings recorded by the action during which their target was found degraded. The "
                            "target was no longer answering normally, so they may be incomplete or wrong (a "
@@ -1660,9 +1712,9 @@ def merged_findings(section: FindingsSection) -> list[FindingView]:
     return [f for g in section.groups for f in g.findings if f.members]
 
 
-def member_rows(f: FindingView) -> list[tuple[str, str, str, str, str, str]]:
-    """(finding id, tool, severity, port, version, title) per member, shared by both renderers."""
-    return [(m.finding_id, m.source_tool, m.severity,
+def member_rows(f: FindingView) -> list[tuple[str, str, str, str, str, str, str]]:
+    """(finding id, tool, severity, host, port, version, title) per member, shared by both renderers."""
+    return [(m.finding_id, m.source_tool, m.severity, m.hostname or m.ip or "-",
              f"{m.port}/{m.protocol or 'tcp'}" if m.port is not None else "-", m.version or "-", m.title)
             for m in f.members]
 
@@ -1673,12 +1725,12 @@ def _render_merge_appendix(section: FindingsSection) -> list[str]:
         return []
     lines = ["## Appendix: merged findings", "",
              "The tool findings each merged finding stands for, as the tools reported them.", "",
-             "| Merged finding | Finding ID | Tool | Severity | Port | Version | Title |",
-             "|---|---|---|---|---|---|---|"]
+             "| Merged finding | Finding ID | Tool | Severity | Host | Port | Version | Title |",
+             "|---|---|---|---|---|---|---|---|"]
     for f in merged:
-        for finding_id, tool, severity, port, version, title in member_rows(f):
+        for finding_id, tool, severity, host, port, version, title in member_rows(f):
             lines.append(f"| `{f.finding_id}` {_md_escape(f.title)} | `{finding_id}` | {tool} | {severity} | "
-                         f"{port} | {_md_escape(version)} | {_md_escape(title)} |")
+                         f"{_md_escape(host)} | {port} | {_md_escape(version)} | {_md_escape(title)} |")
     lines.append("")
     return lines
 

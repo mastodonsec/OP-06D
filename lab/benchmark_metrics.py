@@ -47,11 +47,15 @@ redundant action
 
 finding identity (for coverage)
     The normalizer's ``finding_id``: the first 16 hex characters of the SHA-256 of
-    ``(source_tool, asset IP or else hostname, port, category, stable key)``,
-    where the key is the nuclei template id or the nmap finding title / script
+    ``(source_tool, asset IP or else hostname, port, category, stable key)``, and
+    for a web finding on a target given by name also that host name (lower case,
+    without a trailing dot): every httpx and ffuf finding, and nuclei's results of
+    type http or headless. In the tuple, the key is the nuclei template id or the nmap finding title / script
     id. It contains no timestamp and no run id, and a hostname target is
     keyed by the IP that was scanned, so the same observation has the same
-    identity in every run. Two limits follow from the key: an nmap port found
+    identity in every run, whichever other names are in scope. Three limits
+    follow from the key: a web finding on a name and the same one on its IP are
+    two findings; an nmap port found
     without version detection has a different title, hence a different
     identity, from the same port with a detected product; and nmap and nuclei
     reporting the same service are two findings.
@@ -80,7 +84,8 @@ from op06d.evidence import EvidenceStore
 
 FINDING_IDENTITY = (
     "finding_id = sha256(source_tool, asset IP or else hostname, port, category, "
-    "nuclei template id | nmap 'open <port>/<protocol>' | nmap 'host details' | nmap 'http-redirect:<location>')[:16]"
+    "nuclei template id | nmap 'open <port>/<protocol>' | nmap 'host details' | nmap 'http-redirect:<location>'"
+    "[, requested host name of a web finding])[:16]"
 )
 BUDGET_TERMINATIONS = frozenset({"max_tokens", "max_cost"})
 # A run that ended one of these ways did not do its job, whatever its other numbers say.

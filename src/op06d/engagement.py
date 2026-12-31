@@ -143,8 +143,9 @@ DEFAULT_APPROVE_PORTS_OVER = 1000
 class Intensity(_Frozen):
     max_rps: int = Field(gt=0, le=10_000)
     destructive: bool = False
-    # A host listed in scope by name and by address: "once" (default) runs nuclei
-    # on the name only; "both" also runs it on the address (its default virtual host).
+    # A host listed in scope by name and by address: "once" (default) runs httpx,
+    # ffuf and nuclei on the name only; "both" also runs them on the address (its default
+    # virtual host).
     name_and_ip: str = "once"
     # An nmap call scanning more ports per host than this needs operator
     # approval, whatever its risk.

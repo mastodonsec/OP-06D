@@ -10,11 +10,17 @@ plugin's ``plan_steps`` (``op06d.registry``), in plugin order:
   scans a listed range as a range, so an address inside it (and a smaller
   range inside it) gets no separate action from that step; a step that does
   not scan ranges still runs once on each listed address inside one.
-* a ``PER_ENTRY`` step (nuclei) per entry, by the engagement's
+* a ``PER_ENTRY`` step (httpx, ffuf, nuclei) per entry, by the engagement's
   ``intensity.name_and_ip``: ``once`` (default) runs it on each listed
   hostname and skips a listed IP that a listed hostname resolves to (the
   hostname reaches the named virtual host); ``both`` runs it on each hostname
-  and on the IP (its default virtual host). Ranges are not scanned.
+  and on the IP (its default virtual host). Ranges are not scanned, and no
+  name is guessed: only listed names are requested.
+
+Actions follow the order of the scope's entries, each entry's steps in plugin
+order. The port scan that covers an address (its own, or the scan of the range
+that contains it) comes before every other action on that address: when an
+entry is listed before its range, the range's scan moves in front of it.
 
 An opt-in plugin (``ToolPlugin.opt_in``) is planned only for an engagement
 whose ``tool_options`` names it; otherwise neither its actions nor its name
@@ -79,22 +85,25 @@ class AddressGroup:
         else:
             subject = f"scope: {names} is inside {self.covering_range}"
         registry = active_registry()
-        parts = [(f"{p.name} scans it as part of {self.covering_range}"
+        once = [(f"{p.name} scans it as part of {self.covering_range}"
                   if self.covering_range and _scans_ranges(p) else f"{p.name} scans it once")
-                 for p in _step_plugins(registry, PER_ADDRESS, self.opted_in)
-                 if _scans_ranges(p) or "/" not in self.address]
-        if self.entry_targets:
+                for p in _step_plugins(registry, PER_ADDRESS, self.opted_in)
+                if _scans_ranges(p) or "/" not in self.address]
+        parts = [", ".join(once)] if once else []
+        per_entry = [p.name for p in _step_plugins(registry, PER_ENTRY, self.opted_in)]
+        if self.entry_targets and per_entry:
             n = len(self.entry_targets)
-            for p in _step_plugins(registry, PER_ENTRY, self.opted_in):
-                if len(self.entries) > 1 and n == len(self.entries):
-                    text = f"{p.name} scans {'both' if n == 2 else f'all {n}'} ({n} {p.name} runs for this address)"
-                else:
-                    text = f"{p.name} scans {_join(self.entry_targets)}"
-                if self.skipped_ips:
-                    text += (f" ({_join(self.skipped_ips)} default vhost not scanned; "
-                             "set name_and_ip: both to include it)")
-                parts.append(text)
-        return f"{subject}; {', '.join(parts)}"
+            each = "each scan" if len(per_entry) > 1 else "scans"
+            if len(self.entries) > 1 and n == len(self.entries):
+                text = (f"{_join(per_entry)} {each} {'both' if n == 2 else f'all {n}'} "
+                        f"({n} runs{' each' if len(per_entry) > 1 else ''} for this address)")
+            else:
+                text = f"{_join(per_entry)} {each} {_join(self.entry_targets)}"
+            if self.skipped_ips:
+                text += (f" ({_join(self.skipped_ips)} default vhost not scanned; "
+                         "set name_and_ip: both to include it)")
+            parts.append(text)
+        return "; ".join([subject, *parts])
 
     def _entry_target(self) -> str | None:
         """The entry a PER_ADDRESS step that does not scan ranges runs on."""
@@ -132,7 +141,8 @@ class TargetPlan:
     opted_in: frozenset[str] = frozenset()  # the opt-in plugins this engagement enables
 
     def plan_line(self) -> str:
-        """``plan: 2 nmap + 2 nuclei``: actions per plugin with plan steps, in plugin order."""
+        """``plan: 1 nmap + 2 httpx + 2 ffuf + 2 nuclei``: actions per plugin with
+        plan steps, in plugin order."""
         counts = [f"{sum(a.tool == p.name for a in self.actions)} {p.name}"
                   for p in active_registry().plugins
                   if p.plan_steps and (not p.opt_in or p.name in self.opted_in)]
@@ -208,14 +218,28 @@ def plan_targets(engagement: Engagement, preview: Preview | None = None) -> Targ
 
     steps = [(p, s) for p in registry.plugins if not p.opt_in or p.name in opted_in for s in p.plan_steps]
     actions: list[ToolAction] = []
+    scanned: set[str] = set()  # the ranges whose scan is already in the plan
+
+    def scan_range(entry: str) -> None:
+        if entry not in scanned:
+            scanned.add(entry)
+            actions.extend(_action(p, s, entry) for p, s in steps
+                           if s.per == PER_ADDRESS and s.range_reason is not None and entry not in nested)
+
     for entry in entries:
         if entry.startswith("*."):
             continue
+        if "/" in entry:
+            scan_range(entry)
+            continue
         group = member.get(entry)
+        if group is not None and group.covering_range is not None:
+            # The range may be listed later, and inside another range that is the one scanned.
+            for outer, net in ranges:
+                if outer not in nested and ipaddress.ip_address(group.address) in net:
+                    scan_range(outer)
         for plugin, step in steps:
-            if "/" in entry:
-                wanted = step.per == PER_ADDRESS and step.range_reason is not None and entry not in nested
-            elif group is None:
+            if group is None:
                 wanted = True
             elif step.per == PER_ADDRESS and step.range_reason is None:
                 wanted = group.entries[0] == entry  # a range scan does not cover it

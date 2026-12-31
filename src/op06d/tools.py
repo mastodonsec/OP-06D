@@ -155,6 +155,7 @@ from op06d.audit import (
 from op06d.egress import EGRESS_ALLOWLIST_MISMATCH, EGRESS_NOT_CONFIGURED, EgressGuard
 from op06d.engagement import Engagement
 from op06d.gate import ALLOWED, DENIED_AUDIT, DENIED_RATE, Gate, GateDecision
+from op06d.normalize import host_name_key
 from op06d.redaction import scrub
 from op06d.watchdog import HEAD_TIMEOUT_S, Watchdog, WatchdogRules, round_text, round_verdict
 from op06d.sanitize import SanitizedOutput, sanitize_tool_output, sha256_of
@@ -192,7 +193,7 @@ WINDOW_TOO_SHORT = "window_too_short"  # refused: the action would not finish in
 DEADLINE_PASSED = "deadline_passed"  # refused: the wall-clock end has passed
 DEADLINE_REACHED = "deadline_reached"  # status: stopped at its deadline
 NO_OPEN_PORTS = "no_open_ports"  # refused: no open TCP ports from this run for the target's address
-NO_HTTP_SERVICES = "no_http_services"  # refused: no HTTP(S) service confirmed in this run on the target's address
+NO_HTTP_SERVICES = "no_http_services"  # refused: no HTTP(S) service confirmed in this run for the target
 HEALTH_PROBE = "target_health"  # the tool name on the confirmation probe's gate decision
 WATCHDOG_PROBE = "watchdog"  # the tool name on a watchdog round's gate decision
 # How long the end of an action waits for a watchdog round still in flight.
@@ -256,11 +257,13 @@ class Tool(Protocol):
     the HTTP(S) services an executed action with status ok confirmed, by
     address, as ``(scheme, port)`` pairs (``scheme`` "http" or "https"; an
     address it probed and found none on maps to an empty list). The toolbox
-    keeps them for the run, for tools that work on them (below).
+    keeps them for the run, per address and requested host name, for tools
+    that work on them (below).
     ``http_services_from_run: str``: set on a tool that works only on the
     HTTP(S) services earlier actions of this run confirmed on its target's
-    address; the text says which ones, and the plan shows it. The toolbox
-    looks them up for the address the gate pins, keeps only those on a port
+    address for the same host name (or for the address itself when that is the
+    target); the text says which ones, and the plan shows it. The toolbox
+    looks them up for the address the gate pins and that name, keeps only those on a port
     this run's port scans found open there, refuses the action before the
     gate when none are left (``no_http_services: ...``), asks
     ``window_refusal`` again with ``http_services=``, and passes them to
@@ -745,9 +748,11 @@ class GatedToolbox:
         # address -> (tools that reported it, its open TCP ports), from this run's
         # executed actions (open_tcp_ports); read by tools with open_ports_from_run.
         self.__open_ports: dict[str, tuple[tuple[str, ...], frozenset[int]]] = {}
-        # address -> (tools that reported it, its (scheme, port) HTTP(S) services), from
-        # this run's executed actions (http_services); read by tools with http_services_from_run.
-        self.__http_services: dict[str, tuple[tuple[str, ...], frozenset[tuple[str, int]]]] = {}
+        # (address, requested host name or None) -> (tools that reported it, its (scheme, port)
+        # HTTP(S) services), from this run's executed actions (http_services); read by tools with
+        # http_services_from_run. The name is None when the address itself was the target.
+        self.__http_services: dict[tuple[str, str | None],
+                                   tuple[tuple[str, ...], frozenset[tuple[str, int]]]] = {}
         # Long-running remote tools, by tool name: their plugin's declaration.
         registry = active_registry()
         self.__remote: dict[str, LongRunning] = {}
@@ -1091,35 +1096,38 @@ class GatedToolbox:
                           f"this run, so {tool.name} had nothing to probe there")
         return tuple(sorted(ports)), ""
 
-    def __http_services_at(self, tool: Tool, target: str,
-                           address: str) -> tuple[tuple[tuple[str, int], ...] | None, str]:
-        """The HTTP(S) services this run confirmed on ``address`` for a tool
-        that works on them, kept only on a port this run's port scans found
-        open there, or ``(None, refusal)`` when there are none."""
+    def __http_services_at(self, tool: Tool, target: str, address: str,
+                           hostname: str | None) -> tuple[tuple[tuple[str, int], ...] | None, str]:
+        """The HTTP(S) services this run confirmed on ``address`` for
+        ``hostname`` (None: for the address itself), for a tool that works on
+        them, kept only on a port this run's port scans found open there, or
+        ``(None, refusal)`` when there are none."""
         if "/" in address:
             return None, (f"{NO_HTTP_SERVICES}: {tool.name} works on the HTTP(S) services of one "
                           f"address, and {target} is a range")
-        found = self.__http_services.get(address)
+        where = f"{hostname} ({address})" if hostname else address
+        found = self.__http_services.get((address, host_name_key(hostname)))
         if found is None:
-            return None, (f"{NO_HTTP_SERVICES}: no HTTP(S) probe of {address} completed in this run, so "
+            return None, (f"{NO_HTTP_SERVICES}: no HTTP(S) probe of {where} completed in this run, so "
                           f"{tool.name} had no HTTP(S) service to work on there")
         by, services = found
         _, open_ports = self.__open_ports.get(address, ((), frozenset()))
         kept = tuple(sorted(s for s in services if s[1] in open_ports))
         if not kept:
             return None, (f"{NO_HTTP_SERVICES}: {' and '.join(by)} confirmed no HTTP(S) service on "
-                          f"{address} in this run, so {tool.name} had nothing to work on there")
+                          f"{where} in this run, so {tool.name} had nothing to work on there")
         return kept, ""
 
-    def __run_inputs_at(self, tool: Tool, target: str, address: str) -> tuple[dict[str, Any] | None, str]:
+    def __run_inputs_at(self, tool: Tool, target: str, address: str,
+                        hostname: str | None) -> tuple[dict[str, Any] | None, str]:
         """The ``run`` keywords a tool that works on this run's results gets for
-        ``address`` (``open_ports`` or ``http_services``), ``{}`` for any other
-        tool, or ``(None, refusal)`` when there is nothing to work on."""
+        ``address`` (``open_ports``, or ``http_services`` confirmed for
+        ``hostname``), ``{}`` for any other tool, or ``(None, refusal)`` when there is nothing to work on."""
         if _ports_from_run(tool):
             ports, why = self.__open_ports_at(tool, target, address)
             return ({"open_ports": ports}, "") if ports is not None else (None, why)
         if _services_from_run(tool):
-            services, why = self.__http_services_at(tool, target, address)
+            services, why = self.__http_services_at(tool, target, address, hostname)
             return ({"http_services": services}, "") if services is not None else (None, why)
         return {}, ""
 
@@ -1133,7 +1141,8 @@ class GatedToolbox:
         if not decision.allowed:
             return None
         address = decision.resolved_ips[0] if decision.resolved_ips else action.target
-        inputs, why = self.__run_inputs_at(tool, action.target, address)
+        inputs, why = self.__run_inputs_at(tool, action.target, address,
+                                           action.target if decision.resolved_ips else None)
         if inputs is None:
             return f"deny: {why}"
         late = self.__window_refusal(tool, action.parameters, not_after, inputs.get("open_ports"),
@@ -1155,13 +1164,16 @@ class GatedToolbox:
         why = self.__egress.refusal(address, live=live)
         return f"deny: {clip(why, 400)}" if why else None
 
-    def __note_open_ports(self, tool: Tool, findings: object) -> None:
+    def __note_run_results(self, tool: Tool, findings: object, hostname: str | None) -> None:
+        """Keep the open ports (per address) and the HTTP(S) services (per address
+        and ``hostname``, the name the action requested) an ok result reports."""
         for address, ports in _open_ports_found(tool, findings).items():
             by, known = self.__open_ports.get(address, ((), frozenset()))
             self.__open_ports[address] = (by if tool.name in by else (*by, tool.name), known | ports)
         for address, services in _http_services_found(tool, findings).items():
-            by, seen = self.__http_services.get(address, ((), frozenset()))
-            self.__http_services[address] = (by if tool.name in by else (*by, tool.name), seen | services)
+            key = (address, host_name_key(hostname))
+            by, seen = self.__http_services.get(key, ((), frozenset()))
+            self.__http_services[key] = (by if tool.name in by else (*by, tool.name), seen | services)
 
     def __execute(self, action: ToolAction, iteration: int, not_after: datetime | None,
                   gate_seqs: list[int]) -> ExecutionResult:
@@ -1237,7 +1249,7 @@ class GatedToolbox:
             scan_target = decision.resolved_ips[0] if decision.resolved_ips else action.target
             hostname = action.target if decision.resolved_ips else None
             # The same pin as the check before the gate, so the same ports or services.
-            run_kwargs, why = self.__run_inputs_at(tool, action.target, scan_target)
+            run_kwargs, why = self.__run_inputs_at(tool, action.target, scan_target, hostname)
             if run_kwargs is None:
                 return self.__deny_after_gate(action, sink, decision, f"deny: {why}", risk)
             open_ports = run_kwargs.get("open_ports")
@@ -1387,7 +1399,7 @@ class GatedToolbox:
         except Exception:
             seconds = 0.0
         if outcome is Outcome.EXECUTED:
-            self.__note_open_ports(tool, findings)
+            self.__note_run_results(tool, findings, hostname)
 
         sanitized = sanitize_tool_output(
             findings, tool=action.tool, target=action.target,
@@ -1543,8 +1555,9 @@ class GatedToolbox:
                        not_after: datetime | None) -> Watchdog | None:
         """The watchdog for one action on one pinned address this run saw open
         ports on (none for a range or an address with none): its rounds probe
-        those ports and, when httpx confirmed one, a web service there (the
-        action's own first, else the address's first)."""
+        those ports and, when httpx confirmed one, a web service there: the
+        action's own first (those it works on, else those confirmed for its
+        host name), else any known on the address."""
         address = watchdog_address(scan_target)
         if address is None:
             return None
@@ -1552,9 +1565,10 @@ class GatedToolbox:
         if not ports:
             return None
         chosen = tuple(sorted(ports)[:PROBE_MAX_PORTS])
-        _, known = self.__http_services.get(address, ((), frozenset()))
-        candidates = sorted(s for s in (services or ()) if s[1] in ports) or sorted(
-            s for s in known if s[1] in ports)
+        _, named = self.__http_services.get((address, host_name_key(hostname)), ((), frozenset()))
+        known = {s for (at, _), (_, found) in self.__http_services.items() if at == address for s in found}
+        candidates = next((c for c in (sorted(s for s in group if s[1] in ports)
+                                       for group in (services or (), named, known)) if c), [])
         service = candidates[0] if candidates else None
         rules = self.__health_rules
         return Watchdog(

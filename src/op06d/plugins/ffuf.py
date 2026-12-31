@@ -2,8 +2,9 @@
 """The ffuf plugin: GET path discovery on the HTTP(S) services httpx confirmed.
 
 ffuf is run against the gate-pinned address of one target, on exactly the
-HTTP(S) services (scheme and port) httpx confirmed there earlier in this run,
-with one bundled wordlist. Each path that answers with a status ffuf matches,
+HTTP(S) services (scheme and port) httpx confirmed there earlier in this run
+for the same host name, with one bundled wordlist. The fixed plan runs it once
+per listed host name (and on a listed IP by ``intensity.name_and_ip``). Each path that answers with a status ffuf matches,
 and that auto-calibration does not filter as a "page not found" lookalike,
 becomes a finding with its status, size, words, lines, content type and
 redirect location. The bundled severity mapping's path rules raise a few
@@ -20,7 +21,7 @@ The gate rules, as for every tool (``op06d.tools``):
   A hostname target is sent only as the ``Host`` header (and the TLS SNI
   name over HTTPS), never resolved or connected to.
 * **Services.** The toolbox passes the HTTP(S) services httpx confirmed on
-  that address in this run, kept only on ports this run's port scans found
+  that address for that host name in this run, kept only on ports this run's port scans found
   open there (``http_services_from_run``); the planner cannot set them, since
   ffuf takes no parameters. With none, the toolbox refuses the action before
   the gate (``no_http_services``). ffuf is never offered to the LLM planner
@@ -80,6 +81,7 @@ from op06d.normalize import (
     Provenance,
     Severity,
     SeverityRule,
+    for_host_name,
     redirect_target_issue,
     tool_finding,
     tool_issue,
@@ -88,7 +90,7 @@ from op06d.plugins import ffuf_identity
 from op06d.report import NOT_RECORDED
 from op06d.severity_mapping import SeverityMappingError
 from op06d.target_health import KIND_REQUESTS, failed_connection
-from op06d.toolplugin import PER_ADDRESS, PlanStep, ToolPlugin
+from op06d.toolplugin import PER_ENTRY, PlanStep, ToolPlugin
 from op06d.tools import (
     DEADLINE_REACHED,
     NO_HTTP_SERVICES,
@@ -110,7 +112,7 @@ if TYPE_CHECKING:
 NAME = "ffuf"
 # Where the image installs ffuf; "ffuf" on PATH otherwise.
 PATH_ENV = "OP06D_FFUF"
-SERVICES_FROM_RUN = "discover GET paths on the HTTP(S) services httpx confirmed for this address in this run"
+SERVICES_FROM_RUN = "discover GET paths on the HTTP(S) services httpx confirmed for this target in this run"
 
 # --- the bundled wordlist -------------------------------------------------------
 
@@ -768,12 +770,13 @@ def normalize_ffuf(
             issues.append(tool_issue("malformed_ffuf_service", "a service entry is not a scanned service", s))
             continue
         scheme, port, base = s["scheme"], s["port"], s.get("url") or f"{s['scheme']}://{ip}:{s['port']}/"
+        shown = for_host_name(base, hostname)
         results = s.get("results") if isinstance(s.get("results"), list) else []
         requests, planned = s.get("requests"), s.get("planned_requests")
         if s.get("stopped_at_maxtime"):
             issues.append(tool_issue(
                 "ffuf_stopped_at_maxtime",
-                f"ffuf on {base} stopped at its time limit ({s.get('maxtime')}s) after "
+                f"ffuf on {shown} stopped at its time limit ({s.get('maxtime')}s) after "
                 f"{requests if isinstance(requests, int) else 'an unknown number of'} of {planned} planned "
                 "requests, so the paths later in the wordlist were not tried there.",
                 {"url": base, "requests": requests, "planned_requests": planned, "maxtime": s.get("maxtime")},
@@ -782,7 +785,7 @@ def normalize_ffuf(
         if not results and calibration.get("calibrated") and calibration.get("filters"):
             issues.append(tool_issue(
                 "ffuf_calibration_filtered_all",
-                f"{base} answers paths that do not exist the same way as real ones, and ffuf's "
+                f"{shown} answers paths that do not exist the same way as real ones, and ffuf's "
                 f"auto-calibration filtered every response (by {', '.join(calibration['filters'])}), so "
                 "no path could be told apart there. Paths on this service were not assessed.",
                 {"url": base, "filters": calibration.get("filters")},
@@ -790,14 +793,14 @@ def normalize_ffuf(
         if isinstance(s.get("errors"), int) and s["errors"] > 0:
             issues.append(tool_issue(
                 "ffuf_request_errors",
-                f"{s['errors']} of ffuf's requests to {base} failed (timeout or connection error), so "
+                f"{s['errors']} of ffuf's requests to {shown} failed (timeout or connection error), so "
                 "those paths were not assessed there.",
                 {"url": base, "errors": s["errors"]},
             ))
         if s.get("results_truncated"):
             issues.append(tool_issue(
                 "ffuf_results_truncated",
-                f"ffuf found more than {MAX_RESULTS_PER_SERVICE} paths on {base}; only the first "
+                f"ffuf found more than {MAX_RESULTS_PER_SERVICE} paths on {shown}; only the first "
                 f"{MAX_RESULTS_PER_SERVICE} are reported.", {"url": base}))
         asset = Asset(hostname=hostname, ip=ip, port=port, protocol="tcp", scheme=scheme)
         for r in results:
@@ -820,7 +823,7 @@ def normalize_ffuf(
                 else:
                     description += f" It redirects to {location}; the redirect was not followed."
                     if host and not (in_scope is not None and in_scope(host)):
-                        issues.append(redirect_target_issue(location, host, f"{ip}:{port}"))
+                        issues.append(redirect_target_issue(location, host, f"{ip}:{port}", hostname))
             severity, category = Severity.INFO, Category.EXPOSURE
             rule = matching_rule(path, status, rules)
             if rule is not None:
@@ -830,7 +833,7 @@ def normalize_ffuf(
             title = f"Web path {path}" + (f" (HTTP {status})" if status is not None else "")
             out.append(tool_finding(
                 NAME, category, title, severity, asset, description, evidence, provenance,
-                key=f"path {scheme}:{port} {path}", tags=[scheme, "path"],
+                key=f"path {scheme}:{port} {path}", tags=[scheme, "path"], web=True,
             ))
     return out, issues
 
@@ -944,7 +947,7 @@ PLUGIN = ToolPlugin(
     normalize=normalize_ffuf,
     label=lambda parameters: "web path discovery (ffuf)",
     coverage_text=coverage_text,
-    plan_steps=(PlanStep(PER_ADDRESS, {}, reason=f"recon: {SERVICES_FROM_RUN}",
+    plan_steps=(PlanStep(PER_ENTRY, {}, reason=f"recon: {SERVICES_FROM_RUN}",
                          grouped_verb="searched for web paths"),),
     status_causes={
         "ffuf_failed": "ffuf exited with an error",

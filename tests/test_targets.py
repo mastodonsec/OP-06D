@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The fixed plan's address grouping (op06d.targets): one nmap, one httpx and
-one ffuf per address, nuclei by intensity.name_and_ip, planned from the gate's own resolve-once pin."""
+"""The fixed plan's address grouping (op06d.targets): one nmap per
+address, httpx, ffuf and nuclei by intensity.name_and_ip, planned from the gate's own resolve-once pin."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def _actions(plan):
 
 # --- a host listed by name and by IP ----------------------------------------
 
-def test_name_and_ip_once_scans_the_address_once_and_nuclei_the_name():
+def test_name_and_ip_once_scans_the_address_once_and_the_web_tools_the_name():
     eng = _engagement(["juice-shop.lab", "172.31.77.10"])
     plan, _, _ = _plan(eng, {"juice-shop.lab": ["172.31.77.10"]})
 
@@ -64,53 +64,55 @@ def test_name_and_ip_once_scans_the_address_once_and_nuclei_the_name():
     [group] = plan.groups
     assert group.address == "172.31.77.10" and group.skipped_ips == ("172.31.77.10",)
     assert group.notice() == (
-        "scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, "
-        "httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; "
+        "scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; "
+        "httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; "
         "set name_and_ip: both to include it)"
     )
     assert plan.plan_line() == "plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei"
 
 
-def test_name_and_ip_both_also_runs_nuclei_on_the_ip():
+def test_name_and_ip_both_also_runs_the_web_tools_on_the_ip():
     eng = _engagement(["juice-shop.lab", "172.31.77.10"], mode="both")
     plan, _, _ = _plan(eng, {"juice-shop.lab": ["172.31.77.10"]})
 
     assert _actions(plan) == [
         ("nmap", "juice-shop.lab"), ("httpx", "juice-shop.lab"), ("ffuf", "juice-shop.lab"), ("nuclei", "juice-shop.lab"),
-        ("nuclei", "172.31.77.10"),
+        ("httpx", "172.31.77.10"), ("ffuf", "172.31.77.10"), ("nuclei", "172.31.77.10"),
     ]
     [group] = plan.groups
     assert group.skipped_ips == ()
     assert group.notice() == (
-        "scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, "
-        "httpx scans it once, ffuf scans it once, nuclei scans both (2 nuclei runs for this address)"
+        "scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; "
+        "httpx, ffuf and nuclei each scan both (2 runs each for this address)"
     )
-    assert plan.plan_line() == "plan: 1 nmap + 1 httpx + 1 ffuf + 2 nuclei"
+    assert plan.plan_line() == "plan: 1 nmap + 2 httpx + 2 ffuf + 2 nuclei"
 
 
-def test_the_lab_scope_plans_eight_actions_by_default_and_ten_with_both():
+def test_the_lab_scope_plans_eight_actions_by_default_and_fourteen_with_both():
     table = {"juice-shop.lab": ["172.31.77.10"], "dvwa.lab": ["172.31.77.11"]}
     scope = ["juice-shop.lab", "172.31.77.10", "dvwa.lab", "172.31.77.11"]
     once, _, _ = _plan(_engagement(scope), table)
     both, _, _ = _plan(_engagement(scope, mode="both"), table)
+    assert _actions(once) == [(tool, name) for name in ("juice-shop.lab", "dvwa.lab")
+                              for tool in ("nmap", "httpx", "ffuf", "nuclei")]
     assert once.plan_line() == "plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei"
-    assert both.plan_line() == "plan: 2 nmap + 2 httpx + 2 ffuf + 4 nuclei"
+    assert both.plan_line() == "plan: 2 nmap + 4 httpx + 4 ffuf + 4 nuclei"
     assert len(once.groups) == len(both.groups) == 2
 
 
 # --- two names on one IP ------------------------------------------------------
 
-@pytest.mark.parametrize("mode, nuclei", [
+@pytest.mark.parametrize("mode, web", [
     ("once", ["a.lab", "b.lab"]),
     ("both", ["a.lab", "b.lab", "10.0.0.5"]),
 ])
-def test_two_names_on_one_ip_each_get_nuclei(mode, nuclei):
+def test_two_names_on_one_ip_each_get_the_web_tools(mode, web):
     eng = _engagement(["a.lab", "b.lab", "10.0.0.5"], mode=mode)
     plan, _, _ = _plan(eng, {"a.lab": ["10.0.0.5"], "b.lab": ["10.0.0.5"]})
 
     assert [t for tool, t in _actions(plan) if tool == "nmap"] == ["a.lab"]
-    assert [t for tool, t in _actions(plan) if tool == "httpx"] == ["a.lab"]
-    assert [t for tool, t in _actions(plan) if tool == "nuclei"] == nuclei
+    for name in ("httpx", "ffuf", "nuclei"):
+        assert [t for tool, t in _actions(plan) if tool == name] == web
     [group] = plan.groups
     assert group.entries == ("a.lab", "b.lab", "10.0.0.5")
     assert group.skipped_ips == (("10.0.0.5",) if mode == "once" else ())
@@ -119,11 +121,19 @@ def test_two_names_on_one_ip_each_get_nuclei(mode, nuclei):
 def test_two_names_without_the_ip_listed_scan_both_names():
     eng = _engagement(["a.lab", "b.lab"])
     plan, _, _ = _plan(eng, {"a.lab": ["10.0.0.5"], "b.lab": ["10.0.0.5"]})
-    assert _actions(plan) == [("nmap", "a.lab"), ("httpx", "a.lab"), ("ffuf", "a.lab"), ("nuclei", "a.lab"), ("nuclei", "b.lab")]
+    assert _actions(plan) == [("nmap", "a.lab"), ("httpx", "a.lab"), ("ffuf", "a.lab"), ("nuclei", "a.lab"),
+                              ("httpx", "b.lab"), ("ffuf", "b.lab"), ("nuclei", "b.lab")]
     [group] = plan.groups
     assert group.skipped_ips == ()
     assert group.notice().endswith(
-        "nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans both (2 nuclei runs for this address)")
+        "nmap scans it once; httpx, ffuf and nuclei each scan both (2 runs each for this address)")
+
+
+@pytest.mark.parametrize("mode, web", [("once", ["a.lab", "b.lab"]), ("both", ["10.0.0.5", "a.lab", "b.lab"])])
+def test_an_ip_listed_before_two_names_gets_the_only_nmap_and_the_names_the_web_tools(mode, web):
+    plan, _, _ = _plan(_engagement(["10.0.0.5", "a.lab", "b.lab"], mode=mode),
+                       {"a.lab": ["10.0.0.5"], "b.lab": ["10.0.0.5"]})
+    assert _actions(plan) == [("nmap", "10.0.0.5"), *[(tool, t) for t in web for tool in ("httpx", "ffuf", "nuclei")]]
 
 
 # --- ranges -------------------------------------------------------------------
@@ -137,18 +147,35 @@ def test_a_range_covers_the_listed_ips_and_hosts_inside_it(mode):
     httpx = [t for tool, t in _actions(plan) if tool == "httpx"]
     nuclei = [t for tool, t in _actions(plan) if tool == "nuclei"]
     assert nmap == ["10.0.0.0/24"]  # the /28, app.lab's address and both IPs are inside it
-    assert httpx == ["app.lab", "10.0.0.9"]  # once per listed address; httpx does not take ranges
+    assert httpx == nuclei  # httpx does not take ranges either
     assert nuclei == (["app.lab", "10.0.0.9"] if mode == "once" else ["app.lab", "10.0.0.7", "10.0.0.9"])
     notices = [g.notice() for g in plan.groups]
     assert notices[0] == "scope: 10.0.0.0/28 is inside 10.0.0.0/24; nmap scans it as part of 10.0.0.0/24"
     assert any(n.startswith("scope: app.lab and 10.0.0.7 resolve to the same address, inside 10.0.0.0/24; "
-                            "nmap scans it as part of 10.0.0.0/24, httpx scans it once, ffuf scans it once") for n in notices)
-    assert ("scope: 10.0.0.9 is inside 10.0.0.0/24; nmap scans it as part of 10.0.0.0/24, httpx scans it once, "
-            "ffuf scans it once, nuclei scans 10.0.0.9") in notices
+                            "nmap scans it as part of 10.0.0.0/24; httpx, ffuf and nuclei each scan ") for n in notices)
+    assert ("scope: 10.0.0.9 is inside 10.0.0.0/24; nmap scans it as part of 10.0.0.0/24; "
+            "httpx, ffuf and nuclei each scan 10.0.0.9") in notices
     stored = {g.address: g.as_dict() for g in plan.groups}
-    assert stored["10.0.0.7"]["nmap_target"] is None and stored["10.0.0.7"]["httpx_target"] == "app.lab"
-    assert stored["10.0.0.7"]["ffuf_target"] == "app.lab"
-    assert stored["10.0.0.0/28"]["nmap_target"] is None and stored["10.0.0.0/28"]["httpx_target"] is None
+    web = ["app.lab"] if mode == "once" else ["app.lab", "10.0.0.7"]
+    assert stored["10.0.0.7"]["nmap_target"] is None
+    assert stored["10.0.0.7"]["httpx_targets"] == stored["10.0.0.7"]["ffuf_targets"] == web
+    assert stored["10.0.0.0/28"]["nmap_target"] is None and stored["10.0.0.0/28"]["httpx_targets"] == []
+
+
+WEB = ("httpx", "ffuf", "nuclei")
+
+
+@pytest.mark.parametrize("scope, expected", [
+    (["a.lab", "10.0.0.0/24"], [("nmap", "10.0.0.0/24"), *[(t, "a.lab") for t in WEB]]),
+    (["10.0.0.0/24", "a.lab"], [("nmap", "10.0.0.0/24"), *[(t, "a.lab") for t in WEB]]),
+    (["a.lab", "10.0.0.0/28", "10.0.0.0/24"], [("nmap", "10.0.0.0/24"), *[(t, "a.lab") for t in WEB]]),
+    (["other.lab", "a.lab", "10.0.0.9", "10.0.0.0/24"], [
+        ("nmap", "other.lab"), *[(t, "other.lab") for t in WEB],
+        ("nmap", "10.0.0.0/24"), *[(t, "a.lab") for t in WEB], *[(t, "10.0.0.9") for t in WEB]]),
+], ids=["host first", "range first", "nested ranges last", "after a host outside the range"])
+def test_the_range_that_covers_a_host_is_scanned_before_the_hosts_first_action(scope, expected):
+    plan, _, _ = _plan(_engagement(scope), {"a.lab": ["10.0.0.5"], "other.lab": ["10.0.9.9"]})
+    assert _actions(plan) == expected
 
 
 def test_an_address_outside_every_range_keeps_its_own_nmap():

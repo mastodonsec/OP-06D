@@ -356,7 +356,10 @@ requested from nuclei and are not copied into the findings.
 Normalization takes a finding's port from `matched_at`: the port of a URL
 (none when the URL has no explicit port), or the port of a network template's
 `host:port`, such as `app.acme.com:22`. The port is part of the finding's
-`finding_id`.
+`finding_id`, and so is the requested host name when the target was a name and
+the result's `type` is `http` or `headless` (without a type, when `matched_at` is an
+`http` or `https` URL). Findings of the other types are about the address: the same
+one seen through two names is one finding.
 
 In the report, `php-detect` and `tech-detect`'s `php` match merge with OpenVAS's
 PHP findings on the same host and port (the port of `matched_at`, 80 or 443 when the

@@ -80,7 +80,7 @@ EVENT_DNS_PINNED = "dns_pinned"
 # The LLM planner's configuration for this run (provider, model, limits).
 EVENT_PLANNER_CONFIG = "planner_config"
 # The fixed planner's decision for scope entries that share one address: which
-# entry nmap scans, which entries nuclei scans, and the name_and_ip mode.
+# entry nmap scans, which entries httpx, ffuf and nuclei scan, and the name_and_ip mode.
 EVENT_ADDRESS_GROUP = "address_group"
 # A tool without a packets-per-second cap ran without asking the operator for that
 # reason, because the engagement lists it in intensity.allow_uncapped: who authorized

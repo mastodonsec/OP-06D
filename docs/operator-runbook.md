@@ -305,10 +305,9 @@ starting with a letter or digit. It names the audit log
   server with name-based sites answers a request for the bare address with a default
   page, so a scan by address alone may not reach the sites behind it. List the names the
   authorization covers. OP-06D never guesses host names.
-- httpx and ffuf run once per address, with the first entry listed for it. When a host
-  name and its address are both listed, put the name first. For several names on one
-  address, nuclei scans each of them, but httpx and ffuf request only the first: use a
-  separate run for each name they must cover.
+- httpx, ffuf and nuclei run once per listed host name, also when several names share one
+  address; nmap scans the address once. The order of the entries does not change what is
+  scanned.
 - An `out_of_scope` entry always wins over an `in_scope` match, including wildcard
   and CIDR overlaps. A hostname whose resolved address falls inside an out-of-scope
   range is refused.
@@ -331,7 +330,9 @@ Plan the window with margin: at `max_rps` 50 an nmap `service` scan needs about 
 per host, `quick` about 65 s, httpx needs 55 s for up to 10 open ports and 40 s more per
 further 10, ffuf needs 15 s plus about 160 s per web service httpx confirmed (its
 7,417 requests per service at 50 per second, plus 10 s), and nuclei is not started with
-less than 90 s left. The
+less than 90 s left. httpx, ffuf and nuclei need their time again for each host name on an
+address: ffuf sends its whole wordlist once per name and per service, so each extra name
+adds that time to the run, and the window must allow for it. The
 last minutes of a window run only short actions, or none.
 
 **`intensity.max_rps`** (1 to 10000) is one budget for the whole engagement. The gate
@@ -353,14 +354,14 @@ below `max_rps` 52, or a long `ports` list.
 authorize destructive testing. With `false`, any action the tool wrappers class as
 destructive is refused. The fixed planner never proposes one.
 
-**`intensity.name_and_ip`** decides nuclei for a host listed both by name and by IP.
-nmap scans the shared address once in both modes.
+**`intensity.name_and_ip`** decides what httpx, ffuf and nuclei scan for a host listed
+both by name and by IP. nmap scans the shared address once in both modes.
 
-- `once` (the default): nuclei scans the hostname only, which reaches the named
-  virtual host. The IP's default virtual host is not assessed, and the report's
-  Limitations say so (`nuclei_default_vhost_not_scanned`, step 6).
-- `both`: nuclei also scans the IP. That adds one nuclei run, and its time, for each
-  such address.
+- `once` (the default): they scan each listed hostname only, which reaches the named
+  virtual hosts. The IP's default virtual host is not assessed, and the report's
+  Limitations say so (`default_vhost_not_scanned`, step 6).
+- `both`: they also scan the IP. That adds one run of each of the three tools, and its
+  time, for each such address.
 
 **`objective`**: one line saying what the engagement is for; it appears in the report
 and, for the LLM planner, in the model's instructions.
@@ -494,16 +495,16 @@ window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14395s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
 [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
@@ -522,12 +523,11 @@ op06d run decides each action again when it runs it, and also applies the rate c
 - One `scope` line appears for each set of entries that share an address, and for
   each entry inside a listed range. A host you listed by name and by IP that has no
   `scope` line did not resolve to that IP from the scanning host.
-- `plan` counts the actions: one nmap per address or range, one httpx per listed
-  address (it probes the open TCP ports that nmap scan finds there, so its line says
-  where its ports come from, not which), one ffuf per listed address (it requests
-  the wordlist's paths on the HTTP(S) services httpx confirms there, so its line says
-  where its services come from and names the wordlist and its entry count), and
-  nuclei per hostname (and per IP, as `name_and_ip` decides).
+- `plan` counts the actions: one nmap per address or range, then httpx, ffuf and
+  nuclei once per listed hostname (and per IP, as `name_and_ip` decides). httpx probes the open TCP ports that nmap scan finds there, so its line says
+  where its ports come from, not which. ffuf requests the wordlist's paths on the HTTP(S)
+  services httpx confirms for the same name, so its line says where its services come from
+  and names the wordlist and its entry count.
 - Each numbered line is one action, in the order the run takes them: tool, target, the
   address it would scan, its parameters (redacted as in the audit log), its risk, and
   what the run would decide before the tool runs: `allowed`; `needs approval` with the
@@ -556,7 +556,7 @@ dns: not resolved: the window is not open, so no name was resolved and entries a
 plan: 2 nmap + 1 httpx + 1 ffuf + 1 nuclei
 [1/5] nmap app.acme.com (not resolved) profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 [2/5] httpx app.acme.com (not resolved) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
-[3/5] ffuf app.acme.com (not resolved) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
+[3/5] ffuf app.acme.com (not resolved) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 [4/5] nuclei app.acme.com (not resolved) defaults risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 [5/5] nmap 203.0.113.0/28 profile=service risk=ACTIVE_RECON: denied at the gate: outside authorized window (at or after end 2026-11-10T06:00:00+00:00)
 5 actions: 0 allowed, 0 need approval, 0 refused, 5 denied at the gate
@@ -1147,24 +1147,24 @@ printed as it is, without time or kind. A fixed-planner run in the lab, answered
 23:43:58Z  run      19e0b40c-6e47-405f-b007-997017c6a2d3 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-23T03:43:44+00:00 max_rps=50
 23:43:58Z  dns      juice-shop.lab pinned to 172.31.77.10
 23:43:58Z  dns      dvwa.lab pinned to 172.31.77.11
-23:43:58Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-23:43:58Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
 23:43:58Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
 window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14382s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
 [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
@@ -1384,9 +1384,9 @@ Backspace or Delete, quoted and cut to 40 characters; it is also the `answer_rea
 timeout), beside `typed_ahead_discarded` and `reasks`. The report's Assessment Activity lists the action as `declined` with the gate reason
 `deny: operator approval not granted (needs approval: 1000 ports > 100)`; an
 approved one shows `...; operator approved (needs approval: ...)`. With the nmap scan
-of an address declined, that address's httpx action has no open ports to probe and is
-refused as `no_open_ports`, listed as `httpx_not_run` in Limitations, and its ffuf action
-has no HTTP(S) services to work on and is refused as `no_http_services`, listed as
+of an address declined, the httpx actions on that address have no open ports to probe and are
+refused as `no_open_ports`, listed as `httpx_not_run` in Limitations, and the ffuf actions
+have no HTTP(S) services to work on and are refused as `no_http_services`, listed as
 `ffuf_not_run`.
 
 ### OpenVAS scans
@@ -1635,9 +1635,10 @@ starting `deny:`, for example:
   when the nmap action for that address failed, was refused or did not run. No rate slot
   is taken and no approval is asked for. An httpx action that runs has
   `open_tcp_ports=<ports>` in its `action_executed` reason.
-- nothing for ffuf to work on: `deny: no_http_services: httpx confirmed no HTTP(S) service on <address> in this run, so ffuf had nothing to work on there`,
-  or `deny: no_http_services: no HTTP(S) probe of <address> completed in this run, so ffuf had no HTTP(S) service to work on there`
-  when the httpx action for that address failed, was refused or did not run. No rate
+- nothing for ffuf to work on: `deny: no_http_services: httpx confirmed no HTTP(S) service on <name> (<address>) in this run, so ffuf had nothing to work on there`,
+  or `deny: no_http_services: no HTTP(S) probe of <name> (<address>) completed in this run, so ffuf had no HTTP(S) service to work on there`
+  when the httpx action for that name failed, was refused or did not run (`<address>`
+  alone for a target given as an IP). No rate
   slot is taken and no approval is asked for. An ffuf action that runs has
   `http_services=http://<address>:<port>,...` and its wordlist (`wordlist_entries=7411
   wordlist_files=<file>@SecLists:<commit>:sha256=<sha256>:entries=<n>,...`) in its
@@ -2140,7 +2141,7 @@ assessed, and Limitations & Notes
 
 When httpx, and ffuf where it ran, reached only a default answer on a web service, the
 Executive Summary has **Default answer only** before the finding count. It names the
-services and says that sites that may be served there under other host names were not
+services, each with the host name that was requested there, and says that sites that may be served there under other host names were not
 tested, and that the absence of findings says nothing about them. The finding count and
 severities do not change. Limitations has the signs seen and what to do, as
 `default_answer_only`. The statement comes from the stored run, so rendering an older run
@@ -2681,7 +2682,8 @@ target and tool:
   requests it could send were sent and at what rate, that auto-calibration filtered
   missing-page responses, and that redirects are not followed, with no recursion and
   no extensions. For each service where it completed and found no path, it says
-  `No path found on <url>: <n> requests sent there.`
+  `No path found on <url>: <n> requests sent there.`, with ` (host name <name>)` after the
+  URL when the target was a name.
 - nuclei: the template pin, the tags, the number of templates loaded, that templates
   tagged `vuln` and the other intrusive and exploit tags were excluded (so generic web
   checks tagged `vuln`, such as missing security headers, did not run), and that HTTP
@@ -2791,7 +2793,7 @@ Look for these in particular:
   binary.
 - `ffuf_not_run`: the ffuf action for a host did not run because httpx confirmed no
   HTTP(S) service there, or no httpx probe of it completed:
-  `ffuf on <target> did not run: httpx confirmed no HTTP(S) service on <address> in this run, so ffuf had nothing to work on there`.
+  `ffuf on <target> did not run: httpx confirmed no HTTP(S) service on <name> (<address>) in this run, so ffuf had nothing to work on there`.
 - `ffuf_stopped_at_maxtime`: ffuf reached its time limit on a service before the end of
   the wordlist; the paths it found are reported, the rest of the list was not tried.
 - `ffuf_calibration_filtered_all`: a service answers paths that do not exist the same
@@ -2834,7 +2836,9 @@ Look for these in particular:
   hosts.
 - `redirect_not_followed`: the base URL of an HTTP service answered with a redirect
   to the same host, and nmap, httpx and nuclei, which do not follow redirects, saw
-  only the redirect. It is listed once, whichever tools saw it. A redirect to another path on the same scheme and port reads
+  only the redirect. It is listed once, whichever tools saw it. When the run requested an
+  address by several host names, httpx's entries end with `Host name requested: <name>.`,
+  one entry per name that redirects. A redirect to another path on the same scheme and port reads
   `http://<ip>:<port>/ answered with a redirect to <location>. Checks that read the base URL's response saw only the redirect; the pages behind it were not assessed. Templates that request their own paths were not affected.`
   A redirect to another scheme or port reads
   `http://<ip>:<port>/ answered with a redirect to <location>; checks were not run past the redirect.`
@@ -2849,20 +2853,21 @@ Look for these in particular:
   `<tool> on <target> was stopped at the authorization window end (<time>) after <n>s, before it finished. Its partial output is not used, so what this action would have assessed on <target> was not covered.`
   Rerun what it would have covered in a later window, with margin.
 - `default_answer_only`: one entry per run, with each web service that gave only a
-  default answer and the signs seen there. A service is listed when no path was found on
-  it and one of these holds: its root answered 404 or 421 and ffuf completed there; its
+  default answer and the signs seen there. Each host name requested on a service is judged
+  on its own, so a name that reached a site does not hide one that did not. A name is
+  listed when no path was found for it and one of these holds: its root answered 404 or 421 and ffuf completed there; its
   root answered 404 or 421 with the default certificate of Traefik or of the Kubernetes
   ingress controller; its page is the default page of nginx, Apache on Debian or Ubuntu,
   or IIS, and ffuf completed there. A search that stopped at its time limit, failed or did
   not run does not count as completed. The entry reads
   `OP-06D got only a default answer from: <url> (<signs>). OP-06D does not know whether other sites exist there. Sites may be served there under their own host names: ask the client for the host names served at these addresses, add them to the scope, and run again. OP-06D never guesses host names.`
-  When a listed host name was requested, it adds
-  `The in-scope host name <name> was requested at <url>: this name gave only a default answer.`
-  and says `host names this run did not request` instead of `their own host names`. In the
+  A service requested by a listed host name reads `<url> when requested as <name>`. The
+  bare address is listed only when no name reached a site on that service. When a host
+  name was requested on the address, the entry says `host names this run did not request` instead of `their own host names`. In the
   new run, list the names as in [step 3](#3-write-the-engagement-file).
-- `nuclei_default_vhost_not_scanned`: with `name_and_ip: once`, the IP's default
-  virtual host was not assessed:
-  `<ip>: nuclei scanned <hostname> on this address, so the default virtual host of <ip> was not assessed by nuclei. Setting intensity.name_and_ip: both in the engagement file covers it.`
+- `default_vhost_not_scanned`: with `name_and_ip: once`, the IP's default
+  virtual host was not assessed. There is one entry per IP, naming the tools concerned:
+  `<ip>: httpx, ffuf and nuclei scanned <hostnames> on this address, so the default virtual host of <ip> was not assessed by httpx, ffuf and nuclei. Setting intensity.name_and_ip: both in the engagement file covers it.`
 - `nuclei_known_false_positive`: nuclei matched a template matcher that OP-06D
   lists as a known false positive, so the match is not in the findings. The
   result is kept in the evidence store, marked as suppressed. The note names
@@ -2971,7 +2976,8 @@ and the httpx finding id), and the httpx finding is still reported on its own.
 A merged finding has the highest severity and CVSS of its members, never a new
 score. Its **Source tools** line names the tools, **Underlying findings** says how
 many tool findings it stands for, and an expandable list (open in the PDF) gives
-each one: finding id, tool, severity, port, version and title. The Executive Summary,
+each one: finding id, tool, severity, host, port, version and title. Its affected asset
+names every host name the findings were seen on. The Executive Summary,
 its severity counts and the run's summary count a merged finding once; the Executive
 Summary says how many findings the tools reported (`Total findings: 37 (from 38 tool
 findings)`). Methodology names the rule file, its

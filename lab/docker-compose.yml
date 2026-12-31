@@ -121,10 +121,11 @@ services:
     # Serves HTTP on port 80. No `ports:` on purpose.
 
   vhost:
-    # Name-based site for the default answer check. nginx 1.28.0 (alpine). The default server
-    # answers 404; a page is served only for the host name hidden.lab, which resolves nowhere.
+    # Name-based sites for the default answer check and for several names on one address. nginx 1.28.0 (alpine). The default server
+    # answers 404; a page is served only for the host name hidden.lab, which resolves nowhere,
+    # and each of site-one.lab and site-two.lab has its own pages.
     # Config mounted read-only; root filesystem read-only, /tmp is a tmpfs.
-    # Scoped by lab/engagement-vhost.yaml.
+    # Scoped by lab/engagement-vhost.yaml (by address) and lab/engagement-names.yaml (by name).
     image: nginx@sha256:30f1c0d78e0ad60901648be663a710bdadf19e4c10ac6782c235200619158284
     restart: "no"
     entrypoint: ["nginx", "-g", "daemon off;"]
@@ -144,6 +145,8 @@ services:
         ipv4_address: 172.31.77.13
         aliases:
           - vhost.lab
+          - site-one.lab
+          - site-two.lab
     # Serves HTTP on port 80. No `ports:` on purpose.
 
   scanner:

@@ -217,7 +217,7 @@ def test_a_dummy_plugin_takes_its_place_in_the_fixed_plan(with_dummy, tmp_path):
         ("httpx", "app.example.test", "recon: probe the open TCP ports nmap found for this address in this run"),
         ("dummy", "app.example.test", "recon: banner grab"),
         ("ffuf", "app.example.test",
-         "recon: discover GET paths on the HTTP(S) services httpx confirmed for this address in this run"),
+         "recon: discover GET paths on the HTTP(S) services httpx confirmed for this target in this run"),
         ("nuclei", "app.example.test", "recon: default-tag detection"),
         ("nmap", "203.0.113.8/30", "recon: service scan of in-scope range"),
     ]

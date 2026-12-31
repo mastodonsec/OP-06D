@@ -4,7 +4,7 @@
 
 | `--planner` | What decides the next action |
 |---|---|
-| `fixed` (default) | `plan_recon()`: an nmap service scan once per in-scope address or range, an httpx probe of the open ports it found and an ffuf path discovery on the HTTP(S) services httpx confirmed, once per in-scope address, and a nuclei default-tag scan per host by `intensity.name_and_ip` ([engagement-parser.md](engagement-parser.md#how-the-fixed-planner-uses-name_and_ip)) |
+| `fixed` (default) | `plan_recon()`: an nmap service scan once per in-scope address or range, then an httpx probe of the open ports it found, an ffuf path discovery on the HTTP(S) services httpx confirmed and a nuclei default-tag scan, each once per listed host name by `intensity.name_and_ip` ([engagement-parser.md](engagement-parser.md#how-the-fixed-planner-uses-name_and_ip)) |
 | `llm` | the `Orchestrator` loop ([orchestrator.md](orchestrator.md)), driven by a model through an adapter in `op06d.llm` |
 
 Both planners use the same `GatedToolbox`, audit log, evidence store and report.

@@ -40,7 +40,7 @@ the procedure for a live engagement.
   |   lab stage)           ---->  redirect    172.31.77.12  :80     |
   |                               (nginx redirector)                |
   |                        ---->  vhost       172.31.77.13  :80     |
-  |                               (nginx name-based site)           |
+  |                               (nginx name-based sites)          |
   +-----------------------------------------------------------------+
         X  no route out: not to the internet, your network or your host
 
@@ -200,7 +200,7 @@ RESULT: PASS - lab isolation confirmed (host-side and from inside). You may proc
 
 If it prints anything else, stop. `INCONCLUSIVE` usually means the stack is still
 starting: wait and run it again. `FAIL ... REACHABLE` means the lab is not sealed: run
-step 12 and don't scan. The runbook's
+step 13 and don't scan. The runbook's
 [Step 4](RUNBOOK.md#step-4-isolation-gate-blocking) explains every result.
 
 ## 5. Generate this session's engagement
@@ -227,9 +227,9 @@ If a session outlasts the window, run it again.
 
 The fixed planner runs, through the gate, an nmap service scan once per address, an
 httpx probe of the open TCP ports that scan found, an ffuf GET path discovery on the
-HTTP(S) services httpx confirmed, and a nuclei default-tag scan per host. The lab scope
-lists each target by name and by IP, so each address gets one nmap scan, one httpx
-probe and one ffuf search, and nuclei scans the hostname: 8 actions.
+HTTP(S) services httpx confirmed, and a nuclei default-tag scan, the last three once per
+listed host name. The lab scope lists each target by name and by IP, so each address gets
+one nmap scan, and httpx, ffuf and nuclei each scan the hostname: 8 actions.
 
 First preview it. `op06d plan` shows every action the run will take and what the run
 will decide for it, without scanning anything or writing any file:
@@ -248,16 +248,16 @@ window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14394s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
 [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
@@ -302,24 +302,24 @@ brief and the prompt before the first action, then a summary:
 23:43:58Z  run      19e0b40c-6e47-405f-b007-997017c6a2d3 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-23T03:43:44+00:00 max_rps=50
 23:43:58Z  dns      juice-shop.lab pinned to 172.31.77.10
 23:43:58Z  dns      dvwa.lab pinned to 172.31.77.11
-23:43:58Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-23:43:58Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
 23:43:58Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
 window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14382s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
-scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once, httpx scans it once, ffuf scans it once, nuclei scans dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
 [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [8/8] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
@@ -454,7 +454,7 @@ PASS, the sequence stops there and nothing scans.
   `dvwa.lab`: that match is a known false positive, so it is not a finding. It includes a
   `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a
   redirect to `login.php`: checks that read the base URL's response saw only the
-  redirect. It also includes a `nuclei_default_vhost_not_scanned` note for each of the
+  redirect. It also includes a `default_vhost_not_scanned` note for each of the
   two addresses. The report merges two of the findings into one: the two nuclei
   findings on `dvwa.lab` (`php-detect`, and `tech-detect` matching `php`) are one Info
   finding, `PHP detected`, on `172.31.77.11:80`, with **Source tools** `nuclei`, the two
@@ -525,7 +525,7 @@ To let a model plan the actions, the model relay overlay opens one path to one u
 This uses Ollama running on your host; its setup per platform is in
 [model-relay.md](model-relay.md).
 
-Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 12 first.
+Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 13 first.
 The relay brings up its own copy of the lab.
 
 Build the overlay images (internet needed).
@@ -553,7 +553,7 @@ targets to answer. If it prints `failed: ...` instead, run `down` (below) and st
 again.
 
 `up` asks Docker what is running and starts nothing over a running lab. If the lab from
-steps 3 to 7 is still up, it prints this and exits; run step 12, then `up` again:
+steps 3 to 7 is still up, it prints this and exits; run step 13, then `up` again:
 
 ```
 refused: the base lab is already running (dvwa, juice-shop, redirect, scanner, vhost). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
@@ -886,7 +886,7 @@ docker compose -f lab/docker-compose.yml exec -T scanner op06d plan --engagement
 plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei + 1 openvas
 [1/5] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
 [2/5] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/5] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this address in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[3/5] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
 [4/5] nuclei dvwa.lab (172.31.77.11) defaults risk=ACTIVE_RECON: allowed
 [5/5] openvas dvwa.lab (172.31.77.11) scan the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed; pre-approved by the engagement (authorized_by operator@example.com, LAB-INTERNAL-NOT-A-CLIENT): openvas has no packets-per-second cap; max_rps=25 sets its limits to max_checks=2,max_hosts=1
 5 actions: 5 allowed, 0 need approval, 0 refused, 0 denied at the gate
@@ -1038,7 +1038,7 @@ bash (Kali):
 docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml down
 ```
 
-Then the lab (step 12). Greenbone's volumes, with the loaded feed data, stay for the next
+Then the lab (step 13). Greenbone's volumes, with the loaded feed data, stay for the next
 session; add `-v` to the command above to remove them too.
 
 ### 9k. Optional: a stand-in for an engagement
@@ -1264,7 +1264,46 @@ docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /ca
   <n> requests sent there.`;
 - `hidden.lab` is nowhere in the report.
 
-## 12. Tear down
+## 12. Optional: several host names behind one address
+
+This checks that every listed name behind one address is scanned and reported on its own.
+`lab/engagement-names.yaml` lists three names of 172.31.77.13 and then the address:
+`site-one.lab` and `site-two.lab` each have their own page, an `admin` path and one path
+the other does not have (`careers` and `invoices`), and `vhost.lab` gets the server's
+default 404. Start from the lab of steps 3 and 4.
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-names.now.yaml --template /lab/engagement-names.yaml
+```
+
+Then run it and answer `run`. ffuf sends its whole wordlist three times, once per name:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-names.now.yaml --out /captures/names
+```
+
+**Expected:**
+
+- the plan line is `plan: 1 nmap + 3 httpx + 3 ffuf + 3 nuclei`;
+- `status: completed`, ten executed actions: nmap on `site-one.lab`, then httpx, ffuf and
+  nuclei on `site-one.lab`, on `site-two.lab` and on `vhost.lab`;
+- in the report (`lab/captures/names/`), ffuf's `admin` is reported twice, once for
+  `site-one.lab` and once for `site-two.lab`; `careers` only for `site-one.lab`;
+  `invoices` only for `site-two.lab`;
+- the Executive Summary has **Default answer only**, naming
+  `http://172.31.77.13:80/ when requested as vhost.lab` and no other name, and
+  Limitations has one `default_answer_only` entry for it;
+- Assessment coverage for ffuf on `vhost.lab` ends with `No path found on
+  http://172.31.77.13:80/ (host name vhost.lab): <n> requests sent there.`;
+- Limitations has one `default_vhost_not_scanned` entry, for 172.31.77.13, naming httpx,
+  ffuf and nuclei;
+- `hidden.lab` is nowhere in the report.
+
+## 13. Tear down
 
 PowerShell 7 or bash / zsh:
 

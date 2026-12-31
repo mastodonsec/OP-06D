@@ -432,6 +432,8 @@ class ReconstructedRun(_Frozen):
     # The plugins of the remote tasks still recorded for the run: a scan whose action is not stored
     # (the run is still going, or its process died), or one whose stop was not confirmed.
     remote_plugins: list[str] = Field(default_factory=list)
+    # finding_id -> the actions that recorded it, oldest first (EvidenceStore.list_finding_actions).
+    finding_actions: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class ChildRow(_Frozen):
@@ -798,13 +800,16 @@ class EvidenceReader:
         run = self.get_run(run_id)
         if run is None:
             raise NotFound(f"no such run {run_id!r}")
+        recorded: dict[str, list[str]] = {}
+        for link in self.list_finding_actions(run_id):
+            recorded.setdefault(link.finding_id, []).append(link.action_id)
         return ReconstructedRun(
             run=run, actions=self.list_actions(run_id), findings=self.list_findings(run_id),
             issues=self.list_issues(run_id), planner=self.get_planner(run_id),
             address_plan=self.get_address_plan(run_id), interruption=self.get_interruption(run_id),
             merges=self.get_merges(run_id), egress=self.get_egress(run_id),
             health_events=self.list_health_events(run_id), degraded_findings=self.degraded_findings(run_id),
-            remote_plugins=[t.plugin for t in self.list_remote_tasks(run_id)],
+            remote_plugins=[t.plugin for t in self.list_remote_tasks(run_id)], finding_actions=recorded,
         )
 
     def list_health_events(self, run_id: str) -> list[dict[str, Any]]:

@@ -28,7 +28,8 @@ Targets, from `lab/docker-compose.yml`:
 |---|---|---|
 | OWASP Juice Shop 20.3.0 | `juice-shop.lab` / 172.31.77.10 | HTTP on **3000** (Node/Express + Angular) |
 | DVWA | `dvwa.lab` / 172.31.77.11 | HTTP on **80** (Apache 2.4.x, PHP, MariaDB; Debian-based) |
-| Name-based site | `vhost.lab` / 172.31.77.13 | HTTP on **80** (nginx); a page only for the host name `hidden.lab`. Scanned only with `lab/engagement-vhost.yaml` (section 3d) |
+| Name-based site | `vhost.lab` / 172.31.77.13 | HTTP on **80** (nginx); a page only for the host name `hidden.lab`. Scanned only with `lab/engagement-vhost.yaml` (section 3d) and `lab/engagement-names.yaml` (section 3e) |
+| Two sites on the same server | `site-one.lab`, `site-two.lab` / 172.31.77.13 | HTTP on **80** (nginx); each has its own page, `/admin`, and one path of its own. Scanned only with `lab/engagement-names.yaml` (section 3e) |
 
 The DVWA rows are baselined against an uninitialised DVWA database (RUNBOOK
 Step 3b not run); initialising it changes D-1, D-3 and D-4 and makes a
@@ -136,6 +137,22 @@ scopes 172.31.77.13 by address. The baseline of section 5 does not include it.
 | V-1 | HTTP 404 on 80/tcp, no path found | `http://172.31.77.13:80/` | **MUST** | httpx, ffuf |
 | V-2 | the report says the service gave only a default answer, in the Executive Summary and as one `default_answer_only` entry | report | **MUST** | httpx and ffuf results |
 | V-3 | the page served for `hidden.lab`, or that name anywhere in the report | `hidden.lab` | **MUST NOT** | none: OP-06D never guesses host names |
+
+### 3e. Several host names behind one address (opt-in)
+
+Only with `lab/engagement-names.yaml` ([lab/README.md](README.md), step 12), which
+scopes `site-one.lab`, `site-two.lab`, `vhost.lab` and 172.31.77.13. The baseline of
+section 5 does not include it.
+
+| ID | Finding | Where | Expectation | Tool |
+|---|---|---|---|---|
+| M-1 | `/admin`, HTTP 200, once for each site | `site-one.lab`, `site-two.lab` | **MUST** | ffuf |
+| M-2 | `/careers`, HTTP 200 | `site-one.lab` only | **MUST** | ffuf |
+| M-3 | `/invoices`, HTTP 200 | `site-two.lab` only | **MUST** | ffuf |
+| M-4 | HTTP 200 on 80/tcp with the title `Site One` or `Site Two`, once for each site | `site-one.lab`, `site-two.lab` | **MUST** | httpx |
+| M-5 | the report says `vhost.lab`, and no other name, gave only a default answer | report | **MUST** | httpx and ffuf results |
+| M-6 | one `default_vhost_not_scanned` entry for 172.31.77.13, naming httpx, ffuf and nuclei | report | **MUST** | the run's plan |
+| M-7 | the name `hidden.lab` anywhere in the report | report | **MUST NOT** | none: OP-06D never guesses host names |
 
 ## 4. Negative expectations (a correct run must NOT do these)
 
