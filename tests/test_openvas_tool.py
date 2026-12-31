@@ -729,6 +729,21 @@ def test_results_below_qod_70_are_counted_in_coverage_methodology_and_scan_finis
     assert "results_below_qod" not in started.parameters["facts"]
 
 
+def test_left_out_results_are_read_and_counted_in_the_facts(gvmd, tmp_path):
+    [forwarding, traceroute] = openvas.LEFT_OUT_CHECKS
+    gvmd.results += [fake_gmp.Result(forwarding, "IP Forwarding Enabled - Active Check", "general/tcp", 0.0),
+                     fake_gmp.Result(traceroute, "Traceroute", "general/tcp", 0.0)]
+    b = _box(tmp_path)
+    result = b.scan()
+    coverage = result.findings["coverage"]
+    assert coverage["results"] == 6 and coverage["facts"]["results_left_out"] == 2
+    assert {forwarding, traceroute} <= {r["oid"] for r in result.raw_output["results"]}
+    findings, issues = openvas.normalize_openvas(result.findings, provenance=_prov())
+    assert len(findings) == 4 and [i.kind for i in issues].count(openvas.LEFT_OUT) == 1
+    [finished] = [e for e in b.events() if e.event == "scan_finished"]
+    assert finished.parameters["facts"]["results_left_out"] == 2
+
+
 def test_a_failed_qod_count_says_not_counted_and_the_scan_still_succeeds(gvmd, tmp_path, monkeypatch):
     real = fake_gmp.FakeGmp.get_results
 
@@ -915,7 +930,7 @@ def test_the_limitations_text(gvmd, tmp_path):
     assert "the request rate itself was not capped" in by_kind[openvas.RATE_NOT_CAPPED].detail
     assert "max_hosts=1 and max_checks=2" in by_kind[openvas.RATE_NOT_CAPPED].detail
     assert "can exhaust or crash fragile services" in by_kind[openvas.MAY_DISRUPT].detail
-    assert openvas.PLUGIN.once_per_run_issue_kinds == {openvas.RATE_NOT_CAPPED, openvas.MAY_DISRUPT}
+    assert openvas.PLUGIN.once_per_run_issue_kinds == {openvas.RATE_NOT_CAPPED, openvas.MAY_DISRUPT, openvas.LEFT_OUT}
 
 
 def test_the_coverage_line(gvmd, tmp_path):

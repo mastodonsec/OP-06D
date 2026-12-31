@@ -29,6 +29,9 @@ file lists it in `intensity.allow_uncapped`, a decision made while the
 engagement is prepared, with the client's written authorization; it is then
 pre-approved and nobody is asked during the run.
 
+Tell the client that OpenVAS's checks can make a login attempt
+([The login attempt](#the-login-attempt)).
+
 ## Enabling it
 
 The plugin is opt-in. It is built, and has a step in the plan, only when the engagement file
@@ -482,16 +485,30 @@ and the address is quarantined for the rest of the run.
 
 - Every result is mapped back to the pinned address before OP-06D keeps it:
   its host, and the stand-in wherever its text names it. A result whose text
-  shows the gateway's inside address, such as a traceroute, starts with
+  shows the gateway's inside address starts with
   `Seen through the OP-06D egress gateway (<address>).` and marks the address
   where it appears. The evidence store, the report, the gate and the audit
   log name real addresses only; the mapping is in the allowlist's audit
   entries.
+- The results of two checks are left out of the findings, because OpenVAS
+  reaches a target only through the egress gateway and they cannot describe
+  the target:
+
+  | Check | OID | Why |
+  |---|---|---|
+  | IP Forwarding Enabled - Active Check | `1.3.6.1.4.1.25623.1.0.147205` | it tests the next hop, which is always the gateway |
+  | Traceroute | `1.3.6.1.4.1.25623.1.0.51662` | the gateway hides the real route |
+
+  The report lists `openvas_results_left_out` once per run. The evidence store
+  keeps each result (OID, name, host, port and detection text) as that
+  issue's raw data.
+- `Host Summary` (`1.3.6.1.4.1.25623.1.0.810003`) is a finding without the
+  `traceroute:` part of its detection text.
 - Results are read with a QoD (quality of detection) of 70 or more,
   Greenbone's default filter. Lower ones are not reported; after the scan,
   one more `get_results` (QoD 0 and up, one row, no details) counts them. If
   that count fails, they are "not counted" and the action carries on.
-- One finding per result in the evidence store: the same NVT on two ports is
+- Otherwise one finding per result in the evidence store: the same NVT on two ports is
   two findings, and one outdated server can give many overlapping CVE findings.
   The report merges some of them (see **Findings** under
   [In the report](#in-the-report)).
@@ -511,7 +528,22 @@ and the address is quarantined for the rest of the run.
 - At most 1,000 results per action are kept; past that the action is
   `results_truncated` and Limitations has `openvas_results_truncated`.
 
+### The login attempt
+
+The scan guesses no credentials and uses none to gain access. To identify a service,
+OpenVAS's checks can make a login attempt with a fixed dummy account (user
+`OpenVASVT`): `SSH Server type and version` (`1.3.6.1.4.1.25623.1.0.10267`)
+does this on an SSH service. It leaves a failed login in the target's logs and
+can trigger an automatic block, which can also make later results incomplete.
+Tell the client before the run.
+
 ## In the report
+
+**Methodology**'s approach text says, once an OpenVAS scan was started in the
+run, that no credentials were guessed, that none were used for access, and that OpenVAS's
+checks can make a login attempt. When a stored result of the SSH check says that it
+concluded from a connection attempt with credentials, the text names the host and
+port. It never repeats the check's detection text, which comes from the target.
 
 **Methodology** has an `openvas` heading with:
 
@@ -545,6 +577,22 @@ and the address is quarantined for the rest of the run.
 
 The end reads `; below 70 not counted` when gvmd's count could not be read.
 The action's coverage record keeps the count as `results_below_qod`.
+
+Two sentences follow when they apply:
+
+```
+<n> of the results read cannot describe the target and were left out (see Limitations & Notes).
+TLS versions, cipher suites and certificates were checked on TCP port(s) 443.
+```
+
+The TLS sentence needs a result of `SSL/TLS: Version Detection`
+(`1.3.6.1.4.1.25623.1.0.105782`), which OpenVAS gives for each TLS service it finds.
+With one in the run, `TLS/SSL configuration review` is not under **Not performed**.
+Without one, OpenVAS found no TLS service and the item stays there. `authenticated
+testing` always stays there.
+
+The approach text, the TLS sentence and the **Not performed** list are worked out when
+the report is built, so `op06d report` gives them for a stored run too.
 
 **Tool versions**: the Methodology's tools list shows
 `OpenVAS (GMP <version>, NVT feed <version>)` and Assessment Activity's tool
@@ -583,6 +631,7 @@ references. The report merges duplicates with the bundled rule file
 |---|---|
 | `openvas_rate_not_capped` | any OpenVAS scan ran: the request rate was not capped, only `max_hosts` and `max_checks` |
 | `openvas_may_disrupt` | any OpenVAS scan ran: its checks can exhaust or crash fragile services |
+| `openvas_results_left_out` | a scan gave a result of a check that cannot describe the target ([Results and findings](#results-and-findings)): which checks and why, and that IP forwarding and the network route were not assessed; once per run |
 | `openvas_not_run` | refused before it ran (no open ports, `max_rps` below 10, not listed in `intensity.allow_uncapped`, or an egress refusal), or the scan never started: gvmd not ready, no connection or login, a GMP call refused, or a same-named config that fails the check; the entry has gvmd's answer |
 | `openvas_failed` | the scan failed after it started; the entry has the error, and the results read before it are kept and marked partial |
 | `openvas_stop_not_confirmed` | a stop gvmd did not confirm; the scan may still be running |
@@ -598,7 +647,7 @@ The long-running events ([long-running-tools.md](long-running-tools.md#audit-eve
 the ports, the alive test, the QoD threshold and the limits), `scan_progress`,
 `scan_stopped` or `scan_finished` (with `facts`: `results_total`, the
 results with a QoD of 70 or more, and `results_below_qod`, the number below,
-or `not counted`), then `action_executed`, then
+or `not counted`, and `results_left_out` when results were left out), then `action_executed`, then
 `scan_cleanup`.
 
 The egress events, with tool `egress_gateway` or `egress_probe`:
@@ -628,7 +677,10 @@ DFN-CERT notices when their advisories appear. [NOTICE](../NOTICE) lists them.
 - **The family list follows the feed.** A family the feed renames or adds is
   not scanned until the list names it; the report names those families.
 - **Unauthenticated only.** No credentials are given to OpenVAS for the
-  target, so local security checks do not run.
+  target, so local security checks do not run. Its checks can still make a
+  [login attempt](#the-login-attempt) with a dummy account.
+- **No IP forwarding check and no route.** Both describe the egress gateway,
+  not the target, so their results are left out.
 - **gvmd must be reachable on the host.** OP-06D reaches gvmd only through its
   Unix socket; a remote gvmd over TLS or SSH is not supported.
 - **IPv4 only, at most 125 addresses per run.** The stand-in pool holds 126

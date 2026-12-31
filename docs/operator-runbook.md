@@ -35,6 +35,10 @@ says is what the client agreed. Have all of this before you write the engagement
   ranges. It becomes `scope.out_of_scope`.
 - **The cloud provider's testing policy** for any target hosted in a cloud. A signed
   client scope does not override a provider's or another third party's policy.
+- **Notice of OpenVAS's login attempt**, only if you enable OpenVAS (step 3): its checks
+  can try to log in with a fixed dummy account (user `OpenVASVT`) to identify a
+  service such as SSH. Tell the client, and those who watch their logs, that it leaves a
+  failed login there and can trigger an automatic block of your source IP.
 - **Agreement to third-party processing**, only if you plan with the hosted model:
   findings about the client's systems are sent to the model provider (step 3).
 
@@ -373,7 +377,9 @@ config `OP-06D active v<family list version> <short hash>`. It leaves out the fa
 deny service (Brute force attacks, Default Accounts, Denial of Service) and the
 intrusive tier's families, whose checks try to gain access (Buffer overflow, Gain a
 shell remotely, Privilege escalation, Remote file access, Web application abuses). The
-report's Methodology names them. Without
+report's Methodology names them. Its checks guess no credentials, but they can make a
+login attempt with a dummy account to identify a service
+([openvas-tool.md](openvas-tool.md#the-login-attempt)): tell the client first (step 1). Without
 `tool_options.openvas` the plan has no OpenVAS step. With it, the fixed plan adds one
 OpenVAS scan per in-scope address, after nuclei, on the open TCP ports nmap found.
 
@@ -440,6 +446,7 @@ First check the engagement file by eye, against the signed authorization:
 - `out_of_scope` holds the client's whole out-of-scope list.
 - `max_rps`, `destructive`, `name_and_ip`, `planner:` and `interactsh_server` are
   what was agreed.
+- With `tool_options.openvas`, the client knows about OpenVAS's login attempt (step 1).
 - You are on the agreed source IP, `out` is new, empty and yours, and the stop
   contact can reach you.
 
@@ -2669,7 +2676,11 @@ target and tool:
 - openvas: the address, the TCP ports it scanned, the scan config's full name with its
   id and families SHA-256, the alive test, `max_hosts` and `max_checks`, how many
   results with a QoD of 70 or more it kept, and how many below 70 it did not report (or
-  `not counted`). Methodology has an `openvas` heading with the config's name and id,
+  `not counted`); then, when it applies, how many of the results read were left out
+  because they cannot describe the target, and on which ports TLS versions, cipher suites
+  and certificates were checked. Methodology's approach text says that OpenVAS's checks
+  can make a login attempt with the dummy account `OpenVASVT`, and names the host and port
+  when a stored result shows one. Methodology has an `openvas` heading with the config's name and id,
   the left-out families, that safe checks and virtual-host expansion were set when the
   config was created (gvmd does not report them back), the feed versions and the GMP
   version, the load settings and the engagement's pre-approval (`pre-approved by the
@@ -2683,7 +2694,8 @@ target and tool:
   Methodology name the scanned addresses, never their stand-ins.
 
 It then lists what OP-06D does not perform: exploitation, authenticated testing,
-application-logic testing, TLS/SSL configuration review and UDP scanning; and web
+application-logic testing and UDP scanning; TLS/SSL configuration review, unless OpenVAS
+found a TLS service in the run and checked it; and web
 content and directory discovery when no ffuf action completed in the run. Other actions that did not complete or did not run are not
 described there; a line points to the Executive Summary, which lists them. When
 nothing undermines the run, Limitations reads
@@ -2778,6 +2790,9 @@ Look for these in particular:
 - `openvas_may_disrupt`: an OpenVAS scan ran; its checks can exhaust or crash fragile
   services. If the client reports an outage in the window, compare its time with the
   scan's `scan_started` and `scan_finished` entries.
+- `openvas_results_left_out`: OpenVAS gave results that describe the egress gateway and not
+  the target (IP Forwarding Enabled, Traceroute). They are not findings; whether the
+  target forwards IP packets, and the network route to it, were not assessed.
 - `openvas_not_run`: the OpenVAS action did not run: nmap found no open TCP ports on
   the address, `max_rps` is below 10, or the egress gateway refused it (an `egress_`
   code); or the scan never started, with the reason:

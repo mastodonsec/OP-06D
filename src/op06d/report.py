@@ -497,6 +497,37 @@ def _tool_details(run: ReconstructedRun) -> list[ToolDetails]:
     return out
 
 
+_APPROACH = ("Unauthenticated external reconnaissance: automated, read-mostly probing of the "
+             "in-scope assets to identify open services, technologies and common misconfigurations "
+             "or exposures, without attempting to ")
+
+
+def _scan_started(run: ReconstructedRun, tool: str) -> bool:
+    """A long-running tool's scan was started in this run: a stored action says
+    so, or a remote task of it is recorded for an action that is not stored."""
+    recovered = (run.interruption or {}).get("remote_tasks")
+    plugins = {*run.remote_plugins, *(t.get("plugin") for t in recovered or [] if isinstance(t, dict))}
+    return tool in plugins or any(a.tool == tool and a.executed and (a.coverage or {}).get("started") is True
+                                  for a in run.actions)
+
+
+def _approach(run: ReconstructedRun) -> str:
+    """The Methodology's approach. Once a scan of a tool whose own checks can
+    make a login attempt was started (``login_note``), it does not say that
+    nothing tried to authenticate; the plugin says what such an attempt is."""
+    started = [p for p in active_registry().plugins if p.login_note is not None and _scan_started(run, p.name)]
+    if not started:
+        return _APPROACH + "exploit, authenticate against, or change the state of any system."
+    text = (_APPROACH + "exploit or change the state of any system. No credentials were guessed or used to "
+            "gain access.")
+    for p in started:
+        try:
+            text += f" {p.login_note([f for f in run.findings if f.source_tool == p.name])}"
+        except Exception:
+            text += f" {p.name}'s checks can make a login attempt; {NOT_RECORDED}"
+    return text
+
+
 def _lost_tools(run: ReconstructedRun) -> frozenset[str]:
     """Tools that ran at least once and lost the results of every run (no
     executed action with status ok)."""
@@ -766,6 +797,28 @@ NOT_PERFORMED: tuple[str, ...] = (
 NOT_RECORDED = "what this action covered was not recorded."
 
 
+def _counted_findings(run: ReconstructedRun, tool: str) -> list[Any]:
+    """The tool's stored findings, without those collected while their target was degraded."""
+    return [f for f in run.findings if f.source_tool == tool and f.finding_id not in run.degraded_findings]
+
+
+def _assessed(run: ReconstructedRun, a: ActionRow) -> str:
+    """What one action assessed: its plugin's ``coverage_text``, and what its
+    ``coverage_from`` reads from the findings the action stored."""
+    plugin = active_registry().get(a.tool)
+    if plugin is None:
+        return NOT_RECORDED
+    text = plugin.coverage_text(a.coverage)
+    if plugin.coverage_from is not None:
+        try:
+            more = str(plugin.coverage_from([f for f in _counted_findings(run, a.tool)
+                                             if f.action_id == a.action_id]))
+        except Exception:
+            more = ""
+        text += f" {more}" if more else ""
+    return text
+
+
 _STOPPED_BY = {"operator": "stopped by the operator", "error": "stopped after the remote service failed",
                "watchdog": "stopped by the watchdog when the target stopped answering"}
 
@@ -777,9 +830,8 @@ def _partial_text(run: ReconstructedRun, a: ActionRow) -> str:
     coverage = a.coverage or {}
     by = coverage.get("stopped_by")
     why = _deadline_cause(a, run.issues) if by == "deadline" else _STOPPED_BY.get(str(by), "stopped early")
-    plugin = active_registry().get(a.tool)
     try:
-        assessed = plugin.coverage_text(coverage) if plugin is not None else NOT_RECORDED
+        assessed = _assessed(run, a)
     except Exception:
         assessed = NOT_RECORDED
     percent = coverage.get("percent")
@@ -814,8 +866,7 @@ def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> Coverag
             continue
         if not a.executed or (a.status or "ok") != "ok":
             continue
-        plugin = active_registry().get(a.tool)
-        text = plugin.coverage_text(a.coverage) if plugin is not None else NOT_RECORDED
+        text = _assessed(run, a)
         if a.action_id in tripped:
             text = (f"Ran while the target degraded (step {a.iteration}); its findings are listed in the appendix "
                     f"\"Collected while the target was degraded\" and not counted. {text}")
@@ -834,13 +885,20 @@ def _coverage_section(run: ReconstructedRun, gaps: list[CoverageGap]) -> Coverag
 
 def _performed(run: ReconstructedRun) -> set[str]:
     """The ``NOT_PERFORMED`` items a completed action of this run covered
-    (its plugin's ``performs``)."""
+    (its plugin's ``performs``), and those a plugin's stored findings show
+    were covered (``performs_from``)."""
     registry = active_registry()
     out: set[str] = set()
     for a in run.actions:
         plugin = registry.get(a.tool)
         if plugin is not None and a.executed and (a.status or "ok") == "ok":
             out.update(plugin.performs)
+    for plugin in registry.plugins:
+        if plugin.performs_from is not None:
+            try:
+                out.update(plugin.performs_from(_counted_findings(run, plugin.name)))
+            except Exception:
+                continue  # not shown to be covered: it stays under Not performed
     return out
 
 
@@ -1327,12 +1385,7 @@ def build_report(run: ReconstructedRun) -> Report:
     )
 
     methodology = MethodologySection(
-        approach=(
-            "Unauthenticated external reconnaissance: automated, read-mostly probing of the "
-            "in-scope assets to identify open services, technologies and common misconfigurations "
-            "or exposures, without attempting to exploit, authenticate against, or change the state "
-            "of any system."
-        ),
+        approach=_approach(run),
         tools=_tool_display(r.tool_versions, _lost_tools(run), reported),
         guardrail_summary=(
             "Every action was proposed by an automated planner and then passed through a hard "

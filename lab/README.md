@@ -928,18 +928,19 @@ approval prompt, a `remote task ... started` line with its limits, `still runnin
 state and percent every minute, `remote task ... finished`, the `merge` line and the
 summary. The OpenVAS scan of DVWA takes about 5 minutes; the whole run about 10.
 
-The run executes 5 actions. The tools report 34 findings: nmap, httpx, ffuf and nuclei
+The run executes 5 actions. The tools report 32 findings: nmap, httpx, ffuf and nuclei
 give what they give without OpenVAS (`info=18, low=1`: nmap 1, httpx 1, ffuf 15, nuclei
-2, with the HTTP-without-TLS rule raising DVWA's port 80 to Low), and OpenVAS adds 15
-results with a QoD of 70 or more: `critical=1` (Operating System (OS) End of Life
+2, with the HTTP-without-TLS rule raising DVWA's port 80 to Low), and OpenVAS reads 15
+results with a QoD of 70 or more, leaves 2 out (IP Forwarding Enabled and Traceroute,
+which describe the egress gateway) and adds 13: `critical=1` (Operating System (OS) End of Life
 Detection, Debian 9), `low=2` (ICMP Timestamp Reply Information Disclosure; TCP
-Timestamps Information Disclosure) and `info=12`. The report shows 30, and the stream's
-`merge` line reads `34 findings from the tools, reported as 30 (2 merged finding(s),
+Timestamps Information Disclosure) and `info=10`. The report shows 28, and the stream's
+`merge` line reads `32 findings from the tools, reported as 28 (2 merged finding(s),
 finding_merge.json version 3)`. Both merged findings are Info, on `172.31.77.11:80/tcp`:
 `Apache HTTP Server 2.4.25 detected` (OpenVAS's `HTTP Server type and version`, `HTTP
 Server Banner Enumeration` and `Apache HTTP Server Detection Consolidation`) and `PHP
 detected` (nuclei's `php-detect` and `tech-detect` matching `php`, and OpenVAS's `PHP
-Detection Consolidation`). The summary reads `findings by severity: critical=1, info=26,
+Detection Consolidation`). The summary reads `findings by severity: critical=1, info=24,
 low=3`. [PLANTED_VULNS.md](PLANTED_VULNS.md#3c-openvas-opt-in) has the rows.
 
 ### 9i. Read the report
@@ -962,10 +963,14 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   the CERT-Bund and DFN-CERT notices when their advisories appear).
 - **Methodology**'s tools list and Assessment Activity's tool versions line include
   OpenVAS's GMP version and NVT feed version (`openvas_gmp=...`, `openvas_nvt_feed=...`).
+- **Methodology**'s approach says that OpenVAS's checks can make a login attempt with the
+  dummy account `OpenVASVT`. It names no host: DVWA has no SSH service.
 - **Assessment coverage** for openvas ends with `15 result(s) with a QoD of 70 or more;
-  <n> below 70 not reported.`
+  <n> below 70 not reported. 2 of the results read cannot describe the target and were
+  left out (see Limitations & Notes).` `TLS/SSL configuration review` stays under **Not
+  performed**: DVWA has no TLS service.
 - **Findings** has the OpenVAS results, each with its CVSS, QoD, NVT and solution: the
-  Critical OS end-of-life finding (Debian 9), the two timestamp Lows and 12 Info
+  Critical OS end-of-life finding (Debian 9), the two timestamp Lows and 10 Info
   results. OpenVAS's Apache detection results (`Apache HTTP Server Detection
   Consolidation`, and `HTTP Server type and version` and `HTTP Server Banner
   Enumeration` when their banner names Apache) are merged into one `Apache HTTP Server
@@ -984,7 +989,8 @@ The report is in `lab/captures/openvas/` (take ownership first, as in step 7). I
   egress check before RUN NOW (`PASS`, each probe `rejected`) and DVWA's own check
   (`in_scope 172.31.77.11:80 connected`). No finding names a `172.31.78.` address: every
   result is mapped back to DVWA's.
-- **Limitations & Notes** has `openvas_rate_not_capped` and `openvas_may_disrupt`. If the
+- **Limitations & Notes** has `openvas_rate_not_capped`,
+  `openvas_may_disrupt` and `openvas_results_left_out`. If the
   scan did not run, it has `openvas_not_run` with gvmd's answer instead.
 - **Assessment Activity** lists the openvas action with a gate reason that ends with the
   same pre-approval sentence.
