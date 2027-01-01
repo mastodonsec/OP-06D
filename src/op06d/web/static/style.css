@@ -3,8 +3,21 @@
   color-scheme: dark;
   --page: #0f172a; --card: #1f2937; --border: #374151; --accent: #38bdf8; --text: #f3f4f6; --muted: #9ca3af;
   --critical: #ef4444; --high: #f97316; --medium: #eab308; --low: #38bdf8; --info: #9ca3af; --good: #4ade80;
+  --track: #0b1220; --thumb: #7f8ba0; --thumb-hover: #cbd5e1;
 }
 * { box-sizing: border-box; }
+/* Scroll bars: Chromium ignores its own pseudo-elements where the standard properties are set, and only the
+   pseudo-elements give a width and a hover colour. Firefox makes the thumb lighter on hover by itself. */
+@supports selector(::-webkit-scrollbar) {
+  ::-webkit-scrollbar { width: 16px; height: 16px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: var(--track); }
+  ::-webkit-scrollbar-thumb { min-width: 40px; min-height: 40px; border: 2px solid var(--track); border-radius: 8px;
+    background: var(--thumb); }
+  ::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background: var(--thumb-hover); }
+}
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: auto; scrollbar-color: var(--thumb) var(--track); }
+}
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
 a { color: var(--accent); text-decoration: none; }
@@ -171,8 +184,10 @@ tbody tr:hover { background: #263244; }
 .now-facts { display: flex; flex-wrap: wrap; gap: 12px 36px; margin: 0; }
 .now-facts dt { color: var(--muted); font-size: 13px; }
 .now-facts dd { margin: 0; font-weight: 600; }
-.activity { max-height: 320px; margin: 0; padding: 10px 14px; overflow: auto; border: 1px solid var(--border);
-  border-radius: 8px; background: var(--page); list-style: none; font: 13px/1.6 Consolas, "SFMono-Regular", Menlo, monospace; }
+.log { position: relative; }
+.jump { position: absolute; right: 28px; bottom: 12px; border-color: var(--accent); }
+.activity { height: 320px; margin: 0; padding: 10px 14px; overflow: auto; overflow-anchor: none; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--page); list-style: none; font: 13px/21px Consolas, "SFMono-Regular", Menlo, monospace; }
 .activity time { color: var(--muted); }
 .activity .kind { display: inline-block; min-width: 62px; color: var(--accent); }
 

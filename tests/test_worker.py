@@ -686,6 +686,37 @@ def test_a_log_line_is_escaped(tmp_path):
     assert "<script>" not in text and text.count("&lt;script&gt;") >= 5
 
 
+def test_the_activity_is_a_log_that_ends_with_the_newest_line(tmp_path):
+    from op06d.audit import AuditLog
+    from op06d.live import LINES, LiveRun
+    (tmp_path / "audit").mkdir()
+    log = AuditLog(tmp_path / "audit" / "e.audit.jsonl", "e")
+
+    def more(first, last):
+        for n in range(first, last):
+            log.record("gate_decision", tool="nmap", target=IP, parameters={"iteration": n, "run_id": "r"},
+                       allowed=False, reason=f"line-{n}.")
+
+    def shown():
+        live = LiveRun(tmp_path, "e", "r").read()
+        text = web._templates().get_template("now.html").render(now={
+            "run_id": "r", "state": {"state": "running", "engagement": "e"}, "waiting": False, "live": live})
+        return text, [int(n) for n in re.findall(r"line-(\d+)\.", text)]
+    more(0, 5)
+    assert shown()[1] == list(range(5))
+    more(5, LINES + 7)
+    text, lines = shown()
+    assert LINES == 200 and lines == list(range(7, LINES + 7))  # the oldest drop out
+    # What app.js needs: the list, which can have the focus, a key for each line, and the button.
+    assert re.search(r'<div class="log" id="activity-log">\s*<ol [^>]*id="activity" tabindex="0" '
+                     r'aria-label="Latest activity, oldest first">', text)
+    keys = [int(n) for n in re.findall(r'<li data-line="(\d+)">', text)]
+    assert len(keys) == LINES and keys == sorted(set(keys))
+    assert re.search(r'</ol>\s*<button [^>]*id="activity-jump" type="button" hidden>Jump to latest</button>', text)
+    script = (web.HERE / "static" / "app.js").read_text(encoding="utf-8")
+    assert all(f'"{name}"' in script or f'"#{name}"' in script for name in ("now", "activity-log", "activity", "activity-jump"))
+
+
 # --- the AI cannot click ------------------------------------------------------------------------------------
 
 def test_the_chat_cannot_reach_the_control_folder():

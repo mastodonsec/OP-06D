@@ -25,7 +25,7 @@ from op06d.audit import AuditEntry
 
 __all__ = ["LINES", "Live", "LiveRun"]
 
-LINES = 30
+LINES = 200
 READ_S = 1.0
 # Gate entries that are not an action of the plan: the target health probes.
 _PROBE_TOOLS = ("target_health", "watchdog")
@@ -33,7 +33,7 @@ _PROBE_TOOLS = ("target_health", "watchdog")
 
 @dataclass(frozen=True)
 class Live:
-    lines: tuple[ActivityEvent, ...] = ()  # newest first
+    lines: tuple[ActivityEvent, ...] = ()  # oldest first
     action: str | None = None  # the action in progress, in words
     summary: reader.RunSummary | None = None  # the run with its counts
     problem: str | None = None  # why the log could not be read this time
@@ -56,7 +56,7 @@ class LiveRun:
                 self._log()
                 self._counts()
                 self._read_at = time.monotonic()
-            return Live(tuple(reversed(self._lines)), self._action[1] if self._action else None, self._summary,
+            return Live(tuple(self._lines), self._action[1] if self._action else None, self._summary,
                         self._problem)
 
     def _log(self) -> None:
