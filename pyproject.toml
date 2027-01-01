@@ -33,7 +33,7 @@ report-pdf = ["weasyprint"]
 llm-anthropic = ["anthropic>=2.8"]
 # The openvas plugin's GMP client (python-gvm, GPL-3.0-or-later), pinned exactly.
 openvas = ["python-gvm==27.12.0"]
-# op06d web: the read-only web UI.
+# op06d web: the web UI.
 web = ["fastapi>=0.115", "uvicorn>=0.32", "jinja2>=3.1"]
 
 [tool.setuptools.packages.find]

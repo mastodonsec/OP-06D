@@ -1,0 +1,23 @@
+{# The status and the counts of a run. With a ``status_key`` the part fetches itself again. #}
+{% import "macros.html" as ui %}
+{% set totals = run|severity_totals %}
+<div class="run-status" id="run-status"{% if status_key %} hx-get="/run/status?run={{ run.run_id|urlencode }}&amp;shown={{ status_key }}" hx-trigger="every 2s" hx-target="this" hx-select="unset" hx-swap="outerHTML"{% endif %}>
+<section class="card facts">
+  <dl>
+    <div><dt>Status{{ ui.help(help_key("status", run|status_key), "Status", id="status") }}</dt><dd>{{ ui.status(run) }}</dd></div>
+    <div><dt>Started (UTC)</dt><dd>{{ run.started_at|when }}</dd></div>
+    <div><dt>Duration</dt><dd>{{ run|duration }}</dd></div>
+    <div><dt>Planner{{ ui.help("run.planner", "Planner") }}</dt><dd>{{ run.planner or "not recorded" }}</dd></div>
+    {% if run.planner == "llm" %}
+    <div><dt>Provider{{ ui.help("run.provider", "Provider") }}</dt><dd>{{ run.provider or "not recorded" }}</dd></div>
+    <div><dt>Model{{ ui.help("run.model", "Model") }}</dt><dd>{{ run.model or "not recorded" }}</dd></div>
+    <div><dt>Planner ended{{ ui.help(help_key("termination", run.termination), "Planner ended", id="planner-ended") }}</dt><dd>{{ run.termination or "no end recorded" }}</dd></div>
+    {% endif %}
+  </dl>
+</section>
+<section class="cards" aria-label="Counts">
+  {{ ui.card("Findings", run.counts.findings, explain="run.findings") }}
+  {% for name in severities %}{{ ui.card(name|capitalize, totals[name], "sev-line-" ~ name) }}{% endfor %}
+  {{ ui.card("Actions run", run.counts.executed, "", (run.counts.denied + run.counts.declined) ~ " refused or declined", "run.actions") }}
+</section>
+</div>

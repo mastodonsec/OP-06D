@@ -28,13 +28,14 @@ def is_loopback(host: str) -> bool:
     return host == "localhost" if address is None else address.is_loopback
 
 
-def startup_lines(host: str, port: int, code: str) -> list[str]:
+def startup_lines(host: str, port: int, code: str, *, can_run: bool = False) -> list[str]:
     """What the terminal shows. The URL is the one to open on this machine."""
     address = _address(host)
     shown = "127.0.0.1" if address is not None and address.is_unspecified else host
     return [f"op06d web: http://{f'[{shown}]' if ':' in shown else shown}:{port}/",
             f"access code: {code}",
-            "Read-only. The code is for this start only. Ctrl+C stops the server; to copy the code in a Linux "
+            ("Anyone with the code can start, approve and stop runs." if can_run else "Read-only.") +
+            " The code is for this start only. Ctrl+C stops the server; to copy the code in a Linux "
             "terminal, use Ctrl+Shift+C."]
 
 
@@ -66,7 +67,8 @@ def bind_error(host: str, port: int, exc: Exception) -> str:
     return f"error: cannot listen on {host} port {port}: {reason}"
 
 
-def serve(out_dirs: Sequence[str | Path], *, host: str, port: int, console: Console | None = None) -> int:
+def serve(out_dirs: Sequence[str | Path], *, host: str, port: int, console: Console | None = None,
+          control: str | Path | None = None) -> int:
     """Serve until Ctrl+C. The sockets listen before anything is printed, and
     uvicorn gets those same sockets. Exit code 2 when the address cannot be used."""
     import socket
@@ -74,7 +76,7 @@ def serve(out_dirs: Sequence[str | Path], *, host: str, port: int, console: Cons
     import uvicorn
 
     code = secrets.token_urlsafe(24)
-    app = create_app(out_dirs, access_code=code, host=host, console=console)
+    app = create_app(out_dirs, access_code=code, host=host, console=console, control=control)
     sockets: list[socket.socket] = []
     missing: OSError | None = None
     try:
@@ -113,7 +115,8 @@ def serve(out_dirs: Sequence[str | Path], *, host: str, port: int, console: Cons
     for said in (warning(host), chat_warning(console) if console else None):
         if said:
             print(said, file=sys.stderr, flush=True)
-    for line in [*startup_lines(host, port, code), *([chat_line(console)] if console else [])]:
+    for line in [*startup_lines(host, port, code, can_run=control is not None),
+                 *([chat_line(console)] if console else [])]:
         print(line, flush=True)
     # No access log: it would name every run looked at. No proxy headers: nothing in front is trusted.
     running = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, proxy_headers=False,

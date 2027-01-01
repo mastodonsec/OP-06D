@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Engagements{% endblock %}
+{% block on_run %} aria-current="page"{% endblock %}
+{% block heading %}<h1>Engagements</h1><p>Choose an engagement file, read its brief, then run it</p>{% endblock %}
+{% block main %}
+{% if notice %}<div class="notice" role="alert">{{ notice|visible }}</div>{% endif %}
+{% if live %}{% include "live.html" %}{% else %}{% include "stage.html" %}{% endif %}
+{% endblock %}

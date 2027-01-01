@@ -1,0 +1,6 @@
+{# The panel of an active run. Each part fetches itself again. #}
+<section class="card block live" id="live" aria-label="This run now">
+  <h2>This run now{{ ui.help("live.now", "This run now") }}</h2>
+  {% with controls = live.controls %}{% include "controls.html" %}{% endwith %}
+  {% with now = live.now %}{% include "now.html" %}{% endwith %}
+</section>

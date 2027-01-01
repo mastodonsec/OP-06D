@@ -33,14 +33,17 @@ A tool has two parts:
 
 - Plugin modules live in `src/op06d/plugins/`. A module counts as a plugin
   because it lives there; nothing else makes it one.
-- `src/op06d` is otherwise flat, except for `web/`, the read-only web UI. Its
-  modules are ordinary modules, and may import only the read API (`reader.py`),
-  the chat (`console.py`), `report_process.py` and the version from the rest of
-  OP-06D. A subpackage with any other name fails the layout check.
+- `src/op06d` is otherwise flat, except for `web/`, the web UI. Its modules are
+  ordinary modules, and may import only the read API (`reader.py`), the live view
+  of a run (`live.py`), the chat (`console.py`), the control folder's client side
+  (`control.py`), `report_process.py` and the version from the rest of OP-06D. A subpackage with any other name fails the layout check.
 - The web process loads no tool code. `entry.py`, where the `op06d` command
   starts, runs `op06d web` without `cli.py`. A report needs the plugins'
   wording, so `report_process.py` builds it in a child process that runs
   `run_report.py` and gets only the environment variables listed in `tool_env.py`.
+- The web UI starts no run. A click becomes a request in the control folder, and
+  `op06d worker`, another process, calls `run_engagement`. The chat imports neither
+  `control.py` nor the pages with those buttons (`web/runs.py`).
 - The chat reads a run only through `reader.py`, and takes the report's statement on
   default answers from `report_process.py`. It refuses to work in a process
   that holds an output folder's writer lock, which is a process that runs a scan.
@@ -329,7 +332,7 @@ counters, and makes the probe's one TCP connect per request
 | `check_registry_binding` | `REGISTRY` bound anywhere but once at `registry.py`'s module level, `active_registry` anywhere but once at `toolplugin.py`'s, or either rebound on another object (`op06d.registry.REGISTRY = ...`, `setattr`, `vars()[...]`) |
 | `check_tools_module`, `check_toolbox_use`, `check_raw_tool_use` | a tool invoked from anywhere but `GatedToolbox.execute`, or the toolbox used beyond its public surface |
 | `test_the_read_modules_load_no_tool_code_and_build_no_toolbox` | `reader.py` or `evidence_read.py`, the read side frontends use, importing `tools.py`, `orchestrator.py`, the registry or a plugin at any depth; either of them or `run_report.py`, which builds reports with the plugins' wording, naming `GatedToolbox` or a function that builds tools |
-| `test_the_web_ui_reaches_op06d_only_through_the_read_api` | a module in `web/` importing anything of OP-06D but the read API, the chat, `report_process.py` and the version, or a module other than `web_command.py` importing `web/` |
+| `test_the_web_ui_reaches_op06d_only_through_the_read_api` | a module in `web/` importing anything of OP-06D but the read API, `live.py`, the chat, `control.py`, `report_process.py` and the version, or a module other than `web_command.py` importing `web/` |
 | `test_the_web_process_and_the_chat_load_no_tool_code_at_any_depth` | `entry.py`, `web_command.py`, `console.py` or a module in `web/` importing a tool module, the registry, the orchestrator, the gate or a plugin at any depth, or naming `GatedToolbox` |
 | `test_the_chat_reads_a_run_only_through_the_read_api` | `console.py` importing anything of OP-06D but its pinned list: `reader.py`, `report_process.py` for the report's own statement, and the audit, lock, model, redaction and sanitizing modules |
 | `test_the_running_web_process_has_loaded_no_tool_code` | a tool module loaded in a web process that has answered a chat question and shown a report |

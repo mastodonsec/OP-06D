@@ -34,6 +34,17 @@ TEXTS: dict[str, str] = {
                     "answering normally). The report merges duplicates, so its count can be lower.",
     "run.actions": "Actions whose tool ran and finished without an error. \"Refused\" means OP-06D did not allow the "
                    "action, \"declined\" that it needed the operator's approval and did not get it.",
+    # The Engagements page (op06d web --control).
+    "start.targets": "What the engagement file puts in scope. \"not\" marks what it excludes, which always wins.",
+    "start.window": "The authorized time window, from and to. A file can only be started inside it, and nothing runs "
+                    "after its end.",
+    "start.start": "Start checks the file again and shows its run brief. Nothing is sent to a target before RUN NOW.",
+    "start.brief": "Every action this run would take and what the gate would decide, as the run itself worked it out. "
+                   "Each action is checked again when it runs.",
+    "live.now": "What the run is doing. This panel, the status and the counts are refreshed every two seconds. The "
+                "table of findings or actions is not: use Refresh for new ones. It is loaded again once when the run "
+                "ends.",
+    "live.approval": "The gate allows this action, but its risk needs your decision. It runs only if you approve it.",
     # The findings tab.
     "findings.severity": "How serious the finding is: the tool's own rating, or a higher one when a rule of OP-06D's "
                          "severity mapping raised it.",

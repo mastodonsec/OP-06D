@@ -1951,8 +1951,9 @@ class GatedToolbox:
                   f"({approval_text(needs)})")
         parameters: dict[str, Any] = {
             "iteration": iteration, "params": safe, "approval": list(needs), "request_id": request.request_id,
-            "request_digest": request.request_digest, "channel": interrupt.CHANNEL_CLI,
-            "principal": interrupt.os_user()}
+            "request_digest": request.request_digest,
+            **(getattr(self.__approver, "last_origin", None)
+               or {"channel": interrupt.CHANNEL_CLI, "principal": interrupt.os_user()})}
         # A prompting approver keeps the answer as read (after Backspace/Delete): it is said back
         # on the console line and kept here, clipped; None when nothing was answered.
         answer = getattr(self.__approver, "last_answer", _NOT_ASKED)

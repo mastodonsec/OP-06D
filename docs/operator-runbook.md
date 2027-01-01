@@ -1147,7 +1147,9 @@ The audit entry of each prompt (`run_brief`, `approval`, `run_recovered`,
 typed-ahead input was discarded (`typed_ahead_discarded`: true or false; null when
 stdin was not a terminal) and how many times the prompt was asked again (`reasks`).
 `run_brief` and `approval` also record where the answer came from (`channel`: `cli`, for
-the terminal and the command line) and the OS user op06d runs as (`principal`). For a
+the terminal and the command line) and the OS user op06d runs as (`principal`). For an
+answer [from the browser](#run-from-the-browser), `channel` is `web`, `principal` is null,
+and `claimed_channel` and `claimed_principal` hold who the web UI says it is. For a
 prompt with a one-time code, `answer_read` is null, and `code_ok`, `attempts` (the codes
 typed) and `outcome` (`accepted`, `declined`, `empty`, `eof`, `timeout` or `wrong_codes`)
 say how it ended; neither the code nor a wrong one is recorded.
@@ -1595,8 +1597,8 @@ The events, in the order a run writes them:
 | `planner_config` | LLM planner: role, profile name, provider, model, endpoint host, format and limits; never the key or where it is read from |
 | `egress_allowlist_loaded` | OpenVAS in the plan: the addresses loaded on the egress gateway, each with its stand-in (`map`), the list's `sha256` and `expires`; `allowed` false when it was not loaded, with the `error` |
 | `egress_check` | the egress check: once before the run brief (`phase` `brief`) and once per OpenVAS address after RUN NOW (`phase` `in_scope`), with the `verdict` and each probe's `result` |
-| `operator_command` | with `--control`: a request in the control folder was accepted or refused (`allowed`): `request_uuid`, `command`, `outcome`, `channel` `control`, and who the request says it comes from (`claimed_channel`, `claimed_principal`), which op06d does not verify |
-| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only), `channel` and `principal` and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
+| `operator_command` | with `--control`, and for a run [from the browser](#run-from-the-browser): a request in the control folder was accepted or refused (`allowed`): `request_uuid`, `command`, `outcome`, `channel` (`control`, or `web` from the browser), and who the request says it comes from (`claimed_channel`, `claimed_principal`), which op06d does not verify |
+| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now`, `no terminal` or `web`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only), `channel` and `principal` and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
 | `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
 | `gate_decision` | the gate decides an action: `allowed` and `reason`. The target health probes go through the gate too: tool `target_health` for a confirmation probe, `watchdog` for a watchdog round |
 | `pre_approved` | a tool without a packets-per-second cap ran without asking, because the engagement lists it in `intensity.allow_uncapped`: `engagement`, `authorized_by`, `signed_scope_ref`, the target, the `limits` its `max_rps` maps to |
@@ -1616,7 +1618,7 @@ The events, in the order a run writes them:
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
 | `action_interrupted` | a stop ended the action that was running or waiting for approval (a running OpenVAS scan has `scan_stopped` and `action_executed` instead); who stopped it, as in `run_interrupted` |
 | `loop_terminated` | LLM planner: why the loop stopped (`internal_error` when op06d itself failed) |
-| `run_interrupted` | a stop closed the run as `interrupted`: its `channel` and `principal` (`signal` and the OS user op06d runs as, or `control` and null for an outside request, with its `claimed_channel` and `claimed_principal`), the `signal` (null for an outside request) and the time |
+| `run_interrupted` | a stop closed the run as `interrupted`: its `channel` and `principal` (`signal` and the OS user op06d runs as, or `control` (`web` for a run from the browser) and null for an outside request, with its `claimed_channel` and `claimed_principal`), the `signal` (null for an outside request) and the time |
 | `run_failed` | an internal error closed the run as `failed`: the error class and a one-line message |
 | `run_recovered` | `op06d runs --close` closed a run left `running` as `crashed`: how it was confirmed and, for each tool process recorded for the run, whether it was stopped |
 | `remote_tasks_recovered` | `op06d runs --close` on a run that is already closed asked its recorded remote tasks to stop again: `remote_tasks` with each outcome; the run's status stays as it was |
@@ -1710,6 +1712,7 @@ Stop a run in any of these ways:
   container): SIGTERM.
 - **A request from another process**, for a run started with `--control`
   ([below](#letting-another-process-stop-the-run---control)).
+- **Stop** on the run's page, for a run [from the browser](#run-from-the-browser).
 
 A stop at the EXIT / RUN NOW prompt ends the run before any action: the `run_interrupted`
 entry lists every action of the plan as not run. Once the actions have started, op06d
@@ -1793,7 +1796,8 @@ completed report.
 the run to stop. It can never start or approve anything: the run brief and every approval
 then need a one-time code that only the run's own terminal shows
 ([Answering the prompts](#answering-the-prompts)). Without the option there is no folder
-and nothing listens.
+and nothing listens. To start and approve runs without a terminal, use
+[`op06d worker`](#run-from-the-browser) instead.
 
 - `DIR` is created for its owner only, and must be outside `--out`: not the same folder, not
   inside it and not around it. The process that asks must run as the same user.
@@ -1816,10 +1820,12 @@ A request is one JSON object of at most 4096 bytes with exactly these fields:
 ```
 
 The run looks for requests about twice a second. `stop` stops it as Ctrl+C does, and it
-exits with status 130. `grant` is always refused, and so is any other command, a file that
+exits with status 130. `grant`, `run_now`, `exit`, `approve` and `decline` are always
+refused, and so is any other command, a file that
 is not a regular file, and a request with a missing or unknown field or for another run.
-Each request handled gets an `operator_command` entry in the audit log. At most 100 are
-handled per run; the console says so once, and after that only a stop is still accepted.
+Each request handled gets an `operator_command` entry in the audit log. At most 100
+requests that change nothing, such as refused ones, are handled per run; the console says so
+once, and after that only a stop is still accepted.
 
 If the folder becomes unusable, the console says so once; the run goes on and Ctrl+C
 still works.
@@ -2062,6 +2068,62 @@ after it), and that no further traffic is being sent. If you start again within 
 window, use a new working directory and keep the stopped run's `out` as part of the
 record.
 
+### Run from the browser
+
+`op06d worker` runs engagements that the web UI starts, one at a time. The run brief and
+every approval are answered in the browser, without a terminal, code or PIN. The gate, the
+audit log and the report are those of `op06d run`.
+
+On Linux, start both from the image with the compose file
+([container.md](container.md#runs-from-the-browser)). From an install with the `web` extra,
+use two terminals, with the same `--out` and `--control` in both:
+
+```
+op06d worker --engagements engagements --out out --control control
+op06d web --out out --control control
+```
+
+The three folders must be apart from each other. Both commands must run as the same user.
+For an LLM planner, give the worker `--model-profiles FILE --planner-profile NAME`; the page
+then lets you choose the planner for each run.
+
+1. Open the address `op06d web` prints, enter the access code and choose **Engagements**. The page
+   lists the `.yaml` files directly in the engagements folder, with client, targets and
+   window. A file that cannot start now shows why: it is not valid, its window is not open,
+   or it enables OpenVAS, which needs the
+   [host launcher](#the-host-launcher-check).
+2. **Start** reads the file again, and refuses it when it changed after it was listed. The
+   page shows the [run brief](#the-run-brief). Nothing has been sent to the targets.
+3. **RUN NOW** starts the run. **Exit** ends it with status `exited`.
+4. The run's page shows its state, the current action, the latest activity, and the status,
+   duration and counts, refreshed every two seconds. The table of findings or actions does not
+   change during the run: use **Refresh** to load new ones. When the run ends, the page shows
+   its final status, duration and counts and loads the table again once, for the open tab and
+   severity filter.
+5. An action that needs your approval shows a card with the tool, target, parameters, risk
+   and reasons. Every open page shows a banner until it is answered. Choose **Approve** or
+   **Decline**.
+6. **Stop** asks once, then closes the run as `interrupted`, as Ctrl+C does in a terminal.
+
+The brief and each approval wait 10 minutes. Without an answer the run exits, or the action
+is declined. Anyone with the access code can start, approve and stop runs: keep it to
+yourself, and keep the page on 127.0.0.1. The [chat](#ask-about-a-run) cannot do any of it.
+
+SIGINT (Ctrl+C) or SIGTERM ends the worker; an active run is closed as `interrupted` first.
+A run that fails does not end the worker, which takes the next one. If the page says
+`No worker answers`, start the worker with the same control folder.
+
+The web UI and the worker exchange files in the control folder, in the format of
+[the section above](#letting-another-process-stop-the-run---control):
+
+| Folder | What is there |
+|---|---|
+| `worker/` | `state.json` with the listed files, the active run and the last one; `requests/` and `results/`, for the command `start` with the fields `file`, `sha256` and `planner`. `run_id` holds the state's `worker_id`, which is new at each start of the worker |
+| `<run_id>/` | `state.json`; `brief.json`, the brief as the run rendered it; `requests/` and `results/`, for `stop`, and for `run_now`, `exit`, `approve` and `decline` with the fields `request_id` and `digest` of the `pending` request they answer |
+
+An answer with another id or digest than the one waiting is refused, and so is a second answer
+to the same request. Only a run the worker started takes these answers.
+
 ### One run per output folder
 
 Only one op06d process writes to an `out` directory at a time. `op06d run` takes a
@@ -2253,7 +2315,8 @@ one `Host details (nmap)` finding per host. Details are in
 
 ### Look at runs in the browser
 
-`op06d web` shows the runs of one or more `out` folders in the browser. It reads only:
+`op06d web` shows the runs of one or more `out` folders in the browser. Without `--control`
+([Run from the browser](#run-from-the-browser)) it reads only:
 it writes nothing to the folders and takes no lock, so you can keep it open during a run.
 From an install with the `web` extra (`pip install 'op06d[web]'`), on any system:
 
@@ -2292,7 +2355,9 @@ ends every session. Anyone with the code can read all findings in those folders.
   the report merges duplicates, so its count can be lower.
 - **Open report** shows the run's HTML report, built from the evidence store.
 
-The pages do not update by themselves: use **Refresh**.
+The pages do not update by themselves: use **Refresh**. Only with `--control`, the page of a
+run that the worker is running updates its status and counts
+([Run from the browser](#run-from-the-browser)).
 
 A **?** button next to a label explains it: point at it, reach it with Tab, or click or tap it. Esc closes the text.
 

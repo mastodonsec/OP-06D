@@ -1,0 +1,27 @@
+<div class="now" id="now"{% if now.state %} hx-get="/run/now?run={{ now.run_id|urlencode }}" hx-trigger="every 2s" hx-target="this" hx-select="unset" hx-swap="outerHTML"{% endif %}>
+{% if now.state %}
+  {% set live = now.live %}
+  <dl class="now-facts">
+    <div><dt>State</dt><dd>{{ now.state.state|capitalize }}</dd></div>
+    <div><dt>Current action</dt><dd class="wrap">{{ (live and live.action or "none at this moment")|visible }}</dd></div>
+    {% if live and live.summary %}
+    {% set c = live.summary.counts %}
+    <div><dt>Actions</dt><dd>{{ c.executed }} done, {{ c.denied + c.declined }} refused or declined, {{ c.tool_errors }} failed</dd></div>
+    <div><dt>Findings</dt><dd>{{ c.findings }}</dd></div>
+    {% endif %}
+  </dl>
+  {% if not live %}<p class="muted">The run's output folder is not one of this server's --out folders, so its activity cannot be shown.</p>
+  {% else %}
+  {% if live.problem %}<p class="wrong" role="status">The audit log cannot be read now: {{ live.problem|visible }}</p>{% endif %}
+  {# app.js adds the new lines to this list and never replaces it: ``data-line`` tells a line it has. #}
+  <div class="log" id="activity-log">
+  <ol class="activity" id="activity" tabindex="0" aria-label="Latest activity, oldest first">
+    {% for line in live.lines %}
+    <li data-line="{{ line.audit_seq }}"><time>{{ line.ts.strftime("%H:%M:%S") }}</time> <span class="kind">{{ line.kind }}</span> <span class="wrap">{{ line.text|visible }}</span></li>
+    {% endfor %}
+  </ol>
+  <button class="button jump" id="activity-jump" type="button" hidden>Jump to latest</button>
+  </div>
+  {% endif %}
+{% endif %}
+</div>

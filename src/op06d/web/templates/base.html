@@ -16,16 +16,20 @@
   <aside class="sidebar">
     <a class="brand" href="/"><img src="/static/emblem.png" alt="" width="44" height="44"><span>OP-06D</span></a>
     <nav aria-label="Main">
+      {% if can_run %}<a href="/run"{% block on_run %}{% endblock %}>{{ ui.icon("engagements") }}Engagements</a>{% endif %}
+
       <a href="/"{% block on_runs %}{% endblock %}>{{ ui.icon("runs") }}Runs</a>
       {% block subnav %}{% endblock %}
     </nav>
-    <div class="sidebar-foot">Read-only<br>version {{ version }}</div>
+    <div class="sidebar-foot">{{ "Can start runs" if can_run else "Read-only" }}<br>version {{ version }}</div>
   </aside>
   <div class="content">
     <header class="topbar">
       <div>{% block heading %}{% endblock %}</div>
       <div class="topbar-actions">{% block buttons %}{% endblock %}</div>
     </header>
+    {% if can_run %}<div id="banner" hx-get="/run/banner" hx-trigger="load" hx-target="this" hx-select="unset" hx-swap="outerHTML"></div>{% endif %}
+
     <main>{% block main %}{% endblock %}</main>
   </div>
 </div>

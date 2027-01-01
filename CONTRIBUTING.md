@@ -220,10 +220,10 @@ src/op06d/
   approval.py            interactive operator approval prompt (default deny, timeout, one-time codes)
   audit.py               append-only, hash-chained per-engagement audit log; segments, verification and recovery
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
-  cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), web (the read-only web UI), report (re-render a stored run) and audit (verify a log, recover a damaged one)
+  cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), worker (runs started in the web UI), web (the web UI), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   console.py             the chat about a run: its fixed lookups, the two model calls, the provider policy and the chat log; loads no tool code
-  control.py             the control folder (op06d run --control): a stop another process asks for, and the client side
+  control.py             the control folder: a stop another process asks for (op06d run --control), the requests and answers of the web UI (op06d worker), and the client side
   default_answer.py      web services that gave only a default answer: the known default pages and certificates, and the report's statement
   egress.py              the OpenVAS egress gateway's client: loads and clears a run's allowlist, and the egress check
   egress_service.py      the egress gateway and the egress probe (op06d egress-gateway, op06d egress-probe)
@@ -241,6 +241,7 @@ src/op06d/
   launch_checks.py       the checks of op06d preflight and op06d postflight, and postflight's manifest
   launch_info.py         op06d launch-info: the facts about an engagement file and a model profile the host launcher asks for
   limits.py              time-window and rate-cap primitives used by the gate
+  live.py                what an active run is doing, for the web UI: its latest audit entries, current action and counts; loads no tool code
   llm.py                 LLM adapters: the Anthropic format, and the Ollama, llama.cpp and OpenAI-compatible chat formats
   model_profiles.py      loads and checks the operator's model profiles file, and reads the chosen profile's key
   nmap_tool.py           nmap wrapper (argv only, rate-limited, risk-classified, sized host timeouts)
@@ -282,9 +283,10 @@ src/op06d/
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools
-  web/                   the read-only web UI (op06d web): its pages, templates and static files, with a vendored htmx
+  web/                   the web UI (op06d web): its pages, the Engagements page (runs.py, with --control), templates and static files, with a vendored htmx
   web_command.py         op06d web's options, and starting the web UI with or without the chat
   watchdog.py            the target health watchdog: when its rounds during a long action stop the tool
+  worker.py              op06d worker: lists the engagement files and runs what the web UI starts, one at a time
   writer_lock.py         one writer per output folder: the OS file lock on out/op06d.lock
 examples/
   demo_gate.py           the scope-check demo (The gate demo, above)
@@ -298,7 +300,7 @@ scripts/
   generate_nuclei_write_method_exclusions.py   regenerates the write-method list on a template re-pin
   update_docker_requirements.py  regenerates the hash-pinned docker/ requirements from uv.lock
 Dockerfile               the release image (product stage) and the lab scanner (lab stage)
-docker/                  hash-pinned image requirements, generated from uv.lock; openvas-egress.yaml, the egress overlay for Greenbone's compose file
+docker/                  hash-pinned image requirements, generated from uv.lock; openvas-egress.yaml, the egress overlay for Greenbone's compose file; op06d-web.yaml, the worker and the web UI, and op06d-web-chat.yaml, which adds the chat
 .github/
   workflows/             ci, release (build, sign, attest the image), close-external-prs
   dependabot.yml         dependency update configuration

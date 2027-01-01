@@ -3,8 +3,21 @@
   color-scheme: dark;
   --page: #0f172a; --card: #1f2937; --border: #374151; --accent: #38bdf8; --text: #f3f4f6; --muted: #9ca3af;
   --critical: #ef4444; --high: #f97316; --medium: #eab308; --low: #38bdf8; --info: #9ca3af; --good: #4ade80;
+  --track: #0b1220; --thumb: #7f8ba0; --thumb-hover: #cbd5e1;
 }
 * { box-sizing: border-box; }
+/* Scroll bars: Chromium ignores its own pseudo-elements where the standard properties are set, and only the
+   pseudo-elements give a width and a hover colour. Firefox makes the thumb lighter on hover by itself. */
+@supports selector(::-webkit-scrollbar) {
+  ::-webkit-scrollbar { width: 16px; height: 16px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: var(--track); }
+  ::-webkit-scrollbar-thumb { min-width: 40px; min-height: 40px; border: 2px solid var(--track); border-radius: 8px;
+    background: var(--thumb); }
+  ::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background: var(--thumb-hover); }
+}
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: auto; scrollbar-color: var(--thumb) var(--track); }
+}
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
 a { color: var(--accent); text-decoration: none; }
@@ -46,6 +59,7 @@ h1, h2, h3, p { margin: 0; }
 main { display: grid; gap: 20px; padding: 24px 28px 40px; }
 
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
+.run-status { display: grid; gap: 20px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; }
 .count { padding: 14px 18px; border-top: 5px solid var(--tile, var(--border)); }
 .count-label { color: var(--muted); font-size: 13px; }
@@ -149,6 +163,33 @@ tbody tr:hover { background: #263244; }
 .ai-label { margin-bottom: 6px; color: var(--medium); font-size: 13px; font-weight: 600; }
 .answer .pre { padding-left: 12px; border-left: 3px solid var(--medium); }
 .working { color: var(--muted); font-style: italic; }
+
+.block { display: grid; gap: 14px; padding: 16px 20px; }
+.block h2, .block h3 { font-size: 16px; }
+.button:disabled { opacity: .5; cursor: default; }
+.button.danger { border-color: var(--critical); color: #fca5a5; }
+.notice.plain { border-color: var(--border); background: var(--card); }
+.command { display: block; margin-top: 8px; }
+.banner { padding: 12px 28px; background: #7c2d12; border-bottom: 1px solid var(--high); overflow-wrap: anywhere; }
+.banner a { font-weight: 700; text-decoration: underline; }
+.stage, .controls { display: grid; gap: 14px; }
+.start, .decide { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.start select { max-width: 320px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--page); color: var(--text); font: inherit; }
+.brief { max-height: 55vh; margin: 0; padding: 14px 16px; overflow: auto; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask { display: grid; gap: 12px; padding: 16px 18px; border: 2px solid var(--high); border-radius: 10px;
+  background: #18212f; }
+.now { display: grid; gap: 14px; }
+.now-facts { display: flex; flex-wrap: wrap; gap: 12px 36px; margin: 0; }
+.now-facts dt { color: var(--muted); font-size: 13px; }
+.now-facts dd { margin: 0; font-weight: 600; }
+.log { position: relative; }
+.jump { position: absolute; right: 28px; bottom: 12px; border-color: var(--accent); }
+.activity { height: 320px; margin: 0; padding: 10px 14px; overflow: auto; overflow-anchor: none; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--page); list-style: none; font: 13px/21px Consolas, "SFMono-Regular", Menlo, monospace; }
+.activity time { color: var(--muted); }
+.activity .kind { display: inline-block; min-width: 62px; color: var(--accent); }
 
 .login { display: grid; place-items: center; min-height: 100vh; background: linear-gradient(135deg, #111827, #581c87); }
 .login main { justify-items: center; width: min(380px, 92vw); padding: 32px; }

@@ -81,6 +81,7 @@ and SHA-256) is part of the OP-06D package.
 | the profile's key file, for `key: file:...` | read-only, mode 0600 | the path the profile names |
 | one output directory | read-write | `/out` (pass `--out /out`): report, `evidence.db`, `audit/` |
 | the control folder, with `--control` | read-write | `/control` (pass `--control /control`); separate from `/out` |
+| the folder of engagement files, for `op06d worker` | read-only | `/engagements` (pass `--engagements /engagements`) |
 
 Create the output directory before the run, owned by the user the container
 runs as; if Docker creates it, it is owned by root and the run is refused.
@@ -113,7 +114,8 @@ the user the container runs as and with access for that user only (`chmod 700`).
 
 The other container mounts the same folder read-write and runs as the same user; it needs
 no write access to the output directory. The host launcher does not mount a control
-folder and refuses `--control`.
+folder and refuses `--control`. For runs started in the web UI, see
+[Runs from the browser](#runs-from-the-browser).
 
 ## The launch checks
 
@@ -421,7 +423,7 @@ file mounted there is readable by all inside the container and is refused: use
 
 ## The web UI
 
-`op06d web` shows runs, findings and reports in the browser, read-only
+`op06d web` shows runs, findings and reports in the browser, read-only without `--control`
 ([Look at runs in the browser](operator-runbook.md#look-at-runs-in-the-browser)). Mount the
 output folder read-only and publish the port on 127.0.0.1 only. Inside the container it
 has to listen on `0.0.0.0`, so it prints a warning about that address; `-p 127.0.0.1:...`
@@ -463,6 +465,48 @@ Open `http://127.0.0.1:8706/` and enter the access code it prints. For more fold
 each one and repeat `--out`. To use another port on your machine, change only the first
 number: `-p 127.0.0.1:9000:8706`, then open port 9000.
 
+### Runs from the browser
+
+[docker/op06d-web.yaml](../docker/op06d-web.yaml) starts `op06d worker` and `op06d web` from
+one image, on a Linux host
+([Run from the browser](operator-runbook.md#run-from-the-browser)):
+
+| | `worker` | `web` |
+|---|---|---|
+| Network | the host's, with `NET_RAW` and `NET_ADMIN`, as [above](#linux-engagements) | its own, published on `127.0.0.1:8706` only |
+| `engagements/` | read-only | not mounted |
+| `out/` | read-write | read-only |
+| `control/` | read-write | read-write |
+| Capabilities | those two | none, with `no-new-privileges` |
+
+Both run as `OP06D_USER`, and neither has the Docker socket. Save the file in a directory of
+its own. The folders are beside it and must exist, owned by that user:
+
+```bash
+mkdir -p engagements out control && chmod 700 control
+export OP06D_IMAGE=ghcr.io/mastodonsec/op06d@sha256:<digest> OP06D_USER="$(id -u):$(id -g)"
+docker compose -f op06d-web.yaml up -d
+```
+
+Read the access code from the log of the web UI. It is new at each start:
+
+```bash
+docker compose -f op06d-web.yaml logs web
+```
+
+The worker's log, `docker compose -f op06d-web.yaml logs -f worker`, has the lines `op06d run`
+prints. `docker compose -f op06d-web.yaml down` stops both, and closes an active run as
+interrupted first; it has 60 seconds for that.
+
+For the chat, save [docker/op06d-web-chat.yaml](../docker/op06d-web-chat.yaml) too, put
+`model-profiles.yaml` beside it, create `chat-log/`, and name the profile:
+
+```bash
+mkdir -p chat-log
+export OP06D_CONSOLE_PROFILE=claude ANTHROPIC_API_KEY
+docker compose -f op06d-web.yaml -f op06d-web-chat.yaml up -d
+```
+
 ### The chat in the container
 
 For the [chat about a run](operator-runbook.md#ask-about-a-run), add three things to the
@@ -498,7 +542,8 @@ that provider. The run must allow it: `console.allowed_providers` is fixed when 
 starts.
 
 From inside its container, `op06d web` cannot see whether another container still runs a
-scan, so a run recorded as `running` shows as `Running (not confirmed)`.
+scan, so a run recorded as `running` shows as `Running (not confirmed)`. With `--control`, the
+run the worker names as active shows as `Running`.
 
 ## Antivirus detections
 

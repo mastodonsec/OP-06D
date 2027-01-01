@@ -36,6 +36,7 @@ never fails the run.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -44,13 +45,13 @@ import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TextIO
 
 from op06d.audit import AuditEntry, stopped_by
 from op06d.redaction import scrub_text
 from op06d.target_health import probe_text
 
-__all__ = ["ANSWER_CHARS", "clip_answer", "say_answer", "MODES", "ActivityEvent", "ActivityStream", "clean", "format_line", "paint", "use_colour"]
+__all__ = ["ANSWER_CHARS", "clip_answer", "say_answer", "MODES", "ActivityEvent", "ActivityStream", "audit_events", "clean", "format_line", "paint", "use_colour"]
 
 MODES = ("text", "jsonl")
 HEARTBEAT_S = 60.0
@@ -609,3 +610,21 @@ class ActivityStream:
                         "as failed", outcome="failed", colour="red", error=p.get("error"))
         else:
             self._audit(e, "audit", f"{clean(ev, 40)} {reason}".strip())
+
+
+def audit_events(entries: Iterable[AuditEntry]) -> list[ActivityEvent]:
+    """Stored audit entries as the stream words them, for a page that follows the
+    log. An executed action has the entry's own reason: its finding counts are not
+    in the log."""
+    stream = ActivityStream(io.StringIO(), colour=False)
+    for e in entries:
+        stream.run_info = {"engagement": e.engagement}
+        if e.event == "action_executed":
+            p = e.parameters or {}
+            ok = str(e.reason or "").startswith("ok")
+            outcome = clean(str(e.reason or "").split(" risk=")[0].rstrip(":"), FIELD_CHARS)  # without sizes and hashes
+            stream._audit(e, "done" if ok else "error", f"{stream._label(p.get('iteration'))} {clean(e.tool, 40)} "
+                          f"{_target(e.target)}: {outcome}", outcome="executed" if ok else "tool_error")
+        else:
+            stream.on_audit(e)
+    return stream.events

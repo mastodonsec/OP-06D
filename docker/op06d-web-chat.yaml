@@ -1,0 +1,19 @@
+# Adds the chat about a run to the web UI of op06d-web.yaml:
+#
+#   docker compose -f op06d-web.yaml -f op06d-web-chat.yaml up
+#
+# model-profiles.yaml and the folder chat-log/ are beside this file and must exist.
+# OP06D_CONSOLE_PROFILE names the profile that answers. ANTHROPIC_API_KEY is passed on
+# when it is set, for a profile with `key: env:ANTHROPIC_API_KEY`. Only the web UI gets
+# them: the worker and its runs do not.
+
+services:
+  web:
+    command: ["web", "--out", "/out", "--control", "/control", "--host", "0.0.0.0",
+              "--model-profiles", "/model-profiles.yaml", "--chat-log", "/chat-log",
+              "--console-profile", "${OP06D_CONSOLE_PROFILE:?set OP06D_CONSOLE_PROFILE to a profile of model-profiles.yaml}"]
+    environment:
+      - ANTHROPIC_API_KEY
+    volumes:
+      - {type: bind, source: ./model-profiles.yaml, target: /model-profiles.yaml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./chat-log, target: /chat-log, bind: {create_host_path: false}}

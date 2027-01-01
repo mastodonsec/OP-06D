@@ -574,7 +574,7 @@ def test_the_options_come_together_or_not_at_all(tmp_path, capsys, monkeypatch):
     from op06d.cli import main
     from op06d.web import server
     ran = []
-    monkeypatch.setattr(server, "serve", lambda outs, *, host, port, console=None: ran.append(console) or 0)
+    monkeypatch.setattr(server, "serve", lambda outs, *, host, port, console=None, control=None: ran.append(console) or 0)
     profiles, base = str(write_profiles(tmp_path)), ["web", "--out", str(tmp_path / "out")]
     every = ["--model-profiles", profiles, "--console-profile", "p", "--chat-log", str(tmp_path / "log")]
     for cut in (every[:2], every[2:4], every[4:], every[:4], every[2:], [*every[:4], "--chat-log", ""]):

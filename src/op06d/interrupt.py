@@ -69,7 +69,7 @@ from op06d.activity import clean, format_line, paint, use_colour
 from op06d.audit import OUTSIDE_STOP
 
 __all__ = [
-    "CHANNEL_CLI", "CHANNEL_CONTROL", "CHANNEL_SIGNAL", "DEADLINE_STOP_LEAD_S", "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
+    "CHANNEL_CLI", "CHANNEL_CONTROL", "CHANNEL_SIGNAL", "CHANNEL_WEB", "DEADLINE_STOP_LEAD_S", "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
     "active", "blocking", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "os_user", "pause",
     "polled", "stop_requested", "terminate_then_kill", "tracking",
 ]
@@ -87,6 +87,7 @@ _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 CHANNEL_CLI = "cli"  # the run's own terminal or command line
 CHANNEL_SIGNAL = "signal"
 CHANNEL_CONTROL = "control"  # the control folder (op06d.control)
+CHANNEL_WEB = "web"  # the web UI, in a run op06d worker started (op06d.control)
 OUTSIDE_EXIT_CODE = 130
 WAKE_S = 0.25  # the longest wait in an interruptible region between two checks for a stop
 
@@ -257,11 +258,12 @@ class StopController:
         if self._depth:
             raise RunInterrupted(earlier or received)
 
-    def request_outside(self, *, claimed_channel: str = "", claimed_principal: str = "") -> bool:
+    def request_outside(self, *, claimed_channel: str = "", claimed_principal: str = "",
+                        channel: str = CHANNEL_CONTROL) -> bool:
         """A stop asked for by another thread. True when it stops the run, False
         when a stop was already requested (then it changes nothing). Raises
         nothing in the calling thread for the stop itself."""
-        stop = Stop(None, self._clock(), CHANNEL_CONTROL, None, claimed_channel, claimed_principal)
+        stop = Stop(None, self._clock(), channel, None, claimed_channel, claimed_principal)
         with self._lock:
             if self.requested is not None:
                 return False
@@ -271,6 +273,11 @@ class StopController:
         for proc in procs:
             self._stop_process(proc)
         return True
+
+    @property
+    def signalled(self) -> bool:
+        """Whether a signal arrived, also one after an outside stop."""
+        return self._signalled
 
     def check(self) -> None:
         if self.requested is not None:

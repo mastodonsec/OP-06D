@@ -34,9 +34,27 @@
 </div>
 {%- endmacro %}
 
+{# For a link or a form inside a part that fetches itself again: what it answers replaces the page, not the part. #}
+{% macro whole_page() -%}
+hx-target="#app" hx-select="#app" hx-swap="outerHTML"
+{%- endmacro %}
+
+{# One answer to a run brief or an approval. ``click`` is this button's own uuid. #}
+{% macro answer_button(command, label, class, run_id, pending, click) -%}
+<form method="post" action="/run/answer" hx-disabled-elt="find button" {{ whole_page() }}>
+  <input type="hidden" name="click" value="{{ click }}">
+  <input type="hidden" name="run" value="{{ run_id }}">
+  <input type="hidden" name="command" value="{{ command }}">
+  <input type="hidden" name="request_id" value="{{ pending.request_id }}">
+  <input type="hidden" name="digest" value="{{ pending.digest }}">
+  <button class="button {{ class }}" type="submit">{{ label }}</button>
+</form>
+{%- endmacro %}
+
 {% macro icon(name) -%}
 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-{% if name == "runs" %}<path d="M4 6h16M4 12h16M4 18h10"/>
+{% if name == "engagements" %}<rect x="5" y="4.5" width="14" height="16.5" rx="2"/><path d="M9 4.5V3h6v3H9zM8.5 11h7M8.5 15h7"/>
+{% elif name == "runs" %}<path d="M4 6h16M4 12h16M4 18h10"/>
 {% elif name == "findings" %}<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>
 {% elif name == "actions" %}<path d="M4 7l2 2 3-4M4 17l2 2 3-4M13 7h7M13 17h7"/>
 {% elif name == "report" %}<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/>

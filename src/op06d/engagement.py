@@ -8,6 +8,7 @@ there is no partial or "best effort" load.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 import re
@@ -539,13 +540,22 @@ def parse_engagement(text: str, *, read_credentials: bool = True) -> Engagement:
         raise EngagementError(_format_errors(exc)) from None
 
 
-def load_engagement(path: str | Path) -> Engagement:
-    """Load and validate an engagement file from disk."""
+def load_engagement(path: str | Path, *, sha256: str | None = None) -> Engagement:
+    """Load and validate an engagement file from disk. With ``sha256``, what is
+    parsed is what was hashed: a file with another SHA-256 is refused."""
     p = Path(path)
     try:
-        text = p.read_text(encoding="utf-8")
+        if sha256 is None:
+            text = p.read_text(encoding="utf-8")
+        else:
+            raw = p.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != sha256:
+                raise EngagementError(f"{p} changed after it was chosen. Nothing was run")
+            text = raw.decode("utf-8")
     except OSError as exc:
         raise EngagementError(f"cannot read {p}: {exc}") from None
+    except UnicodeDecodeError:
+        raise EngagementError(f"{p} is not UTF-8 text") from None
     return parse_engagement(text)
 
 

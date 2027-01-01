@@ -17,6 +17,7 @@ signed authorization to test.
 - [Prerequisites](#prerequisites)
 - [Install](#install)
 - [Quick start](#quick-start)
+- [Run it from the browser](#run-it-from-the-browser)
 - [Engagement file](#engagement-file)
 - [Limitations](#limitations)
 - [Documentation](#documentation)
@@ -60,7 +61,8 @@ altered by model output or by anything a scanned target says back.
 - **Established tools:** nmap, httpx, ffuf and nuclei, and optionally OpenVAS. ffuf and
   OpenVAS run only in the fixed plan.
 - **Client report:** HTML or PDF, with duplicate findings from several tools merged.
-- **Web UI:** a read-only view of runs, findings, actions and reports in the browser.
+- **Web UI:** runs, findings, actions and reports in the browser. With a worker beside it,
+  you also start, approve, follow and stop runs there.
 - **AI chat about a run:** a model explains the run's own records; it can't start, stop or
   approve anything.
 - **Host launcher:** one Python file that runs the checks before a run, the run, and the
@@ -70,8 +72,9 @@ altered by model output or by anything a scanned target says back.
 
 ![A run's page in the web UI: status and duration, finding counts by severity, and the list of findings from nmap, ffuf and httpx on the lab targets](docs/images/web-ui-run.png)
 
-How to start it:
-[Look at runs in the browser](docs/operator-runbook.md#look-at-runs-in-the-browser).
+To only look at stored runs:
+[Look at runs in the browser](docs/operator-runbook.md#look-at-runs-in-the-browser). To
+start them there too: [Run it from the browser](#run-it-from-the-browser).
 
 ## Architecture
 
@@ -97,6 +100,9 @@ Tool layer (nmap, httpx, ffuf, nuclei)  argv only, no shell; rate-limited; risk-
                                 │
                                 └──────────▶  Web UI and AI chat (read-only)
 ```
+
+With `op06d worker`, the web UI also hands the operator's clicks to the worker, which starts
+the run at the top of this diagram. The chat has no part in that.
 
 Every action passes a single enforcement point, the gate, before any tool runs:
 
@@ -244,6 +250,34 @@ Limitations before you call a target clean.
 - **Try it safely first:** the [lab](lab/README.md) is a sealed Docker network with
   deliberately vulnerable targets.
 
+## Run it from the browser
+
+On Linux, one command starts two containers from the same image: the worker, which runs the
+engagements, and the web UI, on `http://127.0.0.1:8706/` of this machine only.
+
+**1. Prepare a directory.** Save [docker/op06d-web.yaml](docker/op06d-web.yaml) in it, and
+put your engagement files in `engagements/`.
+
+```bash
+mkdir -p engagements out control && chmod 700 control
+export OP06D_IMAGE=ghcr.io/mastodonsec/op06d@sha256:<digest> OP06D_USER="$(id -u):$(id -g)"
+```
+
+**2. Start it, and read the access code.**
+
+```bash
+docker compose -f op06d-web.yaml up -d
+docker compose -f op06d-web.yaml logs web
+```
+
+**3. Run.** Open `http://127.0.0.1:8706/`, enter the code and choose **Engagements**. Start an
+engagement file, read the brief, and click **RUN NOW**. Nothing is sent to a target before
+that click.
+
+`docker compose -f op06d-web.yaml down` stops both; an active run is closed as interrupted.
+The details are in
+[Run from the browser](docs/operator-runbook.md#run-from-the-browser).
+
 ## Engagement file
 
 The engagement file is the authorization boundary: it names the authorized targets, the
@@ -273,8 +307,9 @@ Every field and rule is in [docs/engagement-parser.md](docs/engagement-parser.md
 - Before a live engagement you need a signed, authorized scope, referenced in the
   engagement file.
 - Not supported: exploitation, breach-and-attack simulation, cloud posture auditing,
-  authenticated app testing, and starting or approving a run from the web UI or its chat,
-  which only read.
+  authenticated app testing, and starting, approving or stopping a run from the chat, which
+  only reads.
+- A run with OpenVAS starts only with the host launcher, not from the browser.
 - On Windows and macOS, nmap is limited to TCP connect scans; the report says so.
 
 ## Documentation
