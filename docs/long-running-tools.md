@@ -146,7 +146,7 @@ for a tool process.
 | The deadline stop | the deadline less `stop_lead_seconds` is reached (the deadline is the authorization window end, or the LLM planner's wall-clock end) | `deadline_reached` |
 | The deadline guard | the action's time budget runs out (the backstop) | `deadline_reached` |
 | The target health watchdog | the target stops answering while the scan runs ([orchestrator.md](orchestrator.md#the-watchdog)) | `target_unresponsive` |
-| The operator | Ctrl+C or SIGTERM | `interrupted` |
+| The operator | Ctrl+C, SIGTERM or an outside request ([`--control`](operator-runbook.md#letting-another-process-stop-the-run---control)) | `interrupted` |
 | OP-06D | three status polls in a row fail, or `start` fails | `remote_error` |
 
 After asking for a stop, the toolbox waits up to `stop_lead_seconds` for the
@@ -171,7 +171,8 @@ scan may still be running after the deadline. Then:
 
 On an operator stop the action is recorded with its partial results and the
 run then stops as it does for any tool: the run is closed as `interrupted`,
-and a second Ctrl+C or SIGTERM exits at once.
+and a second Ctrl+C or SIGTERM exits at once (after an outside request, as in
+[Stopping a run](operator-runbook.md#stopping-a-run)).
 
 ### Partial results
 

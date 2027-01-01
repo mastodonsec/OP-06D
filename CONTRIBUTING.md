@@ -217,12 +217,13 @@ Last entry as stored:
 src/op06d/
   __init__.py            package marker
   activity.py            the live activity stream: one console line per audit entry and run event
-  approval.py            interactive operator approval prompt (default deny, timeout)
+  approval.py            interactive operator approval prompt (default deny, timeout, one-time codes)
   audit.py               append-only, hash-chained per-engagement audit log; segments, verification and recovery
   children.py            tool processes: own process group, die with op06d (Linux), recorded per run
   cli.py                 the op06d command: run (engagement to report), plan (the preview), preflight and postflight (the launch checks), launcher and launch-info (the host launcher), runs (list stored runs, close a run left running), web (the read-only web UI), report (re-render a stored run) and audit (verify a log, recover a damaged one)
   closing.py             closes a run on every exit path: severity rules, merged findings, audit log hash, end, report
   console.py             the chat about a run: its fixed lookups, the two model calls, the provider policy and the chat log; loads no tool code
+  control.py             the control folder (op06d run --control): a stop another process asks for, and the client side
   default_answer.py      web services that gave only a default answer: the known default pages and certificates, and the report's statement
   egress.py              the OpenVAS egress gateway's client: loads and clears a run's allowlist, and the egress check
   egress_service.py      the egress gateway and the egress probe (op06d egress-gateway, op06d egress-probe)
@@ -235,7 +236,7 @@ src/op06d/
   gate.py                the single enforcement point (window · scope · rate), one audit entry per decision
   host_launcher.py       the host launcher op06d launcher prints: Docker-side checks, preflight, the run and postflight, from the Docker host; standard library only, never imported by OP-06D
   health_probe.py        the target health probes: one TCP connect, or the watchdog's one HTTP HEAD, sent only after the gate allowed it
-  interrupt.py           SIGINT/SIGTERM handling: stops the tool in flight and closes the run as interrupted
+  interrupt.py           operator stops (SIGINT, SIGTERM, another thread's request): stops the tool in flight and closes the run as interrupted
   launch.py              the launch checks' core: a fixed sequence of checks, PASS / FAIL / INCONCLUSIVE, events and records
   launch_checks.py       the checks of op06d preflight and op06d postflight, and postflight's manifest
   launch_info.py         op06d launch-info: the facts about an engagement file and a model profile the host launcher asks for

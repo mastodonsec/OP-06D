@@ -85,6 +85,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from op06d.audit import OUTSIDE_STOP, stopped_by
 from op06d.default_answer import default_answers, facts_of, limitation_text, no_path_text, summary_text
 from op06d.egress import report_lines as egress_report_lines
 from op06d.evidence import ActionRow, IssueRow, ReconstructedRun
@@ -1066,9 +1067,14 @@ def _skipped_vhost_issues(stored: list[dict[str, Any]]) -> list[IssueView]:
     return issues
 
 
-def _stop_signal_at(stop: dict, fallback_at: str | None) -> tuple[str, str]:
-    return (str(stop.get("signal") or "a signal"),
-            str(stop.get("at") or fallback_at or "an unrecorded time"))
+def _stop_said(stop: dict, fallback_at: str | None) -> tuple[str, str]:
+    """An operator stop as the Executive Summary ("... stopped it") and the
+    Limitations ("The run was stopped by ...") say it, each with its time."""
+    at = str(stop.get("at") or fallback_at or "an unrecorded time")
+    by = stopped_by(stop) or "a signal"
+    if by == OUTSIDE_STOP:
+        return f"{by} stopped it at {at}", f"The run was stopped by {by} at {at}"
+    return f"the operator stopped it ({by}) at {at}", f"The run was stopped by the operator with {by} at {at}"
 
 
 def _stop_issues(stop: dict) -> list[IssueView]:
@@ -1119,11 +1125,11 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
     status = run.run.status
     if status == "interrupted":
         stop = run.interruption or {}
-        signal, at = _stop_signal_at(stop, run.run.ended_at)
-        lead = (f"This run did not finish: the operator stopped it ({signal}) at {at}. The results "
+        stopped_it, was_stopped = _stop_said(stop, run.run.ended_at)
+        lead = (f"This run did not finish: {stopped_it}. The results "
                 "below cover only the actions that finished before the stop.")
         issues = [IssueView(kind="run_interrupted", detail=(
-            f"The run was stopped by the operator with {signal} at {at} and did not finish."))]
+            f"{was_stopped} and did not finish."))]
         return lead, issues + _stop_issues(stop)
     if status == "exited":
         brief = run.interruption or {}
@@ -1155,11 +1161,11 @@ def _not_finished(run: ReconstructedRun) -> tuple[str, list[IssueView]]:
         # What the run had recorded before its process died: an operator stop or an internal failure.
         before = recovered.get("before") if isinstance(recovered.get("before"), dict) else {}
         earlier, issues = "", []
-        if before.get("signal"):
-            signal, stopped_at = _stop_signal_at(before, None)
-            earlier = f"the operator stopped it ({signal}) at {stopped_at}, then "
+        if stopped_by(before):
+            stopped_it, was_stopped = _stop_said(before, None)
+            earlier = f"{stopped_it}, then "
             issues.append(IssueView(kind="run_interrupted", detail=(
-                f"The run was stopped by the operator with {signal} at {stopped_at}; its process died "
+                f"{was_stopped}; its process died "
                 "before it could close the run.")))
             issues.extend(_stop_issues(before))
         elif before.get("failed"):

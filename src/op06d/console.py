@@ -41,10 +41,12 @@ from op06d.audit import (
     EVENT_RUN_INTERRUPTED,
     EVENT_SCAN_STOPPED,
     EVENT_WATCHDOG_STOP,
+    OUTSIDE_STOP,
     AuditEntry,
     AuditError,
     AuditLog,
     segment_name,
+    stopped_by,
 )
 from op06d.llm import FREE_TEXT, LLMError, LLMSettings, ReplyFormat, RetryPolicy, build_llm, check_settings, choice_reply
 from op06d.model_profiles import ProfileError, load_model_profiles
@@ -328,7 +330,10 @@ def _always(detail: reader.RunDetail) -> tuple[Section, ...]:
         for e in entries:
             if e.event in _STOP_EVENTS:
                 where = f": {_one_line(e.tool)} on {_one_line((e.target or '').strip(chr(39)))}" if e.target else ""
-                lines.append(Line(f"{_when(e.ts)}: {_STOP_EVENTS[e.event]}{where}: {_one_line(e.reason or '')}",
+                what = _STOP_EVENTS[e.event]
+                if stopped_by(e.parameters) == OUTSIDE_STOP:
+                    what = what.replace("the operator", OUTSIDE_STOP)
+                lines.append(Line(f"{_when(e.ts)}: {what}{where}: {_one_line(e.reason or '')}",
                                   _entry(e.seq)))
     except reader.ReadError as exc:
         lines.append(Line(f"The audit log could not be read, so stops recorded only there are missing here: "
@@ -393,7 +398,7 @@ def _debrief(detail: reader.RunDetail, arguments: Mapping[str, str]) -> tuple[Se
     missing: list[Line] = []
     outcome = [*_clock(detail), *([Line(f"Planner ended: {_one_line(run.termination)}")] if run.termination else [])]
     for record in _records_of_the_end(detail):
-        why = record.get("message") or record.get("why") or record.get("signal") or record.get("error")
+        why = record.get("message") or record.get("why") or stopped_by(record) or record.get("error")
         if why:
             outcome.append(Line(f"Why it stopped: {_one_line(why)} ({_when(record.get('at'))})"))
         for step in record.get("not_run") or []:

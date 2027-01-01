@@ -232,6 +232,13 @@ def test_with_the_prompt_in_the_read_it_goes_to_the_read_not_to_write():
                                                           ("read", 'not accepted (answer: "x"); again: ')]
 
 
+def test_only_the_last_line_of_a_prompt_goes_to_the_read():
+    term = FakeTerminal(ahead=["y\n"], lines=["y"])
+    ask("one\ntwo\nQ? ", accepted={"y"}, again="again: ", timeout=5,
+        write=lambda s: term.events.append(("show", s)), prompt_in_input=True, source=term)
+    assert term.events == [("discard", "y\n"), ("show", "one\ntwo\n"), ("read", "Q? ")]
+
+
 @pytest.mark.parametrize("lines, outcome", [([""], "empty"), (["  "], "empty"), ([], "timeout")])
 def test_empty_and_timeout_end_the_prompt(lines, outcome):
     asked = ask("? ", accepted={"y"}, again="? ", timeout=5, write=lambda s: None,
@@ -496,13 +503,20 @@ STOP_CHILD = textwrap.dedent("""
 
 
 class Pty:
-    def __init__(self, tmp_path, mode, timeout, code=CHILD, extra=()):
+    def __init__(self, tmp_path, mode, timeout, code=CHILD, extra=(), columns=None):
         import pty
 
         script = tmp_path / "child.py"
         script.write_text(code, encoding="utf-8")
         self.master, slave = pty.openpty()
         env = dict(os.environ, TERM="dumb")
+        if columns is not None:
+            import fcntl
+            import struct
+            import termios
+
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+            env = {k: v for k, v in env.items() if k not in ("COLUMNS", "LINES")} | {"TERM": "xterm"}
         self.proc = subprocess.Popen([sys.executable, str(script), str(ROOT / "src"), mode, str(timeout), *extra],
                                      stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True,
                                      start_new_session=True,
@@ -624,3 +638,61 @@ def test_pty_a_line_sent_in_two_parts_is_read_whole(pty_child):
     time.sleep(0.3)  # several checks pass between the two parts
     child.type("y\n")
     assert 'not accepted (answer: "ny"); A AGAIN? ' in child.until("A AGAIN? ")
+
+
+# The run brief's and an approval's code prompts on an 80-column terminal. ``input`` is wrapped to
+# say, at the end, whether a newline ever reached it.
+CODE_CHILD = textwrap.dedent("""
+    import builtins, sys
+    sys.path.insert(0, sys.argv[1])
+    from op06d import approval, interrupt
+    from op06d.cli import ask_brief_code
+    line_editing = sys.argv[2] == "readline" and approval.enable_line_editing()
+    real, prompts = builtins.input, []
+    def recorded(*prompt):
+        prompts.extend(prompt)
+        return real(*prompt)
+    builtins.input = recorded
+    stop = interrupt.StopController(force_exit=lambda code: None)
+    try:
+        with stop.active(), stop.interruptible():
+            answer = ask_brief_code("1 action(s), plan sha256 0123456789ab", "ab" * 32, timeout=float(sys.argv[3]),
+                                    prompt_in_input=line_editing)
+        print(f"RESULT {answer.answer} attempts={answer.asked.attempts} newline={any(chr(10) in p for p in prompts)} "
+              f"longest={max(map(len, prompts), default=0)} END", flush=True)
+    except interrupt.RunInterrupted:
+        print("STOPPED END", flush=True)
+""")
+
+
+def _code_prompt(pty_child):
+    import fcntl
+    import re
+    import struct
+    import termios
+
+    child = pty_child(timeout=10, code=CODE_CHILD, columns=80)
+    assert struct.unpack("HHHH", fcntl.ioctl(child.master, termios.TIOCGWINSZ, b"\0" * 8))[1] == 80
+    out = child.until("[EXIT]: ")
+    found = re.search(r"digest: abababababab\r\ncode  : ([2-9A-Z]{6})\r\nEXIT / RUN NOW\? ", out)
+    assert found, repr(out)
+    return child, found[1]
+
+
+@posix_only
+def test_pty_the_code_is_shown_unbroken_and_accepted(pty_child):
+    child, code = _code_prompt(pty_child)
+    child.type("WRONG2\n")
+    child.until("wrong code (1 of 3)\r\n")
+    child.until("or exit (Enter EXITs). [EXIT]: ")
+    child.type(code.lower() + "\n")
+    out = child.until(" END")
+    assert "RESULT code attempts=2 newline=False" in out
+    assert int(out.split("longest=")[1].split()[0]) < 80
+
+
+@posix_only
+def test_pty_ctrl_c_at_a_code_prompt_stops(pty_child):
+    child, _ = _code_prompt(pty_child)
+    child.type("\x03")
+    assert "STOPPED END" in child.until(" END")

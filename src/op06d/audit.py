@@ -53,7 +53,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -94,7 +94,7 @@ EVENT_RUN_STARTED = "run_started"
 # The action that was running (or waiting for approval) when the operator
 # stopped the run: it did not finish and its partial output was discarded.
 EVENT_ACTION_INTERRUPTED = "action_interrupted"
-# The operator stopped the run (SIGINT or SIGTERM); the run is closed as interrupted.
+# The operator stopped the run (a signal, or an outside request); the run is closed as interrupted.
 EVENT_RUN_INTERRUPTED = "run_interrupted"
 # An action was stopped at its deadline (the authorization window end, or the
 # LLM planner's wall-clock end); its action_executed entry follows.
@@ -102,6 +102,9 @@ EVENT_DEADLINE_REACHED = "deadline_reached"
 # The operator's answer at the run brief, before any action: RUN NOW (allowed)
 # or EXIT (not allowed), where it came from, and the plan it covered.
 EVENT_RUN_BRIEF = "run_brief"
+# A request another process left in the run's control folder (op06d.control), accepted or
+# refused: the command, its outcome, and who the request claims to come from.
+EVENT_OPERATOR_COMMAND = "operator_command"
 # OP-06D hit an internal error during the run; the run is closed as failed.
 EVENT_RUN_FAILED = "run_failed"
 # ``op06d runs --close``: a run whose process died without closing it is closed
@@ -151,6 +154,19 @@ EVENT_TARGET_SUSPECT = "target_suspect"
 # (before its action_executed), with the rounds that led to it.
 EVENT_WATCHDOG_ROUND = "watchdog_round"
 EVENT_WATCHDOG_STOP = "watchdog_stop"
+
+# What stopped a run that no signal stopped: a request through the control folder.
+OUTSIDE_STOP = "an outside request"
+
+
+def stopped_by(record: Mapping[str, Any]) -> str | None:
+    """What stopped the run, from an operator stop's stored record or audit
+    parameters, as it reads after "stopped by": the signal's name or
+    ``OUTSIDE_STOP``. None when the record is not one of an operator stop."""
+    if record.get("signal"):
+        return str(record["signal"])
+    return OUTSIDE_STOP if record.get("channel") == "control" else None
+
 
 # Kinds of damage, as a refusal and log_recovered name them.
 DAMAGE_TORN = "torn_last_line"

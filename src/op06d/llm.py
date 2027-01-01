@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
+from op06d import interrupt
 from op06d.model_profiles import ModelProfile, ProfileError, read_profile_key, request_url
 from op06d.providers import ANTHROPIC, LOCAL, ProviderError, endpoint_host, parse_ip, private_addresses
 from op06d.redaction import register_secret, scrub_text
@@ -148,6 +149,8 @@ def _with_retries(call: Callable[[], Any], policy: RetryPolicy, what: str) -> An
             if attempt + 1 >= policy.attempts:
                 break
             policy.sleep(policy.delay(attempt, exc.retry_after))
+            if interrupt.stop_requested():
+                break  # the run was stopped while this call was on its own thread: send nothing more
     label = last.label if last is not None else "unknown error"
     raise LLMUnavailable(
         scrub_text(f"{what}: gave up after {policy.attempts} attempts ({label})")

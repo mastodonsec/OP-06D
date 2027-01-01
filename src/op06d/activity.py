@@ -13,6 +13,7 @@ event behind them are console-only and say so (``source: "console"`` in JSONL):
 * the plan line;
 * the run brief (the preview ``op06d run`` shows before the first action);
   in ``text`` mode its lines are printed as they are, without time or kind;
+* a problem with the control folder (``op06d.control``), said once;
 * an approval request (before the prompt; the answer is the ``approval`` entry);
 * an action start (step label, tool, selection, target and pinned IP, risk);
 * a heartbeat every ``heartbeat_s`` while a tool process runs (for a
@@ -45,7 +46,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
 
-from op06d.audit import AuditEntry
+from op06d.audit import AuditEntry, stopped_by
 from op06d.redaction import scrub_text
 from op06d.target_health import probe_text
 
@@ -292,6 +293,10 @@ class ActivityStream:
     def plan(self, text: str) -> None:
         text = clean(text)
         self._console("plan", text[len("plan: "):] if text.startswith("plan: ") else text)
+
+    def control(self, text: str) -> None:
+        """A message about the run's control folder (``op06d.control``)."""
+        self._console("control", clean(text, 400), outcome="warning", colour="red")
 
     def brief(self, lines: Sequence[str]) -> None:
         """The run brief's lines (``op06d.preflight.render_preflight``)."""
@@ -571,12 +576,16 @@ class ActivityStream:
         elif ev == "run_interrupted":
             flight = p.get("in_flight")
             not_run = p.get("not_run") or []
-            text = f"run stopped by {clean(p.get('signal'), 10)}; closing it as interrupted"
+            text = f"run stopped by {clean(stopped_by(p) or 'the operator', 20)}; closing it as interrupted"
             if isinstance(flight, dict):
                 text += f"; stopped: {clean(flight.get('tool'), 40)} {clean(flight.get('target'), 100)}"
             if not_run:
                 text += f"; not run: {len(not_run)} action(s)"
             self._audit(e, "stop", text, outcome="interrupted", colour="red", signal=p.get("signal"))
+        elif ev == "operator_command":
+            accepted = p.get("outcome") == "accepted"
+            self._audit(e, "control", reason, outcome=clean(p.get("outcome"), 20) or None,
+                        colour="magenta" if accepted else "red", command=clean(p.get("command"), 40) or None)
         elif ev == "findings_merged":
             self._audit(e, "merge", reason, outcome="merged", tool_findings=p.get("tool_findings"),
                         reported_findings=p.get("reported_findings"))

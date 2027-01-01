@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Operator stop: SIGINT (Ctrl+C) and SIGTERM (``docker stop``) end a run cleanly.
+"""Operator stop: SIGINT (Ctrl+C), SIGTERM (``docker stop``) and a stop another
+thread asks for (the control folder, ``op06d.control``) end a run cleanly.
 
 ``StopController`` owns both signal handlers while a run is in progress
 (``op06d.cli.run_engagement`` installs it once the run exists). The first
@@ -19,6 +20,17 @@ signal:
 A second signal while the run is shutting down exits the process at once
 (``os._exit``) with 130 (SIGINT) or 143 (SIGTERM), leaving the evidence
 store and the audit log as they are.
+
+``request_outside`` is the entry point for another thread. It sets the same flag
+and stops the same processes, and raises nothing in the calling thread: only the
+main thread raises ``RunInterrupted``. No signal is sent to wake the main thread,
+because none interrupts a blocking socket read on Windows. Instead no
+``interruptible()`` region blocks for longer than ``WAKE_S`` without a check: the
+prompts read in slices (``op06d.approval``), ``pause`` sleeps in slices, and
+``blocking`` runs the model call on a thread of its own, waited for in slices
+(only with ``outside`` set, that is in a run with a control folder). A later
+outside stop is ignored. The first signal after an outside stop does not force an
+exit; the next one does.
 
 ``RunInterrupted`` derives from ``BaseException``, like ``KeyboardInterrupt``,
 so the ``except Exception`` blocks that turn a tool or model failure into an
@@ -42,20 +54,24 @@ first.
 
 from __future__ import annotations
 
+import functools
 import os
 import signal
+import sys
 import threading
+import time
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, ContextManager, Iterator, Protocol
 
-from op06d.activity import format_line, paint, use_colour
+from op06d.activity import clean, format_line, paint, use_colour
+from op06d.audit import OUTSIDE_STOP
 
 __all__ = [
-    "DEADLINE_STOP_LEAD_S", "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
-    "active", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "polled",
-    "terminate_then_kill", "tracking",
+    "CHANNEL_CLI", "CHANNEL_CONTROL", "CHANNEL_SIGNAL", "DEADLINE_STOP_LEAD_S", "EXIT_CODES", "TERMINATE_GRACE_S", "Stop", "RunInterrupted", "StopController", "DeadlineGuard",
+    "active", "blocking", "checkpoint", "deadline_guard", "deadline_reached", "interruptible", "os_user", "pause",
+    "polled", "stop_requested", "terminate_then_kill", "tracking",
 ]
 
 EXIT_CODES = {signal.SIGINT: 130, signal.SIGTERM: 143}
@@ -67,10 +83,33 @@ DEADLINE_STOP_LEAD_S = TERMINATE_GRACE_S
 DEADLINE = "deadline"
 WATCHDOG = "watchdog"
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
+# Where an operator's decision came from, as the audit log records it ("channel").
+CHANNEL_CLI = "cli"  # the run's own terminal or command line
+CHANNEL_SIGNAL = "signal"
+CHANNEL_CONTROL = "control"  # the control folder (op06d.control)
+OUTSIDE_EXIT_CODE = 130
+WAKE_S = 0.25  # the longest wait in an interruptible region between two checks for a stop
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+@functools.lru_cache(maxsize=1)
+def os_user() -> str:
+    """The OS user running this process, or ``uid <n>`` when it has no name.
+    Read from the system, not from the environment, where it can be. Never raises."""
+    name = ""
+    try:
+        if sys.platform == "win32":
+            name = os.getlogin()
+        else:
+            import pwd
+
+            name = pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        pass
+    return clean(name, 64) or ("unknown" if sys.platform == "win32" else f"uid {os.getuid()}")
 
 
 class Process(Protocol):
@@ -83,11 +122,24 @@ class Process(Protocol):
 
 @dataclass(frozen=True)
 class Stop:
-    signum: int
+    """A stop and its origin. ``principal`` is the OS user for a signal, and None
+    for an outside request: what a frontend says of itself is only its claim."""
+    signum: int | None  # None: an outside request
     at: datetime
+    channel: str = CHANNEL_SIGNAL
+    principal: str | None = field(default_factory=os_user)
+    claimed_channel: str | None = None
+    claimed_principal: str | None = None
+
+    @property
+    def outside(self) -> bool:
+        return self.signum is None
 
     @property
     def name(self) -> str:
+        """What stopped the run, as it reads after "stopped by"."""
+        if self.signum is None:
+            return OUTSIDE_STOP
         try:
             return signal.Signals(self.signum).name
         except ValueError:
@@ -95,10 +147,16 @@ class Stop:
 
     @property
     def exit_code(self) -> int:
+        if self.signum is None:
+            return OUTSIDE_EXIT_CODE
         return EXIT_CODES.get(self.signum, 128 + self.signum)
 
     def as_dict(self) -> dict[str, Any]:
-        return {"signal": self.name, "at": self.at.astimezone(timezone.utc).isoformat()}
+        out = {"signal": None if self.outside else self.name, "at": self.at.astimezone(timezone.utc).isoformat(),
+               "channel": self.channel, "principal": self.principal}
+        if self.outside:
+            out.update(claimed_channel=self.claimed_channel, claimed_principal=self.claimed_principal)
+        return out
 
 
 class RunInterrupted(BaseException):
@@ -142,11 +200,17 @@ class StopController:
     ) -> None:
         self.grace = grace
         self.requested: Stop | None = None
+        # Set for a run that another thread may stop: ``blocking`` then waits in slices.
+        self.outside = False
+        self._signalled = False  # a signal arrived after an outside stop: the next one forces the exit
+        # Reentrant: a signal handler can run while the main thread holds it.
+        self._lock = threading.RLock()
         self._force_exit = force_exit
         self._clock = clock
         self._procs: set[Process] = set()
         self._depth = 0
         self._previous: dict[int, Any] = {}
+        os_user()  # looked up now, so the signal handler does not have to
 
     # -- lifecycle -------------------------------------------------------------
     @contextmanager
@@ -173,18 +237,40 @@ class StopController:
     # -- the stop --------------------------------------------------------------
     def request(self, signum: int) -> None:
         """What a signal does (tests call it directly)."""
-        if self.requested is not None:
-            second = Stop(signum, self._clock())
-            _say(second.at, f"second {second.name}: exiting now, leaving the evidence store as it is")
-            self._force_exit(EXIT_CODES.get(signum, 128 + signum))
+        received = Stop(signum, self._clock())
+        with self._lock:
+            earlier = self.requested
+            if earlier is None:
+                self.requested = received
+            force = earlier is not None and (not earlier.outside or self._signalled)
+            self._signalled = True
+            procs = list(self._procs) if earlier is None else []
+        if force:
+            _say(received.at, f"second {received.name}: exiting now, leaving the evidence store as it is")
+            self._force_exit(received.exit_code)
             return
-        self.requested = Stop(signum, self._clock())
-        _say(self.requested.at, f"{self.requested.name} received: stopping the run "
-                                "(press again to exit at once)")
-        for proc in list(self._procs):
+        _say(received.at, f"{received.name} received: "
+                          + ("stopping the run" if earlier is None else "the run is already stopping")
+                          + " (press again to exit at once)")
+        for proc in procs:
             self._stop_process(proc)
         if self._depth:
-            raise RunInterrupted(self.requested)
+            raise RunInterrupted(earlier or received)
+
+    def request_outside(self, *, claimed_channel: str = "", claimed_principal: str = "") -> bool:
+        """A stop asked for by another thread. True when it stops the run, False
+        when a stop was already requested (then it changes nothing). Raises
+        nothing in the calling thread for the stop itself."""
+        stop = Stop(None, self._clock(), CHANNEL_CONTROL, None, claimed_channel, claimed_principal)
+        with self._lock:
+            if self.requested is not None:
+                return False
+            self.requested = stop
+            procs = list(self._procs)
+        _say(stop.at, f"{stop.name} received: stopping the run")
+        for proc in procs:
+            self._stop_process(proc)
+        return True
 
     def check(self) -> None:
         if self.requested is not None:
@@ -213,13 +299,16 @@ class StopController:
 
     @contextmanager
     def tracking(self, proc: Process) -> Iterator[None]:
-        self._procs.add(proc)
+        with self._lock:  # with the flag: a stop either sees this process or is seen here
+            self._procs.add(proc)
+            stopping = self.requested is not None
         try:
-            if self.requested is not None:
+            if stopping:
                 self._stop_process(proc)
             yield
         finally:
-            self._procs.discard(proc)
+            with self._lock:
+                self._procs.discard(proc)
 
     def _stop_process(self, proc: Process) -> None:
         _terminate(proc, self.grace)
@@ -310,6 +399,56 @@ def checkpoint() -> None:
     """Raise ``RunInterrupted`` if a stop was requested."""
     if _active is not None:
         _active.check()
+
+
+def stop_requested() -> bool:
+    """Whether a stop was requested; raises nothing (for code off the main thread)."""
+    return _active is not None and _active.requested is not None
+
+
+def pause(seconds: float) -> None:
+    """``time.sleep`` that an operator stop from any thread ends within ``WAKE_S``
+    in an ``interruptible()`` region (elsewhere it sleeps the whole time)."""
+    controller = _active
+    if controller is None or not controller._depth:
+        time.sleep(seconds)
+        return
+    left = seconds
+    while True:
+        controller.check()
+        time.sleep(max(0.0, min(left, WAKE_S)))
+        left -= WAKE_S
+        if left <= 0:
+            break
+    controller.check()
+
+
+def blocking(call: Callable[[], Any]) -> Any:
+    """``call()``, in an ``interruptible()`` region, for a call that cannot check
+    for a stop itself (a model request). In a run another thread may stop, it runs
+    on a thread of its own and this waits for it in slices: a stop abandons it, and
+    its result is dropped. Otherwise it runs here."""
+    controller = _active
+    if controller is None or not controller.outside:
+        return call()
+    done = threading.Event()
+    out: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            out["value"] = call()
+        except BaseException as exc:
+            out["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=work, name="op06d-blocking-call", daemon=True).start()
+    while not done.wait(WAKE_S):
+        controller.check()
+    controller.check()
+    if "error" in out:
+        raise out["error"]
+    return out["value"]
 
 
 def interruptible() -> ContextManager[None]:
