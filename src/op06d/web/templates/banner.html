@@ -1,0 +1,5 @@
+<div id="banner" hx-get="/run/banner" hx-trigger="every 3s" hx-target="this" hx-select="unset" hx-swap="outerHTML">
+{% if look.asks %}
+<div class="banner" role="alert"><strong>{{ "A run brief" if look.phase == "brief" else "A risky action" }} is waiting for your answer</strong> ({{ look.state.engagement|visible }}). <a href="/run" hx-boost="false">Answer it</a></div>
+{% endif %}
+</div>

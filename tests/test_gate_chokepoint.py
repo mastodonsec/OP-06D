@@ -62,7 +62,9 @@ PLUGIN_PACKAGE = "plugins"
 # The web UI: ordinary modules, under every rule below, that reach OP-06D only through
 # WEB_MAY_IMPORT: the read API, the report (built in another process), the chat and the version.
 WEB_PACKAGE = "web"
-WEB_MAY_IMPORT = frozenset({"op06d.reader", "op06d.report_process", "op06d.console", "op06d.__version__"})
+# The Run page adds the control folder's client side and the live view of a run.
+WEB_MAY_IMPORT = frozenset({"op06d.reader", "op06d.report_process", "op06d.console", "op06d.__version__",
+                            "op06d.control", "op06d.live"})
 CONCRETE_WRAPPER_MODULES = ("nmap_tool", "nuclei_tool")
 CONCRETE_WRAPPER_CLASSES = frozenset({"NmapTool", "NucleiTool"})
 
@@ -1647,7 +1649,7 @@ out, run_id, profiles, log = sys.argv[1:]
 class Model:
     last_usage = None
     def complete(self, system, messages): return "text"
-def serve(outs, *, host, port, console):
+def serve(outs, *, host, port, console, control):
     console._build = lambda settings, reply: Model()
     turn = console.ask("s", outs[0], run_id, "/activity")
     while turn.state != "done": time.sleep(.01)

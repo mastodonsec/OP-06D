@@ -165,7 +165,7 @@ def stopped_by(record: Mapping[str, Any]) -> str | None:
     ``OUTSIDE_STOP``. None when the record is not one of an operator stop."""
     if record.get("signal"):
         return str(record["signal"])
-    return OUTSIDE_STOP if record.get("channel") == "control" else None
+    return OUTSIDE_STOP if record.get("channel") in ("control", "web") else None
 
 
 # Kinds of damage, as a refusal and log_recovered name them.

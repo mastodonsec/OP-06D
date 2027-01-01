@@ -1,0 +1,46 @@
+# OP-06D from the browser, on a Linux Docker host (docs/container.md, "Runs from
+# the browser").
+#
+#   worker  `op06d worker`: holds the tools and runs the engagements. Host network
+#           and NET_RAW + NET_ADMIN, as for `op06d run` on Linux, so nmap sends raw
+#           packets. Reads engagements/, writes out/ and control/.
+#   web     `op06d web`: the pages, on http://127.0.0.1:8706/ of this host only. No
+#           tool runs here and it has no capability. Reads out/, writes control/.
+#
+# Both are the same image and the same user. They share nothing but the folders, and
+# neither has access to Docker.
+#
+# The folders engagements/, out/ and control/ are beside this file and must exist,
+# owned by OP06D_USER. OP06D_IMAGE names the OP-06D image, by digest; OP06D_USER is
+# the user the containers run as, "$(id -u):$(id -g)".
+
+name: op06d-web
+
+services:
+  worker:
+    image: ${OP06D_IMAGE:?set OP06D_IMAGE to the OP-06D image, ghcr.io/mastodonsec/op06d@sha256:<digest>}
+    command: ["worker", "--engagements", "/engagements", "--out", "/out", "--control", "/control"]
+    user: ${OP06D_USER:?set OP06D_USER to "$(id -u):$(id -g)"}
+    network_mode: host
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    stop_grace_period: 60s
+    volumes:
+      - {type: bind, source: ./engagements, target: /engagements, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./out, target: /out, bind: {create_host_path: false}}
+      - {type: bind, source: ./control, target: /control, bind: {create_host_path: false}}
+
+  web:
+    image: ${OP06D_IMAGE:?set OP06D_IMAGE to the OP-06D image, ghcr.io/mastodonsec/op06d@sha256:<digest>}
+    command: ["web", "--out", "/out", "--control", "/control", "--host", "0.0.0.0"]
+    user: ${OP06D_USER:?set OP06D_USER to "$(id -u):$(id -g)"}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8706:8706"
+    volumes:
+      - {type: bind, source: ./out, target: /out, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./control, target: /control, bind: {create_host_path: false}}

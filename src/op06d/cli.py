@@ -40,7 +40,8 @@ never loads this module, and passes every other command to ``main()`` below.
 
 **The control folder.** ``--control DIR`` (``op06d.control``) lets another process
 ask the run to stop. The run brief and every approval then ask for a one-time code
-instead of ``run`` or ``y``.
+instead of ``run`` or ``y``. ``op06d worker`` (``op06d.worker``) calls ``run_engagement``
+for the web UI, which then gives those answers through the same folder.
 
 **Gate is the only door.** Every action here goes through
 ``GatedToolbox.execute`` - never a tool directly. ``--planner fixed`` (the
@@ -92,7 +93,10 @@ from op06d.audit import (
     segment_name,
 )
 from op06d.closing import ClosedRun, close_run
-from op06d.control import STATE_BRIEF, AnnouncingApprover, ControlError, ControlFolder, prepare_control_dir
+from op06d.control import (
+    BRIEF_COMMANDS, RUN_NOW, STATE_BRIEF, AnnouncingApprover, ControlError, ControlFolder, WebApprover, WebRun,
+    prepare_control_dir,
+)
 from op06d.egress import (
     EVENT_EGRESS_ALLOWLIST_CLEARED,
     TOOL_GATEWAY,
@@ -355,19 +359,21 @@ def _planner_settings(eng: Engagement, planner_mode: str,
 
 @dataclass(frozen=True)
 class BriefAnswer:
-    """The answer at the run brief. ``source``: ``prompt``, ``--run-now`` or
+    """The answer at the run brief. ``source``: ``prompt``, ``--run-now``, ``web`` or
     ``no terminal``; ``answer``: ``run``, ``exit``, ``empty`` (Enter), ``eof``,
     ``timeout``, or ``-`` when nothing was asked; with a one-time code ``code``
     (the right one was typed) or ``wrong_codes`` instead of ``run``. ``read``: the answer as read,
     after Backspace/Delete (None when nothing was read). ``asked``: how the
     prompt ended (re-asks, typed-ahead input discarded); None when not asked.
-    ``request``: the ``request_id`` and ``request_digest`` of a prompt with a code."""
+    ``request``: the ``request_id`` and ``request_digest`` of a prompt with a code, or
+    of a question to the web UI. ``origin``: who answered there (``WebAnswer.origin``)."""
     run_now: bool
     source: str
     answer: str
     read: str | None = None
     asked: Asked | CodeAsked | None = None
     request: dict[str, str] = field(default_factory=dict)
+    origin: dict[str, Any] = field(default_factory=dict)
 
     def why(self, timeout: float) -> str:
         """Why the run ended with EXIT, as the audit entry and the report say it."""
@@ -552,6 +558,8 @@ def run_engagement(
     target_health_path: str = DEFAULT_TARGET_HEALTH_PATH,
     egress: EgressGuard | None = None,
     control: str | Path | None = None,
+    web: WebRun | None = None,
+    engagement_sha256: str | None = None,
 ) -> RunSummary:
     """One engagement file to a client report.
 
@@ -596,7 +604,11 @@ def run_engagement(
     the run to stop there, and the run brief and every approval ask for a one-time
     code. It needs a terminal and refuses ``run_now`` and ``non_interactive``
     (``ControlError``, before anything is written). Without it there is no folder
-    and no thread.
+    and no thread. With ``web`` (only ``op06d.worker`` passes it) the run brief and the
+    approvals are answered through that folder instead, and no terminal is needed.
+
+    ``engagement_sha256``: the file must have this SHA-256, or nothing runs
+    (``EngagementError``).
 
     The output directory must be writable (and, with ``require_output_volume``,
     on a mounted volume), or nothing runs (``OutputDirectoryError``).
@@ -620,15 +632,19 @@ def run_engagement(
     is_tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
     is_tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
     control_dir: Path | None = None
+    if web is not None and (control is None or run_now or approver is not None):
+        raise ControlError("a run for the web UI needs the control folder, and its answers come only from there. "
+                           "Nothing was run")
     if control is not None:
-        _check_control(run_now=run_now, non_interactive=non_interactive, terminal=is_tty_in and is_tty_out)
+        if web is None:
+            _check_control(run_now=run_now, non_interactive=non_interactive, terminal=is_tty_in and is_tty_out)
         control_dir = prepare_control_dir(control, out_dir)
     severity_mapping: SeverityMapping = load_severity_mapping(severity_mapping_path)
     merge_rules: MergeRules = load_finding_merge(finding_merge_path)
     out_dir = Path(out_dir)
     if planner_mode == "fixed":
         prepare_output_dir(out_dir, require_volume=require_output_volume)
-    eng = load_engagement(engagement_path)
+    eng = load_engagement(engagement_path, sha256=engagement_sha256)
     health_rules = load_target_health(target_health_path).tightened(
         eng.target_health.values() if eng.target_health is not None else None)
 
@@ -664,7 +680,7 @@ def run_engagement(
         gate = Gate(eng, resolver=resolver or system_resolver, audit_pin=pin)
 
         line_editing = False
-        if is_tty_in and is_tty_out and brief_input is None:
+        if is_tty_in and is_tty_out and brief_input is None and web is None:
             line_editing = enable_line_editing()  # visible Backspace, Delete and cursor keys at both prompts
         hook = approver if approver is not None else _select_approver(
             non_interactive=non_interactive, stdin_isatty=is_tty_in, stdout_isatty=is_tty_out,
@@ -673,7 +689,9 @@ def run_engagement(
         )
         stop = stop_controller or StopController()
         folder: ControlFolder | None = None
-        if control_dir is not None:
+        if web is not None:
+            hook = announcer = WebApprover(approval_timeout)
+        elif control_dir is not None:
             hook = announcer = AnnouncingApprover(hook, approval_timeout)
         # The OpenVAS egress gateway (op06d.egress): loaded and checked before the brief,
         # cleared when the run closes. ``egress`` is a test's guard with fake sockets.
@@ -758,8 +776,11 @@ def run_engagement(
             folder = ControlFolder(
                 control_dir, run_id, engagement=eng.engagement, stop=stop, record=log.record,
                 say=activity.control if activity is not None else (lambda line: print(f"control: {line}",
-                                                                                       file=sys.stderr, flush=True)))
+                                                                                       file=sys.stderr, flush=True)),
+                web=web is not None)
             announcer.control = folder
+            if web is not None:
+                web.started(run_id)
 
         def show(lines: Sequence[str]) -> None:
             """The run brief's lines: stream events with the activity stream (JSON
@@ -773,7 +794,10 @@ def run_engagement(
         def brief_answer(preview: Preflight) -> BriefAnswer:
             """Show the brief and get the answer. The prompt goes to stdout, or to
             stderr in jsonl mode, so stdout stays one JSON object per line."""
-            show(render_preflight(preview, run=True))
+            lines = render_preflight(preview, run=True)
+            show(lines)
+            if web is not None:
+                return web_answer(preview, lines)
             if run_now:
                 return BriefAnswer(True, "--run-now", "-")
             if not (is_tty_in and is_tty_out):
@@ -810,11 +834,24 @@ def run_engagement(
             stop.check()  # a stop wins over the answer
             return answer
 
+        def web_answer(preview: Preflight, lines: Sequence[str]) -> BriefAnswer:
+            """Wait for RUN NOW or EXIT from the web UI, which shows ``lines``."""
+            assert folder is not None
+            request_id = uuid.uuid4().hex
+            digest = _brief_digest(request_id, run_id, preview)
+            folder.show_brief(request_id, digest, lines)
+            show([f"waiting for RUN NOW or Exit in the web UI, for {approval_timeout:.0f}s at most"])
+            with stop.interruptible():
+                given = folder.ask(STATE_BRIEF, {"kind": "run_brief", "request_id": request_id, "digest": digest},
+                                   BRIEF_COMMANDS, approval_timeout)
+            return BriefAnswer(given.command == RUN_NOW, "web", given.command,
+                               request={"request_id": request_id, "request_digest": digest}, origin=given.origin())
+
         def record_brief(answer: BriefAnswer, preview: Preflight) -> dict:
             nonlocal shown_plan
             entry = {"run_id": run_id, "decision": "run_now" if answer.run_now else "exit",
                      "source": answer.source, "answer": answer.answer, "planner": planner_mode,
-                     "channel": CHANNEL_CLI, "principal": os_user(), **answer.request}
+                     "channel": CHANNEL_CLI, "principal": os_user(), **answer.request, **answer.origin}
             if answer.source == "prompt":
                 entry["answer_read"] = clip_answer(answer.read) if answer.read is not None else None
                 if answer.asked is not None:
@@ -2161,6 +2198,25 @@ def build_parser() -> argparse.ArgumentParser:
                         help="with --close: directory for the report (default: the store's directory)")
     runs_p.set_defaults(func=_cmd_runs)
 
+    worker_p = sub.add_parser(
+        "worker", help="run engagements that are started from the web UI",
+        description="Wait for the web UI (op06d web --control) and run one engagement at a time. Each run shows its "
+                    "brief there and waits for RUN NOW; a risky action waits for Approve. Without an answer in "
+                    "10 minutes the run exits, or the action is declined. Needs no terminal. Ctrl+C or SIGTERM "
+                    "stops the active run and ends the worker.")
+    worker_p.add_argument("--engagements", required=True, metavar="DIR",
+                          help="folder with the engagement files the web UI may start: the .yaml files directly in it")
+    worker_p.add_argument("--out", required=True, metavar="DIR",
+                          help="output folder for the reports, the evidence store and the audit logs")
+    worker_p.add_argument("--control", required=True, metavar="DIR",
+                          help="control folder, shared with op06d web --control. Outside --out and --engagements")
+    worker_p.add_argument("--model-profiles", default=None, metavar="FILE",
+                          help="the model profiles file (YAML); with --planner-profile the web UI also offers the llm "
+                               "planner")
+    worker_p.add_argument("--planner-profile", default=None, metavar="NAME",
+                          help="the profile in --model-profiles that plans an llm run")
+    worker_p.set_defaults(func=_cmd_worker)
+
     web_p = sub.add_parser("web", help=web_command.HELP, description=web_command.DESCRIPTION)
     web_command.add_arguments(web_p, tools_loaded=True)
     web_p.set_defaults(func=web_command.run)
@@ -2210,6 +2266,23 @@ def build_parser() -> argparse.ArgumentParser:
     probe_p.set_defaults(func=_cmd_egress_probe)
 
     return parser
+
+
+def _cmd_worker(args: argparse.Namespace) -> int:
+    from op06d.worker import run_worker  # it calls run_engagement, so it imports this module
+    try:
+        baked = load_toolchain()
+        chain = resolve_run_toolchain(baked, template_dir=None, templates_pin=None,
+                                      **{f"{k}_version": None for k in active_registry().version_keys()})
+        llm = None
+        if any(getattr(args, a) is not None for a in _PROFILE_ARGS):
+            llm = _llm_options(argparse.Namespace(**{**dict.fromkeys(_LLM_ONLY_ARGS), **vars(args)}))
+        return run_worker(args.engagements, args.out, args.control, llm=llm, require_output_volume=baked is not None,
+                          template_dir=chain.template_dir, templates_pin=chain.templates_pin,
+                          tool_versions=chain.tool_versions)
+    except (PlannerPolicyError, ToolchainError, OutputDirectoryError, ControlError, WriterLockError) as exc:
+        print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
+        return 2
 
 
 def _cmd_egress_gateway(args: argparse.Namespace) -> int:

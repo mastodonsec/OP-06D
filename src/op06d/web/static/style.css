@@ -150,6 +150,31 @@ tbody tr:hover { background: #263244; }
 .answer .pre { padding-left: 12px; border-left: 3px solid var(--medium); }
 .working { color: var(--muted); font-style: italic; }
 
+.block { display: grid; gap: 14px; padding: 16px 20px; }
+.block h2, .block h3 { font-size: 16px; }
+.button:disabled { opacity: .5; cursor: default; }
+.button.danger { border-color: var(--critical); color: #fca5a5; }
+.notice.plain { border-color: var(--border); background: var(--card); }
+.command { display: block; margin-top: 8px; }
+.banner { padding: 12px 28px; background: #7c2d12; border-bottom: 1px solid var(--high); overflow-wrap: anywhere; }
+.banner a { font-weight: 700; text-decoration: underline; }
+.stage, .controls { display: grid; gap: 14px; }
+.start, .decide { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.start select { max-width: 320px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--page); color: var(--text); font: inherit; }
+.brief { max-height: 55vh; margin: 0; padding: 14px 16px; overflow: auto; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask { display: grid; gap: 12px; padding: 16px 18px; border: 2px solid var(--high); border-radius: 10px;
+  background: #18212f; }
+.now { display: grid; gap: 14px; }
+.now-facts { display: flex; flex-wrap: wrap; gap: 12px 36px; margin: 0; }
+.now-facts dt { color: var(--muted); font-size: 13px; }
+.now-facts dd { margin: 0; font-weight: 600; }
+.activity { max-height: 320px; margin: 0; padding: 10px 14px; overflow: auto; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--page); list-style: none; font: 13px/1.6 Consolas, "SFMono-Regular", Menlo, monospace; }
+.activity time { color: var(--muted); }
+.activity .kind { display: inline-block; min-width: 62px; color: var(--accent); }
+
 .login { display: grid; place-items: center; min-height: 100vh; background: linear-gradient(135deg, #111827, #581c87); }
 .login main { justify-items: center; width: min(380px, 92vw); padding: 32px; }
 .login form { display: grid; gap: 10px; width: 100%; }

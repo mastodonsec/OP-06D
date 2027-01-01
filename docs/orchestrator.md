@@ -36,6 +36,7 @@ traceability, tests with a stub LLM.
 | Concern | Where |
 |---|---|
 | The interactive CLI approval prompt (implements `ApprovalHook`) | `op06d.approval` |
+| The approval from the browser, for a run `op06d worker` started (`WebApprover`, implements `ApprovalHook`) | `op06d.control`, [operator-runbook.md](operator-runbook.md#run-from-the-browser) |
 | Real nmap / httpx / ffuf / nuclei tool wrappers | [nmap-tool.md](nmap-tool.md), [httpx-tool.md](httpx-tool.md), [ffuf-tool.md](ffuf-tool.md), [nuclei-tool.md](nuclei-tool.md) |
 | The production LLM adapters (hosted and local) | `op06d.llm`, [llm-planner.md](llm-planner.md) |
 | Normalizing raw output into findings; evidence store | `op06d.normalize`, `op06d.evidence` |

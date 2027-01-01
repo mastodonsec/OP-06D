@@ -4,8 +4,9 @@
 * Everything needs the session cookie, which the browser gets for the access
   code; only the login page and the static files do not.
 * Every request must name this server in its Host header (DNS rebinding), and
-  the only requests that are not a GET are the login and a chat question,
-  which also needs the session and this server's own Origin.
+  the only requests that are not a GET are the login, a chat question and, with a
+  control folder, the buttons of the Run page (``op06d.web.runs``). All but the
+  login need the session and this server's own Origin.
 * What a run stored is untrusted text: the templates escape all of it, and a
   strict Content-Security-Policy allows no inline script or style. The report
   is served in a sandbox of its own.
@@ -33,7 +34,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from op06d import __version__, console as chat, reader, report_process
+from op06d.control import WorkerClient
 from op06d.web import help as help_texts
+from op06d.web import runs as run_pages
 
 HERE = Path(__file__).resolve().parent
 COOKIE = "op06d_web"
@@ -198,8 +201,9 @@ class Guard:
     """In front of every route: the Host check, the methods, the session, and
     the security headers on every answer."""
 
-    def __init__(self, app: Any, *, hosts: frozenset[str], session: str, chat: bool = False) -> None:
-        self.app, self.hosts, self.session, self.chat = app, hosts, session, chat
+    def __init__(self, app: Any, *, hosts: frozenset[str], session: str, chat: bool = False,
+                 posts: frozenset[str] = frozenset()) -> None:
+        self.app, self.hosts, self.session, self.chat, self.posts = app, hosts, session, chat, posts
 
     def _refusal(self, request: Request) -> Response | None:
         named = request.headers.getlist("host")
@@ -207,13 +211,16 @@ class Guard:
             return Response("Unknown host.\n", 421, media_type="text/plain")
         path, login = request.url.path, request.url.path == "/login"
         question = self.chat and request.method == "POST" and CHAT_PATH.fullmatch(path) is not None
-        if request.method != "GET" and not (login and request.method == "POST") and not question:
+        button = request.method == "POST" and path in self.posts
+        if request.method != "GET" and not (login and request.method == "POST") and not question and not button:
             return Response("Read-only.\n", 405, {"Allow": "GET"}, media_type="text/plain")
         if login or path.startswith("/static/"):
             return None
         if hmac.compare_digest(request.cookies.get(COOKIE, "").encode(), self.session.encode()):
             if question and not from_here(request):
                 return Response("The question came from another site.\n", 403, media_type="text/plain")
+            if button and not from_here(request):
+                return Response("The click came from another site.\n", 403, media_type="text/plain")
             return None
         if request.headers.get("hx-request"):  # htmx follows a redirect inside the page: send the page itself
             return Response(status_code=401, headers={"HX-Redirect": "/login"})
@@ -297,11 +304,13 @@ def _add_chat(app: FastAPI, console: chat.Console, *, session: str, folder: Call
 
 
 def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = "127.0.0.1",
-               console: chat.Console | None = None) -> FastAPI:
+               console: chat.Console | None = None, control: str | Path | None = None) -> FastAPI:
     """The web UI over ``out_dirs``. ``host`` is the address it is served on;
-    ``console`` adds the chat to a run's page."""
+    ``console`` adds the chat to a run's page, and ``control``, the control folder of
+    ``op06d worker``, the Run page. Without it the pages only read."""
     folders = list(dict.fromkeys(str(out) for out in out_dirs))
     env = _templates()
+    env.globals["can_run"] = control is not None
     session = secrets.token_urlsafe(32)
     static = {name: (HERE / "static" / name).read_bytes() for name in STATIC}
     if hashlib.sha256(static[HTMX]).hexdigest() != HTMX_SHA256:
@@ -318,6 +327,20 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
         if not 0 <= number < len(folders):
             raise reader.NotFound("no such output folder")
         return folders[number]
+
+    running = run_pages.RunPages(WorkerClient(control), folders, page, _form) if control is not None else None
+
+    def known_active(run: reader.RunSummary, active: str | None) -> reader.RunSummary:
+        """The run as the worker knows it: in a container the lock alone cannot tell."""
+        return run.model_copy(update={"active": reader.ACTIVE}) if run.active and run.run_id == active else run
+
+    def run_values(number: int, run_id: str) -> tuple[reader.RunDetail, dict[str, Any] | None]:
+        """A run, and its live panel while the worker is running it."""
+        detail = reader.get_run(folder(number), run_id, check_active=True)
+        live = running.panel(run_id) if running is not None else None
+        if live is not None:
+            detail = detail.model_copy(update={"summary": known_active(detail.summary, run_id)})
+        return detail, live
 
     def panel(number: int, run_id: str, notice: str = "", draft: str = "",
               refused: bool = False) -> dict[str, Any] | None:
@@ -377,30 +400,31 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
     def runs_page() -> Response:
         found = reader.list_runs(folders, check_active=True)
         numbers = {out: n for n, out in enumerate(folders)}
-        runs = sorted(found.runs, key=lambda r: r.started_at, reverse=True)
+        active = running.active_run() if running is not None else None
+        runs = sorted((known_active(r, active) for r in found.runs), key=lambda r: r.started_at, reverse=True)
         return page("runs.html", runs=runs, errors=found.errors, numbers=numbers, folders=folders,
                     active=sum(r.active == reader.ACTIVE for r in runs),
                     unconfirmed=sum(r.active == reader.UNCONFIRMED for r in runs), totals=_severity_total(runs))
 
     @app.get("/runs/{number}/{run_id}")
     def findings_page(number: int, run_id: str, severity: str = "") -> Response:
-        detail = reader.get_run(folder(number), run_id, check_active=True)
+        detail, live = run_values(number, run_id)
         findings = [f for f in detail.findings if f.finding_id not in detail.degraded_findings]
         chosen = severity if severity in SEVERITIES else ""
         shown = sorted((f for f in findings if not chosen or severity_of(f.severity) == chosen),
                        key=lambda f: (SEVERITIES.index(severity_of(f.severity)), f.title, target(f)))
         return page("findings.html", number=number, detail=detail, run=detail.summary, tab="findings",
                     findings=shown, chosen=chosen, totals=_severity_total([detail.summary]),
-                    left_out=len(detail.findings) - len(findings),
+                    left_out=len(detail.findings) - len(findings), live=live,
                     chat=panel(number, run_id, refused=refuses(detail)))
 
     @app.get("/runs/{number}/{run_id}/actions")
     def actions_page(number: int, run_id: str) -> Response:
-        detail = reader.get_run(folder(number), run_id, check_active=True)
+        detail, live = run_values(number, run_id)
         decisions = {d.action_id: d for d in detail.gate_decisions}
         return page("actions.html", number=number, detail=detail, run=detail.summary, tab="actions",
                     actions=[(a, decisions[a.action_id]) for a in detail.actions],
-                    totals=_severity_total([detail.summary]),
+                    totals=_severity_total([detail.summary]), live=live,
                     chat=panel(number, run_id, refused=refuses(detail)))
 
     @app.get("/runs/{number}/{run_id}/report")
@@ -412,5 +436,9 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
     if console is not None:
         _add_chat(app, console, session=session, folder=folder, page=page, panel=panel, refuses=refuses)
 
-    app.add_middleware(Guard, hosts=allowed_hosts(host), session=session, chat=console is not None)
+    if running is not None:
+        run_pages.add_run_pages(app, running, page)
+
+    app.add_middleware(Guard, hosts=allowed_hosts(host), session=session, chat=console is not None,
+                       posts=run_pages.POSTS if running is not None else frozenset())
     return app

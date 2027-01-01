@@ -15,6 +15,7 @@
 <a class="button primary" href="{{ base }}/report" target="_blank" rel="noopener" hx-boost="false">{{ ui.icon("report") }}Open report</a>
 {% endblock %}
 {% block main %}
+{% if live %}{% include "live.html" %}{% endif %}
 {% if run.active == "not_active" %}
 <div class="notice" role="status">This run's process is gone and the run was never closed. Close it with
   <code>op06d runs --db {{ detail.out }}/evidence.db --close {{ run.run_id }}</code></div>

@@ -1,0 +1,67 @@
+{# The Run page before a run is active: no worker, the engagement files, or the run brief. #}
+{% import "macros.html" as ui %}
+{% set look = stage.look %}
+{% set worker = stage.worker %}
+<div class="stage" id="stage" hx-get="/run/stage?shown={{ stage.key }}" hx-trigger="every 2s" hx-target="this" hx-select="unset" hx-swap="outerHTML">
+{% if look.phase == "no_worker" %}
+<div class="notice" role="status"><strong>No worker answers.</strong> The worker runs the engagements; this page only asks it to. Start it with the same control folder as this server:
+  <code class="command">{{ stage.command }}</code></div>
+{% elif look.phase == "wait" %}
+<section class="card block"><p class="working" role="status">Please wait: the run is being prepared or closed.</p></section>
+{% elif look.phase == "brief" %}
+{% set pending = look.pending %}
+<section class="card block" aria-label="Run brief">
+  <h2>Run brief{{ ui.help("start.brief", "Run brief") }}</h2>
+  <p>Nothing has been sent to the targets yet. RUN NOW starts exactly this. Without an answer by {{ pending.expires_at|when }} UTC the run exits.</p>
+  <pre class="brief">{% for line in look.brief.lines %}{{ line|visible }}
+{% endfor %}</pre>
+  <p class="muted small mono wrap">digest {{ look.brief.digest }}</p>
+  <div class="decide">
+    {{ ui.answer_button("run_now", "RUN NOW", "primary", look.run_id, pending, stage.click()) }}
+    {{ ui.answer_button("exit", "Exit", "", look.run_id, pending, stage.click()) }}
+  </div>
+</section>
+{% else %}
+{% if stage.last %}
+<div class="notice plain" role="status">Last run: {{ stage.last.file|visible }}:
+  {% if stage.last.error %}it failed: {{ stage.last.error|visible }}{% else %}{{ stage.last.status|replace("_", " ") }}{% endif %}.
+  {% if stage.last_url %}<a href="{{ stage.last_url }}" {{ ui.whole_page() }}>Open it</a>{% endif %}</div>
+{% endif %}
+<section class="card table-card">
+  <h2>Engagement files</h2>
+  {% if worker.engagements %}
+  <div class="scroll"><table>
+    <thead><tr><th>File</th><th>Client</th><th>Targets{{ ui.help("start.targets", "Targets") }}</th><th>Window (UTC){{ ui.help("start.window", "Window") }}</th><th>Start{{ ui.help("start.start", "Start") }}</th></tr></thead>
+    <tbody>
+    {% for e in worker.engagements %}
+    <tr>
+      <td class="wrap"><span class="strong">{{ e.name|visible }}</span>{% if e.engagement %}<div class="muted small">{{ e.engagement|visible }}</div>{% endif %}</td>
+      <td class="wrap">{{ (e.client or "-")|visible }}</td>
+      <td class="mono wrap">{% for t in e.in_scope %}<div>{{ t|visible }}</div>{% endfor %}{% for t in e.out_of_scope %}<div class="muted">not {{ t|visible }}</div>{% endfor %}{% if e.more %}<div class="muted">and {{ e.more }} more in the file</div>{% endif %}</td>
+      <td class="nowrap">{% if e.window %}{{ e.window[0]|when }}<br>{{ e.window[1]|when }}{% else %}-{% endif %}</td>
+      <td class="wrap">
+        {% if e.problem %}<span class="status tone-bad"><span class="dot" aria-hidden="true"></span>Cannot start</span><div class="muted small">{{ e.problem|visible }}</div>
+        {% else %}
+        <form class="start" method="post" action="/run/start" hx-disabled-elt="find button" {{ ui.whole_page() }}>
+          <input type="hidden" name="click" value="{{ stage.click() }}">
+          <input type="hidden" name="file" value="{{ e.name }}">
+          <input type="hidden" name="sha256" value="{{ e.sha256 }}">
+          {% if worker.llm %}
+          <select name="planner" aria-label="Planner for {{ e.name }}">
+            <option value="fixed">fixed planner</option>
+            <option value="llm">llm planner: {{ worker.llm.provider|visible }}, {{ worker.llm.model|visible }}</option>
+          </select>
+          {% else %}<input type="hidden" name="planner" value="fixed">{% endif %}
+          <button class="button primary" type="submit">Start</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="empty">No .yaml file in the worker's engagements folder.</p>{% endif %}
+  {% if worker.omitted %}<p class="hint">{{ worker.omitted }} more .yaml file{{ "" if worker.omitted == 1 else "s" }} not listed: more than 100, or a name with characters that cannot be shown.</p>{% endif %}
+</section>
+{% endif %}
+</div>
