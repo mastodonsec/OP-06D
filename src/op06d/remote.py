@@ -59,7 +59,6 @@ import json
 import math
 import queue
 import threading
-import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -470,7 +469,7 @@ class RemoteRun:
     poll_interval_s: float
     credentials: list[dict[str, str]]  # name, ref, source: never a value
     clock: Callable[[], datetime]
-    sleep: Callable[[float], None] = time.sleep
+    sleep: Callable[[float], None] = interrupt.pause
     record: Callable[[str, dict[str, Any], str], None] = lambda event, parameters, reason: None
     grace: float = interrupt.TERMINATE_GRACE_S
     max_result_rows: int = MAX_RESULT_ROWS

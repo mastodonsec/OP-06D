@@ -1,4 +1,5 @@
 import json
+import signal
 from datetime import timedelta
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import op06d.audit as audit_mod
 from op06d.audit import AuditError, AuditLog, read_log
 from op06d.engagement import Engagement, Intensity, Authorization, load_engagement, parse_engagement
 from op06d.gate import Gate
+from op06d.interrupt import RunInterrupted, StopController
 from op06d.orchestrator import (
     Orchestrator,
     PlannerDone,
@@ -120,10 +122,8 @@ class Rig:
         self.toolbox = GatedToolbox(eng, self.gate, self.log, self.tools, approver=approver,
                                     approval_threshold=threshold)
         self.llm = StubLLM(replies)
-        self.stop_flag = False
         orch_kw.setdefault("now", self.clock.now)
         orch_kw.setdefault("sleep", self.clock.sleep)
-        orch_kw.setdefault("stop", lambda: self.stop_flag)
         self.orch = Orchestrator(eng, self.llm, self.toolbox, self.log, **orch_kw)
 
     def run(self):
@@ -382,27 +382,23 @@ def test_terminates_when_window_not_yet_open(tmp_path):
     assert rig.run().termination is Termination.WINDOW_NOT_OPEN and rig.llm.calls == []
 
 
-def test_terminates_on_operator_stop(tmp_path):
+def test_an_operator_stop_ends_the_loop_as_interrupted(tmp_path):
     rig = Rig(tmp_path, [act(), act(target=IP2)])
-    rig.tools[0].on_run = lambda: setattr(rig, "stop_flag", True)
-    result = rig.run()
-    assert result.termination is Termination.OPERATOR_STOP
+    stop = StopController()
+    rig.tools[0].on_run = lambda: stop.request(signal.SIGINT)
+    with stop.active(), pytest.raises(RunInterrupted) as stopped:
+        rig.run()
+    assert stopped.value.planner_result.termination is Termination.INTERRUPTED
     assert len(rig.llm.calls) == 1 and len(rig.tools[0].calls) == 1
 
 
-def test_operator_stop_before_start_runs_nothing(tmp_path):
+def test_an_operator_stop_before_the_start_runs_nothing(tmp_path):
     rig = Rig(tmp_path, [act()])
-    rig.stop_flag = True
-    assert rig.run().termination is Termination.OPERATOR_STOP
-    assert rig.llm.calls == []
-
-
-def test_broken_stop_switch_means_stop(tmp_path):
-    def boom():
-        raise RuntimeError("x")
-
-    rig = Rig(tmp_path, [act()], stop=boom)
-    assert rig.run().termination is Termination.OPERATOR_STOP
+    stop = StopController()
+    with stop.active(), pytest.raises(RunInterrupted):
+        stop.request(signal.SIGINT)
+        rig.run()
+    assert rig.llm.calls == [] and rig.tools[0].calls == []
 
 
 @pytest.mark.parametrize("bad", ["not json", "[]", '{"type":"nope"}', '{"type":"action","tool":1,"target":"x"}',

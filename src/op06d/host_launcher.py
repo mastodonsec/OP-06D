@@ -103,7 +103,7 @@ RUN_ONLY_OPTIONS = {
 }
 PREFLIGHT_ONLY_OPTIONS = {"--accept-refused": False}
 POSTFLIGHT_ONLY_OPTIONS = {"--run": True}
-# Refused after ``--``: the launcher sets all but the last itself, and the operator answers the run brief.
+# Refused after ``--``: the launcher sets these itself, or the run it starts cannot use them.
 REFUSED_OPTIONS = {
     "--engagement": "give it to the launcher, before --",
     "--model-profiles": "give it to the launcher, before --",
@@ -112,6 +112,7 @@ REFUSED_OPTIONS = {
     "--json": "give it to the launcher, before --",
     "--run-now": "the operator answers EXIT / RUN NOW at the run brief; for an unattended run call op06d run "
                  "yourself",
+    "--control": "the launcher mounts no control folder; to use one, call op06d run yourself",
 }
 
 # --- the Greenbone stack behind the egress gateway (docker/openvas-egress.yaml) ------------

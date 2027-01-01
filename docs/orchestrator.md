@@ -151,7 +151,6 @@ observations are replaced by a one-line elision; the opening message is kept.
 | `window_expired` | now is at or after the window end (see [gate-rate-and-window.md](gate-rate-and-window.md): `[start, end)`) |
 | `window_not_open` | now is before the window start |
 | `window_ending` | less than 60 s are left before the window end for another action |
-| `operator_stop` | the injected `stop()` returns true (or raises) |
 | `max_iterations` | cap reached |
 | `planner_failure` | `max_planner_failures` (default 3) planner steps in a row failed, each from an invalid reply or an unexpected exception in the model call. An `LLMError` does not count: it ends the run at once as `model_failure` or `model_refused` |
 | `gate_unusable` | window/rate config unusable or clock failure |
@@ -163,7 +162,7 @@ observations are replaced by a one-line elision; the opening message is kept.
 | `model_failure` | the adapter raised `LLMError` (non-retryable API error, retries exhausted) |
 | `model_refused` | the adapter raised `LLMRefused` (the model declined the request) |
 | `targets_degraded` | after an action, every in-scope address is quarantined as degraded ([Target health](#target-health)) |
-| `interrupted` | the operator stopped the run with SIGINT or SIGTERM (see below) |
+| `interrupted` | the operator stopped the run with SIGINT, SIGTERM or an outside request (see below) |
 | `internal_error` | any other exception escaped the loop: `loop_terminated` is written (if the audit log still accepts writes) and the exception is re-raised |
 
 `TERMINATION_STATUS` maps every termination to the run status `op06d run` closes
@@ -171,7 +170,11 @@ the run with (`completed`, `incomplete`, `targets_degraded`, `interrupted` or `f
 missing from it is a test failure, never a silent `completed`.
 
 **Operator stop.** While `op06d run` is running, SIGINT and SIGTERM are handled by
-`op06d.interrupt.StopController`. The model call and the rate-limit wait are
+`op06d.interrupt.StopController`. So is a stop another thread asks for
+(`request_outside`, used by the control folder: [operator-runbook.md](operator-runbook.md#letting-another-process-stop-the-run---control)):
+it raises nothing in that thread, and the main thread sees it within a second, because
+every `interruptible()` wait is made in slices of at most 0.25 s, and the model call then
+runs on a thread of its own that a stop abandons. The model call and the rate-limit wait are
 `interruptible()`, so a stop ends them at once; a stop during a tool run terminates
 the tool process, and the toolbox writes `action_interrupted` and discards that
 action's output (a long-running remote tool's action is recorded with its partial
@@ -399,7 +402,6 @@ toolbox = GatedToolbox(eng, gate, log, default_tools(eng),   # builds the regist
                        approval_threshold=Risk.INTRUSIVE)
 
 orch = Orchestrator(eng, my_llm, toolbox, log, max_iterations=25,
-                    stop=operator_stop_event.is_set,
                     on_step=store_step)              # called as each toolbox step finishes
 result = orch.run()
 result.termination   # Termination.OBJECTIVE_MET, ...

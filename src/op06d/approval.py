@@ -47,6 +47,14 @@ exception raised while prompting.
 was asked again, and whether typed-ahead input was discarded (None when stdin
 was not a terminal); the audit entries keep the last two.
 
+**One-time code.** In a run with a control folder (``op06d.control``), the run brief
+and each approval are answered with a code instead of ``run`` or ``y``, so that a grant
+comes from someone who reads this terminal. ``ask_code`` makes one from ``CODE_ALPHABET``
+for each prompt, shows it only in that prompt, and reads through the same loop as
+``ask``. Enter, ``n``, ``no``, ``exit``, EOF, the timeout and ``CODE_ATTEMPTS`` wrong codes
+keep the safe outcome. ``CodeAsked`` says how it ended and holds neither the code nor
+what was typed.
+
 **Line editing.** On a terminal, ``op06d run`` and ``op06d runs --close`` call
 ``enable_line_editing`` before their prompts: Python's ``readline`` module
 (where it imports; not on Windows) then gives ``input()`` visible Backspace,
@@ -65,8 +73,10 @@ characters.
 
 from __future__ import annotations
 
+import hmac
 import os
 import queue
+import secrets
 import select
 import signal
 import sys
@@ -80,11 +90,16 @@ from op06d.activity import ANSWER_CHARS, clean, clip_answer, say_answer
 from op06d.redaction import scrub_text
 from op06d.tools import ApprovalHook, ApprovalRequest
 
-__all__ = ["ANSWER_CHARS", "Asked", "ConsoleApprover", "apply_erase", "ask", "clip_answer",
+__all__ = ["ANSWER_CHARS", "Asked", "CodeAsked", "ConsoleApprover", "apply_erase", "ask", "ask_code", "clip_answer",
            "enable_line_editing", "say_answer"]
 
 APPROVE_ANSWERS = frozenset({"y", "yes", "n", "no"})
 _YES = {"y", "yes"}
+CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # no 0, 1, I, L or O
+CODE_CHARS = 6
+CODE_ATTEMPTS = 3
+CODE_DECLINES = frozenset({"n", "no", "exit"})
+DIGEST_SHOWN = 12  # how much of a request's digest a prompt shows
 _SLICE_S = 0.25  # the longest wait between checks, so a stop or the deadline is seen promptly
 _TICK_S = 0.1  # the same, for a read of a POSIX terminal
 _line_editing: bool | None = None
@@ -152,6 +167,26 @@ class Asked:
     def audit(self) -> dict[str, Any]:
         """The fields an audit entry keeps beside ``answer_read``."""
         return {"typed_ahead_discarded": self.discarded, "reasks": self.reasks}
+
+
+@dataclass(frozen=True)
+class CodeAsked:
+    """How a prompt for a one-time code ended. ``outcome``: ``accepted``,
+    ``declined`` (``n``, ``no`` or ``exit``), ``empty`` (Enter), ``eof``,
+    ``timeout`` or ``wrong_codes``. ``attempts``: how many codes were typed, the
+    right one included. What was typed is not kept."""
+    outcome: str
+    attempts: int = 0
+    discarded: bool | None = None
+
+    @property
+    def code_ok(self) -> bool:
+        return self.outcome == "accepted"
+
+    def audit(self) -> dict[str, Any]:
+        """The fields an audit entry keeps."""
+        return {"code_ok": self.code_ok, "attempts": self.attempts, "outcome": self.outcome,
+                "typed_ahead_discarded": self.discarded}
 
 
 class _TimedOut(Exception):
@@ -385,6 +420,36 @@ def _source(input_fn: Callable[..., str] | None, write: Callable[[str], None]) -
     return _FunctionSource.of(input_fn)
 
 
+class _Prompt:
+    """One prompt's reads, all within one deadline: what every prompt of op06d
+    shares (typed-ahead input discarded, a stop wins, the erase keys applied)."""
+
+    def __init__(self, timeout: float, write: Callable[[str], None], input_fn: Callable[..., str] | None,
+                 prompt_in_input: bool, source: Any) -> None:
+        self._src = source if source is not None else _source(input_fn, write)
+        self._write = write
+        self._in_input = prompt_in_input
+        self.deadline = time.monotonic() + float(timeout)
+        self.discarded: bool | None = None
+
+    def read(self, shown: str) -> tuple[str | None, str]:
+        """Show ``shown`` and read one answer: ``(answer, "line")``, or
+        ``(None, "eof" or "timeout")``."""
+        asked_at = time.monotonic()
+        found = self._src.discard()
+        if found is not None:
+            self.discarded = bool(self.discarded) or found
+        if self._in_input:
+            line, how = self._src.read(shown, asked_at, self.deadline)
+        else:
+            self._write(shown)
+            line, how = self._src.read(None, asked_at, self.deadline)
+        interrupt.checkpoint()  # a stop wins over the answer, EOF and the timeout
+        if how != "line" or line is None:
+            return None, how if how in ("eof", "timeout") else "eof"
+        return apply_erase(line), "line"
+
+
 def ask(text: str, *, accepted: Collection[str], again: str, timeout: float,
         write: Callable[[str], None], input_fn: Callable[..., str] | None = None,
         prompt_in_input: bool = False, source: Any = None) -> Asked:
@@ -396,35 +461,63 @@ def ask(text: str, *, accepted: Collection[str], again: str, timeout: float,
     to the read instead (``input(prompt)``, so ``readline`` knows where the answer
     starts). ``input_fn`` None reads stdin; ``source`` is a test's stand-in."""
     words = {a.lower() for a in accepted}
-    src = source if source is not None else _source(input_fn, write)
-    deadline = time.monotonic() + float(timeout)
-    discarded: bool | None = None
+    prompt = _Prompt(timeout, write, input_fn, prompt_in_input, source)
     reasks = 0
     last: str | None = None  # the last answer read, kept when a re-asked prompt then times out
     shown = text
     while True:
-        asked_at = time.monotonic()
-        found = src.discard()
-        if found is not None:
-            discarded = bool(discarded) or found
-        if prompt_in_input:
-            line, how = src.read(shown, asked_at, deadline)
-        else:
-            write(shown)
-            line, how = src.read(None, asked_at, deadline)
-        interrupt.checkpoint()  # a stop wins over the answer, EOF and the timeout
-        if how != "line" or line is None:
-            return Asked(how if how in ("eof", "timeout") else "eof", last, reasks, discarded)
-        line = last = apply_erase(line)
+        line, how = prompt.read(shown)
+        if line is None:
+            return Asked(how, last, reasks, prompt.discarded)
+        last = line
         word = line.strip().lower()
         if not word:
-            return Asked("empty", line, reasks, discarded)
+            return Asked("empty", line, reasks, prompt.discarded)
         if word in words:
-            return Asked("accepted", line, reasks, discarded)
-        if time.monotonic() >= deadline:
-            return Asked("timeout", line, reasks, discarded)
+            return Asked("accepted", line, reasks, prompt.discarded)
+        if time.monotonic() >= prompt.deadline:
+            return Asked("timeout", line, reasks, prompt.discarded)
         reasks += 1
         shown = f"not accepted{say_answer(line)}; {again}"
+
+
+def _new_code() -> str:
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_CHARS))
+
+
+def ask_code(text: Callable[[str], str], *, again: str, timeout: float, write: Callable[[str], None],
+             input_fn: Callable[..., str] | None = None, prompt_in_input: bool = False,
+             source: Any = None) -> CodeAsked:
+    """Ask for a new one-time code, shown in ``text(code)``, until it is typed (in
+    any case), the prompt is declined, or ``timeout`` seconds have passed in all.
+    The code ends with this call. ``again`` follows the line that says a code was
+    wrong. A failure to show or read the prompt is no answer. The other
+    arguments are those of ``ask``."""
+    code = _new_code()
+    attempts = 0
+    prompt: _Prompt | None = None
+    try:
+        prompt = _Prompt(timeout, write, input_fn, prompt_in_input, source)
+        shown = text(code)
+        while True:
+            line, how = prompt.read(shown)
+            if line is None:
+                return CodeAsked(how, attempts, prompt.discarded)
+            word = line.strip()
+            if not word:
+                return CodeAsked("empty", attempts, prompt.discarded)
+            if word.lower() in CODE_DECLINES:
+                return CodeAsked("declined", attempts, prompt.discarded)
+            attempts += 1
+            if hmac.compare_digest(word.upper().encode("utf-8", "replace"), code.encode("ascii")):
+                return CodeAsked("accepted", attempts, prompt.discarded)
+            if attempts >= CODE_ATTEMPTS:
+                return CodeAsked("wrong_codes", attempts, prompt.discarded)
+            if time.monotonic() >= prompt.deadline:
+                return CodeAsked("timeout", attempts, prompt.discarded)
+            shown = f"wrong code ({attempts} of {CODE_ATTEMPTS}); {again}"
+    except Exception:  # not raised on: an error could carry the prompt's text, and with it the code
+        return CodeAsked("eof", attempts, prompt.discarded if prompt is not None else None)
 
 
 _ERASE = ("\b", "\x7f")  # Backspace (^H) and Delete (^?)
@@ -453,16 +546,26 @@ class ConsoleApprover(ApprovalHook):
         timeout: float = 120.0,
         input_fn: Callable[[], str] | None = None,
         print_fn: Callable[[str], None] = print,
+        code: bool = False,
     ) -> None:
+        """``code``: ask for a one-time code instead of y or n. ``last_answer``
+        then stays None, and ``last_asked`` is a ``CodeAsked``."""
         self._timeout = float(timeout)
         self._input = input_fn  # None: stdin (a terminal, when this approver is chosen)
         self._print = print_fn
+        self._code = code
         self.last_answer: str | None = None  # the last answer as read; None for no answer
-        self.last_asked: Asked | None = None  # how the last prompt ended
+        self.last_asked: Asked | CodeAsked | None = None  # how the last prompt ended
 
     def approve(self, request: ApprovalRequest) -> bool:
         self.last_answer = None
         self.last_asked = None
+        if self._code:
+            by_code = ask_code(lambda code: self._render_code(request, code),
+                               again="type the code shown above to approve (n or Enter denies): ",
+                               timeout=self._timeout, write=self._print, input_fn=self._input)
+            self.last_asked = by_code
+            return by_code.code_ok
         try:
             asked = ask(self._render(request), accepted=APPROVE_ANSWERS,
                         again="answer y or n (Enter denies). Approve? [y/N]: ",
@@ -474,6 +577,16 @@ class ConsoleApprover(ApprovalHook):
         return asked.word in _YES
 
     def _render(self, request: ApprovalRequest) -> str:
+        return (self._describe(request)
+                + f"Approve? [y/N] (y or n; times out after {self._timeout:.0f}s and denies): ")
+
+    def _render_code(self, request: ApprovalRequest, code: str) -> str:
+        return (self._describe(request)
+                + f"digest    : {request.request_digest[:DIGEST_SHOWN]}\n"
+                f"code      : {code}\n"
+                f"Approve? Type the code (n or Enter denies; times out after {self._timeout:.0f}s and denies): ")
+
+    def _describe(self, request: ApprovalRequest) -> str:
         # request.parameters is already redacted by GatedToolbox before this
         # is ever called - never a raw secret reaches this prompt. The target
         # and the reason can come from a model: no escape sequence or control
@@ -487,5 +600,4 @@ class ConsoleApprover(ApprovalHook):
             f"risk      : {request.risk.name}\n"
             f"asked for : {clean('; '.join(request.approval_reasons), 400) or '-'}\n"
             f"reason    : {clean(scrub_text(str(request.reason or '')), 400)}\n"
-            f"Approve? [y/N] (y or n; times out after {self._timeout:.0f}s and denies): "
         )

@@ -90,7 +90,6 @@ class Termination(str, Enum):
     OBJECTIVE_MET = "objective_met"
     WINDOW_EXPIRED = "window_expired"
     WINDOW_NOT_OPEN = "window_not_open"
-    OPERATOR_STOP = "operator_stop"
     MAX_ITERATIONS = "max_iterations"
     PLANNER_FAILURE = "planner_failure"
     GATE_UNUSABLE = "gate_unusable"
@@ -101,7 +100,7 @@ class Termination(str, Enum):
     MAX_COST = "max_cost"
     MODEL_FAILURE = "model_failure"
     MODEL_REFUSED = "model_refused"
-    INTERRUPTED = "interrupted"  # the operator stopped the run (SIGINT/SIGTERM)
+    INTERRUPTED = "interrupted"  # the operator stopped the run (a signal or an outside request)
     WINDOW_ENDING = "window_ending"  # too little time left in the window for another action
     INTERNAL_ERROR = "internal_error"  # an exception escaped the loop (OP-06D's own failure)
     TARGETS_DEGRADED = "targets_degraded"  # every in-scope address was quarantined as degraded
@@ -116,7 +115,6 @@ TERMINATION_STATUS: dict[Termination, str] = {
     Termination.MAX_WALL_CLOCK: STATUS_COMPLETED,
     Termination.MAX_TOKENS: STATUS_COMPLETED,
     Termination.MAX_COST: STATUS_COMPLETED,
-    Termination.OPERATOR_STOP: STATUS_COMPLETED,
     Termination.WINDOW_EXPIRED: STATUS_INCOMPLETE,
     Termination.WINDOW_NOT_OPEN: STATUS_INCOMPLETE,
     Termination.WINDOW_ENDING: STATUS_INCOMPLETE,
@@ -400,8 +398,7 @@ class Orchestrator:
         max_planner_failures: int = 3,
         max_context_chars: int = 200_000,
         now: Callable[[], datetime] = _utcnow,
-        sleep: Callable[[float], None] = time.sleep,
-        stop: Callable[[], bool] = lambda: False,
+        sleep: Callable[[float], None] = interrupt.pause,
         limits: RunLimits | None = None,
         context_budget_chars: int | None = None,
         max_observation_chars: int | None = None,
@@ -421,7 +418,6 @@ class Orchestrator:
         self._max_context = max_context_chars
         self._now = now
         self._sleep = sleep
-        self._stop = stop
         self.system_prompt = build_system_prompt(
             engagement, toolbox.describe(), max_iterations
         )
@@ -454,12 +450,6 @@ class Orchestrator:
             return Termination.WINDOW_EXPIRED if now >= window[1] else Termination.WINDOW_NOT_OPEN
         except Exception:
             return Termination.GATE_UNUSABLE
-
-    def _stopped(self) -> bool:
-        try:
-            return bool(self._stop())
-        except Exception:
-            return True  # a broken stop switch must not mean "keep going"
 
     def _opening(self) -> str:
         return (
@@ -618,8 +608,6 @@ class Orchestrator:
 
         for n in range(1, self._max_iterations + 1):
             interrupt.checkpoint()
-            if self._stopped():
-                return self._end(Termination.OPERATOR_STOP, steps, n - 1)
             closed = self._window_state()
             if closed:
                 return self._end(closed, steps, n - 1)
@@ -638,7 +626,8 @@ class Orchestrator:
             self._begun = n
             try:
                 with interrupt.interruptible():  # an operator stop abandons the request at once
-                    reply = self._llm.complete(self.system_prompt, [dict(m) for m in messages])
+                    reply = interrupt.blocking(
+                        lambda: self._llm.complete(self.system_prompt, [dict(m) for m in messages]))
             except LLMError as exc:
                 steps.append(Step(n, "llm_error"))
                 self._account_failed_call()
@@ -783,8 +772,6 @@ class Orchestrator:
             wait = result.decision.retry_after or 1.0
             with interrupt.interruptible():
                 self._sleep(max(0.0, min(wait, 60.0)))
-            if self._stopped():
-                return Termination.OPERATOR_STOP
             closed = self._window_state()
             if closed:
                 return closed

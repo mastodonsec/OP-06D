@@ -63,7 +63,7 @@ TEXTS: dict[str, str] = {
                          "or the audit log.",
     "status.targets_degraded": "Every address in scope was put off limits because it did not answer normally, which "
                                "ended the run.",
-    "status.interrupted": "The operator stopped the run. What was stored before the stop is kept.",
+    "status.interrupted": "The operator stopped the run, in its terminal or with an outside request. What was stored before the stop is kept.",
     "status.exited": "The run ended at the run brief, without RUN NOW. No action ran.",
     "status.refused": "The LLM planner's settings could not be used, so the run was closed before its first action.",
     "status.failed": "OP-06D hit an internal error and closed the run itself. What was stored before the error is kept.",
@@ -74,6 +74,7 @@ TEXTS: dict[str, str] = {
     "termination.window_expired": "The end of the engagement's time window was reached.",
     "termination.window_not_open": "The engagement's time window had not started yet.",
     "termination.window_ending": "Too little of the engagement's time window was left for another action.",
+    # Only in runs stored by versions that ended the planner this way.
     "termination.operator_stop": "A stop was requested between two steps, and the planner ended there.",
     "termination.max_iterations": "The run's limit on planner steps was reached.",
     "termination.max_actions": "The run's limit on actions was reached.",
@@ -87,7 +88,7 @@ TEXTS: dict[str, str] = {
     "termination.audit_failure": "An audit log entry could not be written, so nothing more was allowed to run.",
     "termination.model_failure": "The request to the model failed, and trying again did not help or was not possible.",
     "termination.model_refused": "The model declined to answer the request.",
-    "termination.interrupted": "The operator stopped the run.",
+    "termination.interrupted": "The operator stopped the run, in its terminal or with an outside request.",
     "termination.internal_error": "OP-06D itself failed while the planner was working.",
     "termination.targets_degraded": "Every address in scope was put off limits because it did not answer normally.",
     # The finding types.

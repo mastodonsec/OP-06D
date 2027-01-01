@@ -257,7 +257,7 @@ def test_every_help_key_used_exists_and_every_key_is_used():
 def test_every_value_the_code_can_store_has_a_text():
     statuses = {v for k, v in vars(evidence_read).items() if k.startswith("STATUS_")}
     for group, known in {
-        "status": statuses | {reader.NOT_ACTIVE, reader.UNCONFIRMED}, "termination": {t.value for t in Termination} | {"none"},
+        "status": statuses | {reader.NOT_ACTIVE, reader.UNCONFIRMED}, "termination": {t.value for t in Termination} | {"none", "operator_stop"},  # operator_stop: in old stores only
         "type": {c.value for c in Category}, "risk": {r.name.lower() for r in Risk}, "outcome": {o.value for o in Outcome},
     }.items():
         assert {value for value, _ in help_texts.values(group)} == known, group

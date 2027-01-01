@@ -325,13 +325,13 @@ evidence store and the report, and the HTML report is still produced.
 | `model_refused` | the model declined the request (`stop_reason: refusal`). Not retried. |
 | `planner_failure` | 3 planner steps in a row failed, each from an invalid reply or an unexpected exception in the model call. An `LLMError` does not count: it ends the run at once as `model_failure` or `model_refused`. |
 | `targets_degraded` | every in-scope address was quarantined as degraded during the run; the run is closed as `targets_degraded` ([orchestrator.md](orchestrator.md#target-health)) |
-| `interrupted` | the operator stopped the run (Ctrl+C or `docker stop`); the run is closed as `interrupted` and the report says no further actions were proposed ([Stopping a run](operator-runbook.md#stopping-a-run)) |
-| `window_expired`, `window_not_open`, `operator_stop`, `gate_unusable`, `audit_failure` | as in [orchestrator.md](orchestrator.md) |
+| `interrupted` | the operator stopped the run (Ctrl+C, `docker stop` or an outside request); the run is closed as `interrupted` and the report says no further actions were proposed ([Stopping a run](operator-runbook.md#stopping-a-run)) |
+| `window_expired`, `window_not_open`, `gate_unusable`, `audit_failure` | as in [orchestrator.md](orchestrator.md) |
 | `internal_error` | op06d itself failed during the loop (for example the evidence store could not be written); the run is closed as `failed` |
 
 The run's status follows its termination: `completed` for `objective_met`, the run
-limits (`max_iterations`, `max_actions`, `max_wall_clock`, `max_tokens`, `max_cost`) and
-`operator_stop`; `incomplete` for `window_expired`, `window_not_open`, `window_ending`,
+limits (`max_iterations`, `max_actions`, `max_wall_clock`, `max_tokens`, `max_cost`);
+`incomplete` for `window_expired`, `window_not_open`, `window_ending`,
 `model_failure`, `model_refused`, `planner_failure`, `gate_unusable` and
 `audit_failure`; `targets_degraded` for `targets_degraded`; `interrupted` for
 `interrupted`; `failed` for `internal_error`. `completed`, `incomplete` and

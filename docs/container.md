@@ -80,6 +80,7 @@ and SHA-256) is part of the OP-06D package.
 | the model profiles file, with `--planner-profile` | read-only | `/work/model-profiles.yaml` (pass `--model-profiles model-profiles.yaml`) |
 | the profile's key file, for `key: file:...` | read-only, mode 0600 | the path the profile names |
 | one output directory | read-write | `/out` (pass `--out /out`): report, `evidence.db`, `audit/` |
+| the control folder, with `--control` | read-write | `/control` (pass `--control /control`); separate from `/out` |
 
 Create the output directory before the run, owned by the user the container
 runs as; if Docker creates it, it is owned by root and the run is refused.
@@ -97,6 +98,22 @@ approval. Both prompts need a terminal on both stdin and stdout: add `-it` to
 `exited`, exit status 3), and every action that needs approval is declined without a
 prompt. For an unattended run, add `--run-now` to answer RUN NOW in advance. The full
 commands are in the [operator runbook](operator-runbook.md#5-run-and-monitor).
+
+### The control folder
+
+`op06d run --control /control` lets another container ask the run to stop
+([operator runbook](operator-runbook.md#letting-another-process-stop-the-run---control)).
+Create the folder before the run, next to the output directory and never in it, owned by
+the user the container runs as and with access for that user only (`chmod 700`). Add
+`-it`, which the one-time codes need, and the mount, to the run's `docker run` command:
+
+```
+-v "$PWD/control:/control"
+```
+
+The other container mounts the same folder read-write and runs as the same user; it needs
+no write access to the output directory. The host launcher does not mount a control
+folder and refuses `--control`.
 
 ## The launch checks
 

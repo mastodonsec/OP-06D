@@ -754,8 +754,8 @@ Options after `--` go to op06d, for example
 `-- --planner llm --llm-provider anthropic --format both`. Write each option's name in
 full. Planner and template options go to preflight and to the run, the run's own options
 (`--format`, `--quiet`, `--activity`, ...) to the run, and `--accept-refused` to
-preflight. `--engagement`, `--out`, `--json`, `--model-profiles`, `--planner-profile` and
-`--run-now` are refused there.
+preflight. `--engagement`, `--out`, `--json`, `--model-profiles`, `--planner-profile`,
+`--run-now` and `--control` are refused there.
 
 To plan with a [model profile](llm-planner.md#model-profiles), add these to `check`,
 `run` or `all`. For a key in an environment variable (`key: env:SOME_API_KEY`):
@@ -1065,6 +1065,9 @@ Ctrl+C (or `docker stop`) at the prompt stops the run as at any other time
 ([Stopping a run](#stopping-a-run)): nothing runs, the run is closed as `interrupted`
 with every action of the plan listed as not run, and op06d exits with status 130 (143).
 
+With [`--control`](#letting-another-process-stop-the-run---control) the brief asks for a
+one-time code instead of `run`.
+
 RUN NOW does not open the window: outside it every action is refused at the gate, nothing
 is sent, and the report records that. The end of such a run, for
 [`examples/engagement.yaml`](../examples/engagement.yaml):
@@ -1130,6 +1133,10 @@ engagement file pre-approves it (`intensity.allow_uncapped`) or it is refused.
   at an approval, not closed at `op06d runs --close`.
 - **Ctrl+C** at a prompt stops the run as it does anywhere else
   ([Stopping a run](#stopping-a-run)).
+- **With `--control`**, the run brief and each approval ask for the one-time code the
+  prompt shows, in any case, instead of `run` or `y`. `n`, `no`, `exit`, Enter, EOF and the
+  timeout keep their safe meaning. A wrong code is asked again; the third one ends the
+  prompt as EXIT or declined.
 - **No terminal on stdin** (piped input): nothing is discarded, as there is no
   terminal buffer; the answers are otherwise read the same way. `op06d run` and
   `op06d runs --close` ask only on a terminal (use `--run-now` or `--yes` in
@@ -1139,6 +1146,11 @@ The audit entry of each prompt (`run_brief`, `approval`, `run_recovered`,
 `remote_tasks_recovered`) records the answer as read (`answer_read`), whether
 typed-ahead input was discarded (`typed_ahead_discarded`: true or false; null when
 stdin was not a terminal) and how many times the prompt was asked again (`reasks`).
+`run_brief` and `approval` also record where the answer came from (`channel`: `cli`, for
+the terminal and the command line) and the OS user op06d runs as (`principal`). For a
+prompt with a one-time code, `answer_read` is null, and `code_ok`, `attempts` (the codes
+typed) and `outcome` (`accepted`, `declined`, `empty`, `eof`, `timeout` or `wrong_codes`)
+say how it ended; neither the code nor a wrong one is recorded.
 
 ### What the console shows
 
@@ -1354,6 +1366,22 @@ reason    : <the planner's reason>
 Approve? [y/N] (y or n; times out after <seconds>s and denies):
 ```
 
+Each request has a random id and a digest: the SHA-256 of the run, the action with its
+redacted parameters, its risk and the reasons for asking, and, for the fixed planner, the
+plan of the run brief. The `approval` entry holds both (`request_id`, `request_digest`).
+After your answer op06d compares the action it is about to run with the one you were
+asked about, and refuses it as `approval_mismatch` if it changed.
+
+With [`--control`](#letting-another-process-stop-the-run---control) the prompt ends
+differently: it shows the first 12 characters of the digest and a one-time code, and only
+that code approves:
+
+```
+digest    : <first 12 characters of request_digest>
+code      : <6 characters>
+Approve? Type the code (n or Enter denies; times out after <seconds>s and denies):
+```
+
 A declined action is not run, and the run goes on with the next action: the fixed
 planner moves to the next one of its plan, and the LLM planner is told not to propose
 the action again or a broader, louder or higher-risk variant of it against the same
@@ -1566,11 +1594,12 @@ The events, in the order a run writes them:
 | `planner_config` | LLM planner: role, profile name, provider, model, endpoint host, format and limits; never the key or where it is read from |
 | `egress_allowlist_loaded` | OpenVAS in the plan: the addresses loaded on the egress gateway, each with its stand-in (`map`), the list's `sha256` and `expires`; `allowed` false when it was not loaded, with the `error` |
 | `egress_check` | the egress check: once before the run brief (`phase` `brief`) and once per OpenVAS address after RUN NOW (`phase` `in_scope`), with the `verdict` and each probe's `result` |
-| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only) and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
+| `operator_command` | with `--control`: a request in the control folder was accepted or refused (`allowed`): `request_uuid`, `command`, `outcome`, `channel` `control`, and who the request says it comes from (`claimed_channel`, `claimed_principal`), which op06d does not verify |
+| `run_brief` | your answer at the run brief, before any action: `allowed` true for RUN NOW, false for EXIT; `parameters` hold the `decision`, its `source` (`prompt`, `--run-now` or `no terminal`), the `answer`, the answer as read (`answer_read`), `typed_ahead_discarded` and `reasks` (prompt only), `channel` and `principal` and, for the fixed planner, the previewed `plan`, its `actions` count and `plan_sha256` |
 | `iteration` | LLM planner: the model's proposal for one step, an invalid reply, a repeat of a refused action, or the model reporting the objective met |
 | `gate_decision` | the gate decides an action: `allowed` and `reason`. The target health probes go through the gate too: tool `target_health` for a confirmation probe, `watchdog` for a watchdog round |
 | `pre_approved` | a tool without a packets-per-second cap ran without asking, because the engagement lists it in `intensity.allow_uncapped`: `engagement`, `authorized_by`, `signed_scope_ref`, the target, the `limits` its `max_rps` maps to |
-| `approval` | you approve or decline an action; `parameters.answer_read` is your answer as read, `typed_ahead_discarded` whether input typed before the prompt was discarded, `reasks` how many times it was asked again |
+| `approval` | you approve or decline an action; `parameters.answer_read` is your answer as read, `typed_ahead_discarded` whether input typed before the prompt was discarded, `reasks` how many times it was asked again; also `request_id`, `request_digest`, `channel` and `principal` ([Answering the prompts](#answering-the-prompts)) |
 | `scan_started` | OpenVAS: the remote task was created and is being started: `task_id`, `config`, `endpoint`, `limits`, `deadline`, `credentials` (references only) and `facts` (the feed versions and the scan config) |
 | `scan_progress` | OpenVAS: the task's `state` and `percent`, on every change and at least every 60 seconds |
 | `scan_stopped` | OpenVAS: the scan was stopped before it finished: `by` (`operator`, `deadline`, `watchdog` or `error`), the partial `results` kept and `remote_stop` (`confirmed` or `not confirmed`) |
@@ -1584,9 +1613,9 @@ The events, in the order a run writes them:
 | `target_suspect` | a soft signal on an address that the confirmation probe did not confirm; testing continues |
 | `finding_rerecorded` | a later action recorded a finding the run already has, with different content: `finding_id`, `previous_action_id`, `action_id` and `changed` (the fields that differ); the report shows the latest version, and the evidence store keeps the earlier one |
 | `injection_flag` | tool output looked like an instruction to the planner (it is treated as data) |
-| `action_interrupted` | a stop ended the action that was running or waiting for approval (a running OpenVAS scan has `scan_stopped` and `action_executed` instead) |
+| `action_interrupted` | a stop ended the action that was running or waiting for approval (a running OpenVAS scan has `scan_stopped` and `action_executed` instead); who stopped it, as in `run_interrupted` |
 | `loop_terminated` | LLM planner: why the loop stopped (`internal_error` when op06d itself failed) |
-| `run_interrupted` | a stop closed the run as `interrupted` |
+| `run_interrupted` | a stop closed the run as `interrupted`: its `channel` and `principal` (`signal` and the OS user op06d runs as, or `control` and null for an outside request, with its `claimed_channel` and `claimed_principal`), the `signal` (null for an outside request) and the time |
 | `run_failed` | an internal error closed the run as `failed`: the error class and a one-line message |
 | `run_recovered` | `op06d runs --close` closed a run left `running` as `crashed`: how it was confirmed and, for each tool process recorded for the run, whether it was stopped |
 | `remote_tasks_recovered` | `op06d runs --close` on a run that is already closed asked its recorded remote tasks to stop again: `remote_tasks` with each outcome; the run's status stays as it was |
@@ -1598,8 +1627,8 @@ The events, in the order a run writes them:
 From `run_started` until the run is closed, every entry carries the run's id as
 `parameters.run_id`, and so does every entry `op06d runs --close` writes for the run it
 closes. `log_opened`, written before the run exists, carries none. Entries in logs
-written by earlier versions carry `run_id` only on the events that named it then;
-they still verify.
+written by earlier versions carry `run_id` only on the events that named it then, and no
+`channel` or `principal`; they still verify.
 
 An allowed action and its result, from the lab quick start:
 
@@ -1673,15 +1702,17 @@ report is written.
 
 ### Stopping a run
 
-Stop a run in either of two ways:
+Stop a run in any of these ways:
 
 - **Ctrl+C** in the terminal running `docker run` (with or without `-it`): SIGINT.
 - **`docker stop <container>`** from another terminal (`docker ps` lists the
   container): SIGTERM.
+- **A request from another process**, for a run started with `--control`
+  ([below](#letting-another-process-stop-the-run---control)).
 
 A stop at the EXIT / RUN NOW prompt ends the run before any action: the `run_interrupted`
 entry lists every action of the plan as not run. Once the actions have started, op06d
-handles both signals the same way, with either planner:
+handles every stop the same way, with either planner:
 
 1. The nmap, httpx, ffuf or nuclei process that is running is terminated (and killed if it has not
    exited 3 seconds later), together with any process it started, and no further
@@ -1690,7 +1721,7 @@ handles both signals the same way, with either planner:
    OpenVAS scan is asked to stop through gvmd instead; its action is stored with the
    partial results it had ([OpenVAS scans](#openvas-scans)).
 2. The audit log gets an `action_interrupted` entry for that action (tool, target and
-   step; for OpenVAS, `scan_stopped` and `action_executed`) and a `run_interrupted` entry with the signal, the time and, for the fixed
+   step; for OpenVAS, `scan_stopped` and `action_executed`) and a `run_interrupted` entry with the signal or the outside request, the time and, for the fixed
    planner, the actions of its plan that did not run. The LLM planner also writes
    `loop_terminated` with reason `interrupted`.
 3. The run is closed in the evidence store with status `interrupted` and the audit
@@ -1713,7 +1744,7 @@ In the activity stream a stop looks like this (lab, stopped while nuclei ran); t
 04:11:42Z  report   html /out/rc-lab-2026-11-f75139f1-bcb0-44d9-b74f-e72f2517be54.html
 ```
 
-op06d then exits with status 130 after SIGINT, 143 after SIGTERM. This takes a few
+op06d then exits with status 130 after SIGINT or an outside request, 143 after SIGTERM. This takes a few
 seconds, well inside the 10 seconds `docker stop` waits by default before it kills the
 container. A PDF report can take longer; give `docker stop` more time with `-t`:
 
@@ -1739,7 +1770,9 @@ A stop that arrives after the last action, while op06d is closing the run, still
 closes it as `interrupted` (with no action listed as not run) and exits with 130 or 143.
 
 A second Ctrl+C or `docker stop` while op06d is shutting down makes it exit at once
-(130 or 143), and so does `docker stop`'s timeout running out (status 137). The
+(130 or 143), and so does `docker stop`'s timeout running out (status 137). After an
+outside request, the first Ctrl+C does not force the exit and the next one does; a
+repeated outside request is ignored. After a forced exit the
 evidence store and the audit log are left as they were at that moment: the run stays
 `running`, with no report. Close it with `op06d runs --close`
 ([Closing a run left running](#closing-a-run-left-running)).
@@ -1748,10 +1781,51 @@ Check that `docker ps` does not list the container: from then on nothing more is
 sent to the targets.
 
 The partial report says in its Executive Summary that the run did not finish, and its
-Limitations give the signal and the time, the action that was stopped and, for the
+Limitations give the signal (or say that it was an outside request) and the time, the action that was stopped and, for the
 fixed planner, each action of its plan that did not run; for the LLM planner they say the
 planner was stopped and proposed no further actions. Review it as you would a
 completed report.
+
+#### Letting another process stop the run (`--control`)
+
+`op06d run --control DIR` lets another process, such as one in a separate container, ask
+the run to stop. It can never start or approve anything: the run brief and every approval
+then need a one-time code that only the run's own terminal shows
+([Answering the prompts](#answering-the-prompts)). Without the option there is no folder
+and nothing listens.
+
+- `DIR` is created for its owner only, and must be outside `--out`: not the same folder, not
+  inside it and not around it. The process that asks must run as the same user.
+- The run needs a terminal on stdin and stdout, and `--control` is refused with `--run-now`
+  and with `--non-interactive`. The host launcher does not pass it on: call `op06d run`
+  yourself ([container.md](container.md#the-control-folder)).
+
+In `DIR/<run_id>/` the run keeps:
+
+| File | Written by | What it holds |
+|---|---|---|
+| `state.json` | the run | `state` (`brief`, `running`, `waiting for approval`, `stopping` or `closed`) and, while you are asked, the `pending` request: its id and digest, tool, target, redacted parameters, risk, reasons, and when it was asked and expires. Never the code |
+| `requests/<uuid>.json` | the other process | one request, written under a temporary name and then renamed |
+| `results/<uuid>.json` | the run | the answer: `outcome` (`accepted` or `refused`) and `reason` |
+
+A request is one JSON object of at most 4096 bytes with exactly these fields:
+
+```json
+{"v": 1, "request_uuid": "<the uuid in the file's name>", "run_id": "<run_id>", "command": "stop", "claimed_channel": "<who asks: the program>", "claimed_principal": "<who asks: the person>"}
+```
+
+The run looks for requests about twice a second. `stop` stops it as Ctrl+C does, and it
+exits with status 130. `grant` is always refused, and so is any other command, a file that
+is not a regular file, and a request with a missing or unknown field or for another run.
+Each request handled gets an `operator_command` entry in the audit log. At most 100 are
+handled per run; the console says so once, and after that only a stop is still accepted.
+
+If the folder becomes unusable, the console says so once; the run goes on and Ctrl+C
+still works.
+
+`state.json` is information only: when op06d is killed, the file stays as it was. Whether
+a run is active is decided by the writer lock on the output folder, as `op06d runs --close`
+reads it.
 
 To list the runs in an evidence store, with their status and counts:
 
@@ -1788,8 +1862,7 @@ The status is one of:
 
 - `completed`: the run finished: the fixed planner ran its plan, or the LLM planner
   met its objective, reached a run limit (`--max-iterations`, `--max-actions`,
-  `--max-wall-clock`, `--max-tokens`, `--max-cost-usd`) or was told to stop
-  (`operator_stop`);
+  `--max-wall-clock`, `--max-tokens`, `--max-cost-usd`);
 - `incomplete`: an LLM planner run that ended before its objective for another reason:
   the window (`window_expired`, `window_not_open`, `window_ending`), the model
   (`model_failure`, `model_refused`, `planner_failure`), the gate (`gate_unusable`) or
@@ -2232,7 +2305,7 @@ A run has one of these statuses:
 | Completed | The planner ended normally: the fixed planner went through its list, or the LLM planner met its objective, reached a run limit or was told to stop. Single actions can still have failed. |
 | Incomplete | The LLM planner ended before its objective because of the time window, the model, the gate or the audit log. |
 | Targets degraded | Every address in scope was put off limits because it did not answer normally, which ended the run. |
-| Interrupted | The operator stopped the run. What was stored before the stop is kept. |
+| Interrupted | The operator stopped the run, in its terminal or with an outside request. What was stored before the stop is kept. |
 | Exited | The run ended at the run brief, without RUN NOW. No action ran. |
 | Refused | The LLM planner's settings could not be used, so the run was closed before its first action. |
 | Failed | OP-06D hit an internal error and closed the run itself. What was stored before the error is kept. |

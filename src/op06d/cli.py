@@ -38,6 +38,10 @@ The console entry point (``pyproject.toml``: ``op06d = "op06d.entry:main"``)
 starts ``op06d web`` itself (``op06d.web_command``), so the web UI's process
 never loads this module, and passes every other command to ``main()`` below.
 
+**The control folder.** ``--control DIR`` (``op06d.control``) lets another process
+ask the run to stop. The run brief and every approval then ask for a one-time code
+instead of ``run`` or ``y``.
+
 **Gate is the only door.** Every action here goes through
 ``GatedToolbox.execute`` - never a tool directly. ``--planner fixed`` (the
 default) runs the deterministic ``plan_recon`` below.
@@ -51,19 +55,23 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import posixpath
 import sqlite3
 import sys
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from op06d import __version__, children, reader, remote, web_command, writer_lock
 from op06d.activity import MODES as ACTIVITY_MODES, ActivityStream, clip_answer, say_answer
-from op06d.approval import Asked, ConsoleApprover, ask, enable_line_editing
+from op06d.approval import (
+    DIGEST_SHOWN, Asked, CodeAsked, ConsoleApprover, ask, ask_code, enable_line_editing,
+)
 from op06d.audit import (
     EVENT_FINDING_RERECORDED,
     EVENT_PLANNER_CONFIG,
@@ -84,6 +92,7 @@ from op06d.audit import (
     segment_name,
 )
 from op06d.closing import ClosedRun, close_run
+from op06d.control import STATE_BRIEF, AnnouncingApprover, ControlError, ControlFolder, prepare_control_dir
 from op06d.egress import (
     EVENT_EGRESS_ALLOWLIST_CLEARED,
     TOOL_GATEWAY,
@@ -107,7 +116,7 @@ from op06d.evidence import (
     EvidenceStore,
 )
 from op06d.gate import Gate
-from op06d.interrupt import RunInterrupted, Stop, StopController
+from op06d.interrupt import CHANNEL_CLI, RunInterrupted, Stop, StopController, os_user
 from op06d.llm import (
     ANTHROPIC_PRICES_PER_MTOK,
     LOCAL_RUNTIMES,
@@ -303,15 +312,25 @@ def _close_command(db: Path | str, run_id: str) -> str:
 
 def _select_approver(
     *, non_interactive: bool, stdin_isatty: bool, stdout_isatty: bool, timeout: float,
+    code: bool = False, print_fn: Callable[[str], None] = print,
 ) -> ApprovalHook:
     """SAFETY: an unattended, piped, or explicitly non-interactive run must
     NEVER auto-approve an intrusive action. ``ConsoleApprover`` is reachable
     only when both stdin and stdout are real terminals and the operator did
     not ask for ``--non-interactive``; every other case gets
-    ``DenyAllApprover``."""
+    ``DenyAllApprover``. ``code``: each approval needs its one-time code."""
     if non_interactive or not stdin_isatty or not stdout_isatty:
         return DenyAllApprover()
-    return ConsoleApprover(timeout=timeout)
+    return ConsoleApprover(timeout=timeout, code=code, print_fn=print_fn)
+
+
+def _code_printer(activity: ActivityStream | None) -> Callable[[str], None]:
+    """Where a prompt with a one-time code is printed: stdout, which is a
+    terminal in such a run; in jsonl mode stderr, if that is one too."""
+    def write(text: str) -> None:
+        aside = activity is not None and activity.mode == "jsonl" and sys.stderr.isatty()
+        print(text, file=sys.stderr if aside else sys.stdout, flush=True)
+    return write
 
 
 def _planner_settings(eng: Engagement, planner_mode: str,
@@ -338,14 +357,17 @@ def _planner_settings(eng: Engagement, planner_mode: str,
 class BriefAnswer:
     """The answer at the run brief. ``source``: ``prompt``, ``--run-now`` or
     ``no terminal``; ``answer``: ``run``, ``exit``, ``empty`` (Enter), ``eof``,
-    ``timeout``, or ``-`` when nothing was asked. ``read``: the answer as read,
+    ``timeout``, or ``-`` when nothing was asked; with a one-time code ``code``
+    (the right one was typed) or ``wrong_codes`` instead of ``run``. ``read``: the answer as read,
     after Backspace/Delete (None when nothing was read). ``asked``: how the
-    prompt ended (re-asks, typed-ahead input discarded); None when not asked."""
+    prompt ended (re-asks, typed-ahead input discarded); None when not asked.
+    ``request``: the ``request_id`` and ``request_digest`` of a prompt with a code."""
     run_now: bool
     source: str
     answer: str
     read: str | None = None
-    asked: Asked | None = None
+    asked: Asked | CodeAsked | None = None
+    request: dict[str, str] = field(default_factory=dict)
 
     def why(self, timeout: float) -> str:
         """Why the run ended with EXIT, as the audit entry and the report say it."""
@@ -354,6 +376,7 @@ class BriefAnswer:
             "empty": "the operator pressed Enter (EXIT is the default)",
             "eof": "the prompt's input ended (EOF)",
             "timeout": f"no answer within {timeout:.0f}s",
+            "wrong_codes": "three wrong codes were typed",
         }.get(self.answer, "there was no terminal to answer and --run-now was not given")
 
 
@@ -375,6 +398,40 @@ def ask_run_now(*, timeout: float, input_fn: Callable[..., str] | None = None,
                 timeout=timeout, write=write, input_fn=input_fn, prompt_in_input=prompt_in_input)
     answer = asked.word if asked.outcome == "accepted" else asked.outcome
     return BriefAnswer(answer == RUN_NOW_ANSWER, "prompt", answer, asked.line, asked)
+
+
+def ask_brief_code(what: str, digest: str, *, timeout: float, input_fn: Callable[..., str] | None = None,
+                   prompt: Callable[[str], None] | None = None, prompt_in_input: bool = False) -> BriefAnswer:
+    """``ask_run_now`` for a run with a control folder: only the one-time code
+    the prompt shows answers RUN NOW (``op06d.approval.ask_code``). ``what`` says
+    what the brief covers."""
+    asked = ask_code(
+        lambda code: (f"brief : {what}\ndigest: {digest[:DIGEST_SHOWN]}\ncode  : {code}\n"
+                      "EXIT / RUN NOW? Type the code and press Enter to RUN NOW. exit, n, "
+                      f"Enter, or no answer within {timeout:.0f}s EXITs, and nothing is run. [EXIT]: "),
+        again="type the code shown above to RUN NOW or exit (Enter EXITs). [EXIT]: ", timeout=timeout,
+        write=prompt or (lambda message: print(message, end="", flush=True)), input_fn=input_fn,
+        prompt_in_input=prompt_in_input)
+    answer = {"accepted": "code", "declined": "exit"}.get(asked.outcome, asked.outcome)
+    return BriefAnswer(asked.code_ok, "prompt", answer, None, asked)
+
+
+def _brief_digest(request_id: str, run_id: str, preview: Preflight) -> str:
+    """The digest of the run brief's request: the run, the request and what the
+    brief showed (the fixed planner's plan, or the LLM planner's settings)."""
+    shown = ({"plan_sha256": plan_sha256(preview)} if preview.planner == "fixed" else {"llm": preview.llm})
+    body = {"kind": "run_brief", "run_id": run_id, "request_id": request_id, "planner": preview.planner, **shown}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                                     default=str).encode("ascii")).hexdigest()
+
+
+def _check_control(*, run_now: bool, non_interactive: bool, terminal: bool) -> None:
+    if run_now or non_interactive:
+        raise ControlError(f"--control cannot be used with {'--run-now' if run_now else '--non-interactive'}: the "
+                           "operator answers with one-time codes in this terminal. Nothing was run")
+    if not terminal:
+        raise ControlError("--control needs a terminal on stdin and stdout: the operator answers with one-time "
+                           "codes there. Nothing was run")
 
 
 def preflight_engagement(
@@ -494,6 +551,7 @@ def run_engagement(
     finding_merge_path: str = DEFAULT_FINDING_MERGE_PATH,
     target_health_path: str = DEFAULT_TARGET_HEALTH_PATH,
     egress: EgressGuard | None = None,
+    control: str | Path | None = None,
 ) -> RunSummary:
     """One engagement file to a client report.
 
@@ -534,6 +592,12 @@ def run_engagement(
     ``exited``. ``brief_input`` and ``brief_prompt`` (tests) replace ``input``
     and the prompt's output.
 
+    ``control`` is the control folder (``op06d.control``): another process can ask
+    the run to stop there, and the run brief and every approval ask for a one-time
+    code. It needs a terminal and refuses ``run_now`` and ``non_interactive``
+    (``ControlError``, before anything is written). Without it there is no folder
+    and no thread.
+
     The output directory must be writable (and, with ``require_output_volume``,
     on a mounted volume), or nothing runs (``OutputDirectoryError``).
 
@@ -553,6 +617,12 @@ def run_engagement(
     """
     if planner_mode not in PLANNERS:
         raise PlannerPolicyError(f"planner must be one of {PLANNERS}")
+    is_tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
+    is_tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
+    control_dir: Path | None = None
+    if control is not None:
+        _check_control(run_now=run_now, non_interactive=non_interactive, terminal=is_tty_in and is_tty_out)
+        control_dir = prepare_control_dir(control, out_dir)
     severity_mapping: SeverityMapping = load_severity_mapping(severity_mapping_path)
     merge_rules: MergeRules = load_finding_merge(finding_merge_path)
     out_dir = Path(out_dir)
@@ -593,15 +663,18 @@ def run_engagement(
 
         gate = Gate(eng, resolver=resolver or system_resolver, audit_pin=pin)
 
-        is_tty_in = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
-        is_tty_out = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
         line_editing = False
         if is_tty_in and is_tty_out and brief_input is None:
             line_editing = enable_line_editing()  # visible Backspace, Delete and cursor keys at both prompts
         hook = approver if approver is not None else _select_approver(
             non_interactive=non_interactive, stdin_isatty=is_tty_in, stdout_isatty=is_tty_out,
-            timeout=approval_timeout,
+            timeout=approval_timeout, code=control_dir is not None,
+            print_fn=_code_printer(activity) if control_dir is not None else print,
         )
+        stop = stop_controller or StopController()
+        folder: ControlFolder | None = None
+        if control_dir is not None:
+            hook = announcer = AnnouncingApprover(hook, approval_timeout)
         # The OpenVAS egress gateway (op06d.egress): loaded and checked before the brief,
         # cleared when the run closes. ``egress`` is a test's guard with fake sockets.
         egress_names = _egress_tools([t.name for t in toolset])
@@ -609,8 +682,9 @@ def run_engagement(
             egress = _egress_guard(eng, egress_names)
         elif not egress_names:
             egress = None
+        shown_plan: str | None = None  # the SHA-256 of the plan the brief showed (fixed planner)
         box = GatedToolbox(eng, gate, log, toolset, approver=hook, activity=activity, egress=egress,
-                           health=health_rules)
+                           health=health_rules, plan_sha256=lambda: shown_plan)
         if hasattr(llm, "set_reply_format"):
             # The same description the planner prompt is built from. The toolbox is the only
             # reader of the tools, so the model adapter gets their parameter schemas from it.
@@ -679,6 +753,14 @@ def run_engagement(
 
         say(f"run_id: {run_id}")
 
+        if control_dir is not None:
+            stop.outside = True
+            folder = ControlFolder(
+                control_dir, run_id, engagement=eng.engagement, stop=stop, record=log.record,
+                say=activity.control if activity is not None else (lambda line: print(f"control: {line}",
+                                                                                       file=sys.stderr, flush=True)))
+            announcer.control = folder
+
         def show(lines: Sequence[str]) -> None:
             """The run brief's lines: stream events with the activity stream (JSON
             objects in jsonl mode), plain lines otherwise (also with --quiet)."""
@@ -699,6 +781,8 @@ def run_engagement(
                       "add --run-now to run unattended"])
                 return BriefAnswer(False, "no terminal", "-")
             to_stderr = activity is not None and activity.mode == "jsonl"
+            if folder is not None:  # the code goes to a terminal only, and stderr may not be one
+                to_stderr = to_stderr and sys.stderr.isatty()
             write = brief_prompt or (lambda text: print(text, end="", flush=True,
                                                          file=sys.stderr if to_stderr else sys.stdout))
             held = activity.prompting() if activity is not None else contextlib.nullcontext()
@@ -709,21 +793,36 @@ def run_engagement(
             # An operator stop (Ctrl+C, SIGTERM) ends the wait at once: the run is
             # closed as interrupted, with every planned action listed as not run.
             with held, stop.interruptible():
-                answer = ask_run_now(timeout=approval_timeout, input_fn=brief_input, prompt=write,
-                                     prompt_in_input=prompt_in_input)
+                if folder is None:
+                    answer = ask_run_now(timeout=approval_timeout, input_fn=brief_input, prompt=write,
+                                         prompt_in_input=prompt_in_input)
+                else:
+                    request_id = uuid.uuid4().hex
+                    digest = _brief_digest(request_id, run_id, preview)
+                    pending = {"kind": "run_brief", "request_id": request_id, "digest": digest, "tool": None,
+                               "target": None, "risk": None, "reasons": ["the run brief: EXIT or RUN NOW"]}
+                    what = (f"{len(preview.actions)} action(s), plan sha256 {plan_sha256(preview)[:DIGEST_SHOWN]}"
+                            if preview.planner == "fixed" else "the LLM planner, within the limits above")
+                    with folder.waiting(STATE_BRIEF, pending, approval_timeout):
+                        answer = ask_brief_code(what, digest, timeout=approval_timeout, input_fn=brief_input, prompt=write,
+                                                prompt_in_input=prompt_in_input)
+                    answer = replace(answer, request={"request_id": request_id, "request_digest": digest})
             stop.check()  # a stop wins over the answer
             return answer
 
         def record_brief(answer: BriefAnswer, preview: Preflight) -> dict:
+            nonlocal shown_plan
             entry = {"run_id": run_id, "decision": "run_now" if answer.run_now else "exit",
-                     "source": answer.source, "answer": answer.answer, "planner": planner_mode}
+                     "source": answer.source, "answer": answer.answer, "planner": planner_mode,
+                     "channel": CHANNEL_CLI, "principal": os_user(), **answer.request}
             if answer.source == "prompt":
                 entry["answer_read"] = clip_answer(answer.read) if answer.read is not None else None
                 if answer.asked is not None:
                     entry.update(answer.asked.audit())
             if preview.planner == "fixed":
                 plan = brief_plan(preview)
-                entry.update(actions=len(plan), plan_sha256=plan_sha256(preview), plan=plan)
+                shown_plan = plan_sha256(preview)
+                entry.update(actions=len(plan), plan_sha256=shown_plan, plan=plan)
             else:
                 entry.update(actions=None, llm=preview.llm)
             said = say_answer(answer.read)
@@ -812,7 +911,6 @@ def run_engagement(
         error: BaseException | None = None
         exiting = False
         closed: ClosedRun | None = None
-        stop = stop_controller or StopController()
 
         def record_stop(exc: RunInterrupted, in_flight: dict | None, not_run: Sequence[ToolAction]) -> None:
             interruption = {
@@ -824,7 +922,8 @@ def run_engagement(
                 log.record(
                     EVENT_RUN_INTERRUPTED, tool="orchestrator",
                     parameters={"run_id": run_id, **interruption},
-                    reason=f"run stopped by the operator ({exc.stop.name}); closed as interrupted",
+                    reason=(f"run stopped by {exc.stop.name}; closed as interrupted" if exc.stop.outside else
+                            f"run stopped by the operator ({exc.stop.name}); closed as interrupted"),
                 )
             except AuditError:
                 pass  # the run is still closed below; the log hash records what was written
@@ -834,6 +933,8 @@ def run_engagement(
             """A stop that came after the last check, during the closing steps,
             still closes a finished run as interrupted."""
             nonlocal interrupted
+            if folder is not None:
+                folder.end()  # from here nothing more is recorded: the log's hash is taken next
             if stop.requested is None or current not in (STATUS_COMPLETED, STATUS_INCOMPLETE):
                 return current
             interrupted = RunInterrupted(stop.requested)
@@ -863,6 +964,8 @@ def run_engagement(
             lambda **kw: store.record_remote_task(run_id, **kw), store.clear_remote_task,
         ):
             try:
+                if folder is not None:
+                    folder.start()
                 if settings is None:
                     if planner is None:
                         target_plan = plan_targets(eng, gate.preview)
@@ -894,6 +997,8 @@ def run_engagement(
                         status = STATUS_EXITED
                         exited(answer, planned)
                         planned = ()
+                    if folder is not None and answer.run_now:
+                        folder.running()
                     if activity is not None and planned:
                         activity.set_total(len(planned))
                     for i, action in enumerate(planned, start=1):
@@ -940,6 +1045,8 @@ def run_engagement(
                     answer = brief_answer(preview)
                     brief_record = record_brief(answer, preview)
                     if answer.run_now:
+                        if folder is not None:
+                            folder.running()
                         outcome = orch.run()
                         termination = outcome.termination.value
                         status = status_for(outcome.termination)
@@ -997,6 +1104,11 @@ def run_engagement(
                         error = close_error
                     _annotate(error, run_id, None, closed=False)
                     raise error
+                finally:
+                    if folder is not None:
+                        folder.end()
+                        if closed is not None:
+                            folder.closed()
         log.clear_run()
         if error is not None:
             assert closed is not None
@@ -1029,8 +1141,8 @@ def _print_summary(summary: RunSummary, *, out=None) -> None:
     out = sys.stdout if out is None else out  # resolved at call time, not import time
     print(f"run_id: {summary.run_id}", file=out)
     if summary.interrupted:
-        stop = summary.interrupted.as_dict()
-        print(f"status: {summary.status} (stopped by {stop['signal']} at {stop['at']}; "
+        stop = summary.interrupted
+        print(f"status: {summary.status} (stopped by {stop.name} at {stop.as_dict()['at']}; "
               "partial report)", file=out)
     elif summary.status == STATUS_EXITED:
         print(f"status: {summary.status} (EXIT at the run brief; nothing was run)", file=out)
@@ -1109,13 +1221,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 tool_versions=chain.tool_versions, formats=formats, non_interactive=args.non_interactive,
                 approval_timeout=args.approval_timeout, planner_mode=args.planner,
                 require_output_volume=baked is not None, activity=activity, run_now=args.run_now,
-                **llm_kwargs,
+                control=args.control, **llm_kwargs,
             )
         finally:
             if activity is not None:
                 activity.close()
     except (EngagementError, PlannerPolicyError, ToolchainError, OutputDirectoryError,
-            SeverityMappingError, FindingMergeError, TargetHealthError) as exc:
+            SeverityMappingError, FindingMergeError, TargetHealthError, ControlError) as exc:
         print(f"error: {scrub_text(str(exc))}", file=sys.stderr)
         return 2
     except WriterLockHeld as exc:
@@ -1908,6 +2020,11 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--run-now", action="store_true",
         help="answer RUN NOW at the run brief in advance (unattended runs); the brief is still printed",
+    )
+    run_p.add_argument(
+        "--control", default=None, metavar="DIR",
+        help="control folder: another process can ask this run to stop there (never approve), and the run "
+             "brief and every approval ask for a one-time code. Outside --out; needs a terminal",
     )
     run_p.add_argument(
         "--approval-timeout", type=float, default=120.0,

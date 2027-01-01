@@ -54,7 +54,11 @@ invocation risk is at or above ``approval_threshold`` OR its tool's optional
 than the engagement's ``approve_ports_over``). Every reason is shown in the
 prompt and recorded on the gate and approval entries and in the action's gate
 reason. Declined, timed-out, errored or unrecordable approvals all mean the
-action does not run. Default threshold: ``Risk.INTRUSIVE``; see
+action does not run. Each request has a random ``request_id`` and a
+``request_digest`` (``request_digest()``) over the run, the action, its risk and
+the reasons; both are in the approval entry. After the answer the digest is
+computed again from the action about to run, and an action that changed is
+refused as ``approval_mismatch``. Default threshold: ``Risk.INTRUSIVE``; see
 docs/orchestrator.md.
 
 Deadline: the authorization window bounds every action
@@ -122,8 +126,10 @@ approved this address" and "the tool touched that address".
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import functools
+import hashlib
 import ipaddress
 import json
 import os
@@ -131,7 +137,7 @@ import re
 import subprocess
 import tempfile
 import threading
-import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum, IntEnum
@@ -198,6 +204,7 @@ HEALTH_PROBE = "target_health"  # the tool name on the confirmation probe's gate
 WATCHDOG_PROBE = "watchdog"  # the tool name on a watchdog round's gate decision
 # How long the end of an action waits for a watchdog round still in flight.
 WATCHDOG_JOIN_S = PROBE_MAX_PORTS * PROBE_TIMEOUT_S + HEAD_TIMEOUT_S + 5.0
+APPROVAL_MISMATCH = "approval_mismatch"  # refused: the action is not the one the operator approved
 WINDOW_END = "authorization window end"
 WALL_CLOCK_END = "run wall-clock end"
 
@@ -350,6 +357,22 @@ class ApprovalRequest:
     reason: str
     # Why it needs approval: "risk INTRUSIVE" and/or the tool's reason ("65535 ports > 1000").
     approval_reasons: tuple[str, ...] = ()
+    request_id: str = ""  # random, unique in the run
+    request_digest: str = ""  # request_digest() of this request
+
+
+def request_digest(*, run_id: str | None, request_id: str, tool: str, target: str, parameters: Mapping[str, Any],
+                   risk: Risk, approval_reasons: Iterable[str], plan_sha256: str | None = None) -> str:
+    """The SHA-256 of an approval request as canonical JSON (sorted keys, no
+    spaces, ASCII). ``parameters`` are the redacted ones. ``plan_sha256`` is the
+    run brief's, for the fixed planner; without one the key is left out."""
+    body: dict[str, Any] = {
+        "run_id": run_id, "request_id": request_id, "tool": tool, "target": target, "parameters": dict(parameters),
+        "risk": Risk(risk).name, "approval_reasons": list(approval_reasons)}
+    if plan_sha256 is not None:
+        body["plan_sha256"] = plan_sha256
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                                     default=str).encode("ascii")).hexdigest()
 
 
 def approval_text(reasons: Iterable[str]) -> str:
@@ -733,6 +756,7 @@ class GatedToolbox:
         probe: Callable[[str, int, float], str] | None = None,
         head: Callable[[str, int, str, str | None, float], str] | None = None,
         watchdog_wait: Callable[[threading.Event, float], bool] | None = None,
+        plan_sha256: Callable[[], str | None] | None = None,
     ) -> None:
         """``activity`` (``op06d.activity.ActivityStream``) is told when an
         approval is requested (and holds its lines while the prompt waits) and
@@ -749,7 +773,9 @@ class GatedToolbox:
         fake), also the watchdog's; ``head`` the watchdog's HTTP HEAD (default
         ``op06d.health_probe.http_head``); ``watchdog_wait(ended, seconds)`` the
         local watchdog's wait, True once the action has ended (default
-        ``watchdog_wait_for_end``: ``ended.wait``; tests pass one that skips time)."""
+        ``watchdog_wait_for_end``: ``ended.wait``; tests pass one that skips time).
+        ``plan_sha256()`` gives the SHA-256 of the plan the run brief showed (fixed
+        planner), part of every approval request's digest."""
         self.__activity = activity
         self.__tools: dict[str, Tool] = {}
         for t in tools:
@@ -787,7 +813,8 @@ class GatedToolbox:
                                 "authorized_by": engagement.authorization.authorized_by,
                                 "signed_scope_ref": engagement.authorization.signed_scope_ref}
         self.__credential_refs = engagement.credential_refs()
-        self.__sleep = sleep or time.sleep
+        self.__sleep = sleep or interrupt.pause
+        self.__plan_sha256 = plan_sha256 or (lambda: None)
         # Target health: the thresholds, the probe, and address -> its latest health
         # event (state suspect or degraded); an address without one is healthy.
         overrides = engagement.target_health.values() if engagement.target_health is not None else None
@@ -1237,7 +1264,9 @@ class GatedToolbox:
         try:
             if needs:
                 why = approval_text(needs)
-                if not self.__approved(action, risk, needs, iteration):
+                request = self.__approval_request(action, risk, needs, iteration)
+                asked_about = copy.deepcopy(action)
+                if not self.__approved(request):
                     return ExecutionResult(
                         action, Outcome.DECLINED,
                         GateDecision(decision.target, False,
@@ -1246,6 +1275,12 @@ class GatedToolbox:
                         executed=False, risk=risk,
                     )
                 interrupt.checkpoint()  # stopped while the approval was recorded: the action does not run
+                # What runs from here on is this copy, checked against what the operator was asked about.
+                action = copy.deepcopy(action)
+                if not self.__is_approved_action(action, asked_about, request):
+                    return self.__deny_after_gate(
+                        action, sink, decision,
+                        f"deny: {APPROVAL_MISMATCH}: the action changed after the operator was asked", risk)
                 decision = dataclasses.replace(
                     decision, reason=f"{decision.reason}; operator approved ({why})")
                 # The wait for the operator used some of the time: check the fit again.
@@ -1865,18 +1900,42 @@ class GatedToolbox:
                 return f"invalid parameters for {action.tool}: {why}"
         return None
 
-    def __approved(self, action: ToolAction, risk: Risk, needs: tuple[str, ...],
-                   iteration: int) -> bool:
-        safe = self.redact(action)
-        request = ApprovalRequest(
-            iteration, action.tool, action.target, safe, Risk(risk), action.reason, needs,
+    def __digest(self, action: ToolAction, risk: Risk, needs: tuple[str, ...], request_id: str) -> str:
+        return request_digest(
+            run_id=self.__log.run_id, request_id=request_id, tool=action.tool, target=action.target,
+            parameters=self.redact(action), risk=risk, approval_reasons=needs, plan_sha256=self.__plan_sha256())
+
+    def __approval_request(self, action: ToolAction, risk: Risk, needs: tuple[str, ...],
+                           iteration: int) -> ApprovalRequest:
+        request_id = uuid.uuid4().hex
+        return ApprovalRequest(
+            iteration, action.tool, action.target, self.redact(action), Risk(risk), action.reason, needs,
+            request_id, self.__digest(action, risk, needs, request_id),
         )
+
+    def __is_approved_action(self, action: ToolAction, asked_about: ToolAction, request: ApprovalRequest) -> bool:
+        """Whether ``action`` is the one ``request`` asked about: the same
+        digest, with its risk and reasons worked out again. The digest covers
+        redacted parameters, so their values are also compared with the copy
+        taken before the prompt (``asked_about``)."""
+        try:
+            tool = self.__tools[action.tool]
+            risk = self.__invocation_risk(tool, action.parameters)
+            needs = self.__approval_reasons(tool, action.parameters, risk)
+            return (action == asked_about
+                    and self.__digest(action, risk, needs, request.request_id) == request.request_digest)
+        except Exception:
+            return False
+
+    def __approved(self, request: ApprovalRequest) -> bool:
+        iteration, safe, risk, needs = (request.iteration, request.parameters, request.risk,
+                                        request.approval_reasons)
         prompting = contextlib.nullcontext()
         if self.__activity is not None:
             try:
                 self.__activity.approval_requested(
-                    iteration=iteration, tool=action.tool, target=action.target, parameters=safe,
-                    risk=Risk(risk).name, reason=action.reason, needs=needs,
+                    iteration=iteration, tool=request.tool, target=request.target, parameters=safe,
+                    risk=Risk(risk).name, reason=request.reason, needs=needs,
                 )
                 prompting = self.__activity.prompting()
             except Exception:
@@ -1890,7 +1949,10 @@ class GatedToolbox:
         interrupt.checkpoint()  # a stop wins over any answer, and is not recorded as one
         reason = (f"operator {'approved' if granted else 'declined'} {Risk(risk).name} action "
                   f"({approval_text(needs)})")
-        parameters: dict[str, Any] = {"iteration": iteration, "params": safe, "approval": list(needs)}
+        parameters: dict[str, Any] = {
+            "iteration": iteration, "params": safe, "approval": list(needs), "request_id": request.request_id,
+            "request_digest": request.request_digest, "channel": interrupt.CHANNEL_CLI,
+            "principal": interrupt.os_user()}
         # A prompting approver keeps the answer as read (after Backspace/Delete): it is said back
         # on the console line and kept here, clipped; None when nothing was answered.
         answer = getattr(self.__approver, "last_answer", _NOT_ASKED)
@@ -1901,7 +1963,7 @@ class GatedToolbox:
             parameters.update(asked.audit())  # typed-ahead input discarded, re-asks
         try:  # an approval that cannot be recorded does not count
             self.__log.record(
-                EVENT_APPROVAL, target=action.target, tool=action.tool,
+                EVENT_APPROVAL, target=request.target, tool=request.tool,
                 parameters=parameters, allowed=granted, reason=reason,
             )
         except AuditError:

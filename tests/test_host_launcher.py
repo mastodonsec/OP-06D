@@ -387,7 +387,7 @@ def test_the_option_lists_match_the_cli_parser():
     assert {k: v for k, v in preflight.items() if k not in run and k not in refused} == hl.PREFLIGHT_ONLY_OPTIONS
     assert {k: v for k, v in postflight.items() if k not in refused} == hl.POSTFLIGHT_ONLY_OPTIONS
     assert "--run-now" in run and refused == {
-        "--engagement", "--out", "--json", "--run-now", "--model-profiles", "--planner-profile"}
+        "--engagement", "--out", "--json", "--run-now", "--model-profiles", "--planner-profile", "--control"}
 
 
 def test_both_sides_use_one_vocabulary():
