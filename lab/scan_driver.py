@@ -31,7 +31,8 @@ import sys
 # targets are the literal IPs, as the gate always hands it. httpx takes no
 # parameters: it probes the open TCP ports the nmap rows above found on the
 # pinned address. ffuf takes none either: it requests its bundled wordlist on the
-# HTTP(S) services the httpx rows confirmed there.
+# HTTP(S) services the httpx rows confirmed there. The nuclei rows without a port
+# scan those services too; the Juice Shop one sets its port and scheme.
 RUNS: list[tuple[str, str, str, dict, str]] = [
     ("nmap_juice-shop_service", "nmap", "172.31.77.10", {"profile": "service", "ports": "3000"}, "xml"),
     ("nmap_dvwa_service", "nmap", "172.31.77.11", {"profile": "service", "ports": "80"}, "xml"),

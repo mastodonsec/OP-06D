@@ -787,7 +787,7 @@ def run_engagement(
                     result.after_store()  # a remote tool's cleanup on its service, now that it is stored
                 if activity is not None:
                     counts: dict[str, int] = {}
-                    for f in normalized.findings:
+                    for f in {f.finding_id: f for f in normalized.findings}.values():  # as stored: one per ID
                         counts[f.severity.value] = counts.get(f.severity.value, 0) + 1
                     ordered = {s: counts[s] for s in SEVERITY_ORDER if s in counts}
                     activity.action_recorded(iteration=i, outcome=result.outcome.value,

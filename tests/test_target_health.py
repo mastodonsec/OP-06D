@@ -96,7 +96,7 @@ class Probe:
 
 def test_the_bundled_thresholds_load_with_their_version_and_hash():
     raw = Path(DEFAULT_TARGET_HEALTH_PATH).read_bytes()
-    assert RULES.version == "3" and RULES.file == "target_health.json"
+    assert RULES.version == "4" and RULES.file == "target_health.json"
     assert RULES.sha256 == hashlib.sha256(raw).hexdigest()
     assert dict(RULES.thresholds) == DEFAULTS
     assert set(json.loads(raw)) == {"description", "version", "thresholds"}
@@ -566,7 +566,7 @@ def test_a_hard_signal_quarantines_at_once_without_a_probe(tmp_path):
     [entry] = _events(log, "target_degraded")
     assert entry.seq == event["audit_seq"] and entry.tool == "nuclei" and A in entry.target
     p = entry.parameters
-    assert p["thresholds"]["file"] == "target_health.json" and p["thresholds"]["version"] == "3"
+    assert p["thresholds"]["file"] == "target_health.json" and p["thresholds"]["version"] == "4"
     assert p["thresholds"]["sha256"] == RULES.sha256 and p["thresholds"]["thresholds"] == DEFAULTS
     assert p["executed_seq"] == _events(log, "action_executed")[-1].seq  # the action that tripped it
     assert "quarantined: no further action is sent to it in this run" in entry.reason

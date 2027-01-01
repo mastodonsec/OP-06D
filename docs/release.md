@@ -30,6 +30,9 @@ change, also:
 - regenerate the write-method exclusion list
   (`scripts/generate_nuclei_write_method_exclusions.py`, run against the new
   set) and review the ids it adds or removes;
+- regenerate the list of templates that name a port of their own
+  (`scripts/generate_nuclei_fixed_port_templates.py`, run against the new set)
+  and review it the same way;
 - update the toolchain tag (`TOOLCHAIN_TAG` in
   `.github/workflows/release.yml`), the pins in
   `scripts/check_image.py` (`EXPECTED_PINS`) and the lab's

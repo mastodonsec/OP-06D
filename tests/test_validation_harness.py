@@ -294,6 +294,9 @@ def _argvs():
     nu = NucleiTool(50, template_dir="/opt/nuclei-templates")
     out.append(nu.build_argv("/usr/local/bin/nuclei", "dvwa.lab", {}))
     out.append(nu.build_argv("/usr/local/bin/nuclei", "dvwa.lab", {"tags": ["tech", "cve"], "severity": ["info", "high"]}))
+    services = (("http", 80), ("https", 8443))
+    out += [nu.build_argv("/usr/local/bin/nuclei", "172.31.77.11", {}, "dvwa.lab", scan=scan)
+            for scan in nu._passes("172.31.77.11", {}, services)]
     hx = HttpxTool(50)
     out.append(hx.build_argv("/usr/local/bin/httpx", "172.31.77.11", [80], "dvwa.lab", config_path="/tmp/c.yaml"))
     out.append(hx.build_argv("/usr/local/bin/httpx", "172.31.77.11", [80, 443], config_path="/tmp/c.yaml"))

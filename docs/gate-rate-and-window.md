@@ -118,7 +118,7 @@ runs. No tool sends traffic at or after `end`.
   action that would not finish in that budget: `window_too_short`. nmap
   refuses when its estimate is longer than the budget; httpx and ffuf refuse
   when their estimate for the ports or web services this run found is longer;
-  nuclei refuses with less than 90 s left. Like `profile_too_slow`, the refusal is audited as a
+  nuclei refuses with less than 90 s left per web service it would scan. Like `profile_too_slow`, the refusal is audited as a
   denied `gate_decision`, takes no rate slot, asks for no approval, and is
   shown by `op06d plan` and the run brief. An action that waited for operator
   approval is checked again before it runs. Once the window has closed, the

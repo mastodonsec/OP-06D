@@ -571,7 +571,7 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/wrapper_argv.py
 ```
 
-Expected: eight `nmap` lines, two `httpx` lines, three `ffuf` lines and two
+Expected: eight `nmap` lines, two `httpx` lines, three `ffuf` lines and five
 `nuclei` lines. The first `httpx` line probes DVWA's port 80 with
 `-H "Host: dvwa.lab"` and `-sni dvwa.lab`; neither carries `-fr` or `-fhr` (redirects
 are not followed). Each `ffuf` line is one service: `-u http://172.31.77.11:80/FUZZ`
@@ -579,7 +579,11 @@ are not followed). Each `ffuf` line is one service: `-u http://172.31.77.11:80/F
 `-H "Host: dvwa.lab"`, `-rate 50 -t 10`, `-ac`, and no `-r`, `-recursion` or `-e`. The `--host-timeout`
 value differs per line: the wrapper sizes it from the port count and the rate
 (at 50 rps: `300s` for most profiles, `485s` for `aggressive`, `3488s` for
-`full`; see "Wrapper timeouts" in Step 12).
+`full`; see "Wrapper timeouts" in Step 12). The first two `nuclei` lines have the bare
+target `-u dvwa.lab`. The other three are one action on two confirmed services, with
+`-H "Host: dvwa.lab"` and `-sni dvwa.lab`: `-pt http` with `-u http://172.31.77.11:80`
+and `-u https://172.31.77.11:8443`; `-ept http,headless` with `-u 172.31.77.11`; and
+`-pt ssl` with `-u https://172.31.77.11:8443`.
 
 Save to `lab/captures/wrapper-argv.txt`.
 
@@ -594,7 +598,7 @@ docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/flag
 **7c. Record, per flag:** accepted / rejected ("unrecognized option", "flag
 provided but not defined") / accepted but renamed or ignored. The flags most
 likely to change between versions are nuclei's `-disable-redirects`, `-no-interactsh`, `-interactsh-server`,
-`-exclude-tags`, `-disable-update-check`, `-bs`, `-config`, httpx's `-allow`,
+`-exclude-tags`, `-pt`, `-ept`, `-disable-update-check`, `-bs`, `-config`, httpx's `-allow`,
 `-tls-grab`, `-td` and `-no-stdin`, ffuf's `-maxtime`, `-noninteractive`, `-ac` and
 `-sni`, and nmap's
 `--no-stylesheet` and `--host-timeout`. A flag that is "listed" but ignored is
@@ -660,11 +664,12 @@ Their `action_executed` audit entries carry `http_services=http://172.31.77.10:3
 and `http_services=http://172.31.77.11:80`, and the wordlist's files, commits and
 SHA-256s. The Juice Shop nuclei row
 (`nuclei_juice-shop_3000`) passes `{port: 3000, scheme: http}` explicitly,
-so nuclei is given `http://juice-shop.lab:3000` (the nuclei `port`/`scheme` parameters). Both halves
-matter: without the port, nuclei probes the default ports and Juice Shop only
-listens on 3000; with the port but no scheme, the wrapper defaults the scheme
-to `https`, which is wrong for plain HTTP on 3000. With both, it behaves like
-the DVWA rows rather than coming back empty. This matches the `RUNS` list in
+so nuclei is given the one URL `http://172.31.77.10:3000`, in one process, instead of the services
+httpx confirmed (the nuclei `port`/`scheme` parameters). A port without a scheme would
+default to `https`, which is wrong for plain HTTP on 3000. The two DVWA nuclei rows pass
+neither, so nuclei scans the service httpx confirmed, `http://172.31.77.11:80`, and runs its
+non-HTTP templates against the bare address in a second process; their `action_executed`
+audit entries carry `http_services=http://172.31.77.11:80`. This matches the `RUNS` list in
 `lab/scan_driver.py`. Also expect exactly two
 `dns_pinned` lines (`dvwa.lab`, `juice-shop.lab`, each pinned once even
 though each hostname is scanned in more than one row - resolve-once). A `denied`/`declined` row is

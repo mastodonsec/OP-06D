@@ -31,7 +31,7 @@ plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
 [2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
 [3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) defaults risk=ACTIVE_RECON: allowed
+[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 ```
 
 A host listed by name and by IP gets one ffuf action, like nmap and httpx. An

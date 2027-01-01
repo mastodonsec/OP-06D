@@ -50,7 +50,8 @@ finding identity (for coverage)
     ``(source_tool, asset IP or else hostname, port, category, stable key)``, and
     for a web finding on a target given by name also that host name (lower case,
     without a trailing dot): every httpx and ffuf finding, and nuclei's results of
-    type http or headless. In the tuple, the key is the nuclei template id or the nmap finding title / script
+    type http or headless. In the tuple, the key is the nuclei template id (with
+    ``:<matcher name>`` when a named matcher matched) or the nmap finding title / script
     id. It contains no timestamp and no run id, and a hostname target is
     keyed by the IP that was scanned, so the same observation has the same
     identity in every run, whichever other names are in scope. Three limits
@@ -84,7 +85,7 @@ from op06d.evidence import EvidenceStore
 
 FINDING_IDENTITY = (
     "finding_id = sha256(source_tool, asset IP or else hostname, port, category, "
-    "nuclei template id | nmap 'open <port>/<protocol>' | nmap 'host details' | nmap 'http-redirect:<location>'"
+    "nuclei template id[:matcher name] | nmap 'open <port>/<protocol>' | nmap 'host details' | nmap 'http-redirect:<location>'"
     "[, requested host name of a web finding])[:16]"
 )
 BUDGET_TERMINATIONS = frozenset({"max_tokens", "max_cost"})

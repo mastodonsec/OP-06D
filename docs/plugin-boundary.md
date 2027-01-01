@@ -149,6 +149,15 @@ the planner choosing it:
   approval. Otherwise the window check is sized for those services, `run`
   receives them as `http_services`, and the `action_executed` audit entry
   records `http_services=http://<ip>:<port>,...`.
+- `optional_http_services_from_run` on a tool that works on those services when
+  there are some, and also without them (nuclei), is the text the plan, preview
+  and brief show for its input. The toolbox looks the services up in the same
+  way, sizes the window check for them, passes them to `run` as `http_services`
+  and records them in the audit entry. With none, the action is not refused:
+  `run` receives no `http_services`, and the tool's coverage facts must say what
+  it did instead. A tool may declare `takes_http_services(parameters)`; when it
+  returns false for an action (nuclei: `port` or `scheme` is set), that action
+  gets no services and its line does not show the text.
 - `audit_facts` on any tool is a fixed string the toolbox appends to the
   tool's `action_executed` audit entry (ffuf: its wordlist files, commits,
   SHA-256s and entry counts).

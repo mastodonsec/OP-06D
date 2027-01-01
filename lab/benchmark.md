@@ -139,11 +139,12 @@ Metrics per run (definitions in `lab/benchmark_metrics.py`):
 **Finding identity** (what "the same finding" means for coverage): the normalizer's
 `finding_id`, i.e. the first 16 hex characters of SHA-256 over (source tool,
 asset IP or else hostname, port, category, key), where the key is the nuclei
-template id, the nmap finding title / script id, httpx's `web <port>/tcp`, or ffuf's `path <scheme>:<port> <path>`.
+template id (followed by `:<matcher name>` when a named matcher matched), the nmap finding title / script id, httpx's `web <port>/tcp`, or ffuf's `path <scheme>:<port> <path>`.
 For a web finding on a target given by name, the requested host name (lower case, without
 a trailing dot) is hashed too: every httpx and ffuf finding, and nuclei's results of type
 `http` or `headless`. A nuclei network result's
-port comes from its `host:port`; a category the severity mapping sets is the
+port comes from its `host:port`; the matched path and the extracted values are not part
+of the identity, so results that differ only in those are one finding; a category the severity mapping sets is the
 category hashed. It has no timestamp or run
 id, and a hostname target is keyed by the IP that was scanned; the identity depends only on the finding, never on
 which other names are in scope. Consequences: a web finding on a name and the same one on

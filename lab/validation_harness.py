@@ -214,6 +214,7 @@ NMAP_SOMEWHERE = ("-sn", "-F", "-sV", "-p-", "-A", "-p", "--script=")
 NUCLEI_EVERY = ("-config", "-u", "-t", "-jsonl", "-no-color", "-disable-update-check",
                 "-rate-limit", "-c", "-bs", "-timeout", "-retries", "-disable-redirects",
                 "-stats", "-eid", "-no-interactsh", "-severity", "-tags", "-exclude-tags")
+NUCLEI_SOMEWHERE = ("-H", "-sni", "-pt", "-ept")
 HTTPX_EVERY = ("-config", "-u", "-p", "-allow", "-json", "-silent", "-no-color", "-no-stdin",
                "-disable-update-check", "-probe", "-rl", "-t", "-timeout", "-retries")
 HTTPX_SOMEWHERE = ("-H", "-sni")
@@ -223,7 +224,7 @@ FFUF_EVERY = ("-config", "-u", "-w", "-X", "-mc", "-ac", "-rate", "-t", "-timeou
 FFUF_SOMEWHERE = ("-sni",)
 FFUF_NEVER = ("-r", "-recursion", "-e", "-d", "-x", "-replay-proxy")
 # lab/steps/wrapper_argv.py (RUNBOOK 7a)
-EXPECTED_NMAP_ARGVS, EXPECTED_HTTPX_ARGVS, EXPECTED_FFUF_ARGVS, EXPECTED_NUCLEI_ARGVS = 8, 2, 3, 2
+EXPECTED_NMAP_ARGVS, EXPECTED_HTTPX_ARGVS, EXPECTED_FFUF_ARGVS, EXPECTED_NUCLEI_ARGVS = 8, 2, 3, 5
 
 
 def _has_flag(argv: list[str], flag: str) -> bool:
@@ -247,7 +248,7 @@ def flag_problems(argvs: list[list[str]]) -> list[str]:
             if missing:
                 problems.append(f"{kind} argv #{i} missing {missing}")
     for kind, group, somewhere in (("nmap", nmap, NMAP_SOMEWHERE), ("httpx", httpx, HTTPX_SOMEWHERE),
-                                   ("ffuf", ffuf, FFUF_SOMEWHERE)):
+                                   ("ffuf", ffuf, FFUF_SOMEWHERE), ("nuclei", nuclei, NUCLEI_SOMEWHERE)):
         for f in somewhere:
             if not any(_has_flag(a, f) for a in group):
                 problems.append(f"no {kind} argv carries {f}")

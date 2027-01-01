@@ -124,7 +124,9 @@ def test_fixed_planner_run_states_what_each_action_assessed(tmp_path):
         "templates v10.5.1, tags tech, detect, panel, exposure, misconfig, config, 2820 templates "
         "loaded. Templates tagged vuln and the other intrusive and exploit tags are excluded, so "
         "generic web checks tagged vuln (for example missing security headers) were not run. "
-        "HTTP redirects are not followed.")
+        "No HTTP(S) service confirmed by httpx was available to scan, so for web services nuclei tried only "
+        "ports 80 and 443, and the few ports single templates name themselves; a web service on any other "
+        "port was not scanned. HTTP redirects are not followed.")
     assert c.not_performed == list(NOT_PERFORMED)
     assert c.gaps_note == ""
 

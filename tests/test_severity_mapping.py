@@ -352,14 +352,14 @@ def test_two_banner_matches_on_one_port_raise_one_finding():
     assert [f.evidence["template_id"] for f in found] == ["php-detect", "apache-detect"]  # order kept
 
 
-def test_the_same_banner_twice_on_one_port_raises_once_whatever_the_order():
+def test_the_same_banner_twice_on_one_port_is_one_raised_finding_whatever_the_order():
     a = _hit("apache-detect", extracted=["Apache/2.4.25"], matched_at=f"http://{HOST}/")
     b = _hit("apache-detect", extracted=["Apache/2.4.25"], matched_at=f"http://{HOST}:80/index.php")
     for hits in ((a, b), (b, a)):
-        found = _normalize(*hits)
-        assert sorted(f.severity.value for f in found) == ["info", "low"]
-    assert {f.finding_id for f in _normalize(a, b) if f.severity is Severity.LOW} == \
-        {f.finding_id for f in _normalize(b, a) if f.severity is Severity.LOW}
+        [found] = _normalize(*hits)
+        assert found.severity is Severity.LOW and found.evidence["source_severity"] == "info"
+        assert found.evidence["also_matched_at"] == [f"http://{HOST}:80/index.php"]
+    assert _normalize(a, b) == _normalize(b, a)
 
 
 def test_banners_on_different_ports_are_each_raised():

@@ -269,6 +269,13 @@ class Tool(Protocol):
     ``window_refusal`` again with ``http_services=``, and passes them to
     ``run`` as ``http_services`` (a sorted tuple of ``(scheme, port)``). They
     are never a parameter, so the planner cannot choose them.
+    ``optional_http_services_from_run: str``: the same services for a tool that
+    also works without them (nuclei): when there are none the action is not
+    refused and ``run`` gets no ``http_services``. The text says what the tool
+    does with and without them, and the plan shows it.
+    ``takes_http_services(parameters) -> bool``: for such a tool, whether this
+    invocation works on them (default: always); a hook that raises refuses the
+    action.
     ``audit_facts: str``: fixed facts about what the tool runs with (such as
     a bundled wordlist's source and sha256), appended to every
     ``action_executed`` audit entry of the tool.
@@ -403,7 +410,7 @@ class ActionPreview:
     approval_reasons: tuple[str, ...] = ()
     scan_addresses: tuple[str, ...] = ()  # the pinned addresses for a hostname; () otherwise
     stage: str = ""  # STAGE_TOOL for a refusal, the gate stage for a gate decision
-    inputs: str = ""  # what the tool takes from the run itself (open_ports_from_run, http_services_from_run), or ""
+    inputs: str = ""  # what the tool takes from the run itself (open_ports_from_run, http_services_from_run, optional_http_services_from_run), or ""
     # A tool without a packets-per-second cap that the engagement lists in
     # intensity.allow_uncapped: "pre-approved by the engagement (...): ..."; "" otherwise.
     pre_approved: str = ""
@@ -614,9 +621,19 @@ def _services_from_run(tool: object) -> str:
     return " ".join(text.split()) if isinstance(text, str) else ""
 
 
-def _inputs_from_run(tool: object) -> str:
-    """What the tool takes from the run itself, as the plan shows it, or ""."""
-    return _ports_from_run(tool) or _services_from_run(tool)
+def _optional_services_from_run(tool: object, params: Mapping[str, Any]) -> str:
+    """The tool's ``optional_http_services_from_run`` text, or "" for a tool
+    that does not take them or an invocation that does not work on them
+    (``takes_http_services``)."""
+    text = getattr(tool, "optional_http_services_from_run", "")
+    text = " ".join(text.split()) if isinstance(text, str) else ""
+    hook = getattr(tool, "takes_http_services", None)
+    return text if text and (hook is None or hook(dict(params))) else ""
+
+
+def _inputs_from_run(tool: object, params: Mapping[str, Any]) -> str:
+    """What this invocation takes from the run itself, as the plan shows it, or ""."""
+    return _ports_from_run(tool) or _services_from_run(tool) or _optional_services_from_run(tool, params)
 
 
 def _audit_facts(tool: object) -> str:
@@ -876,7 +893,7 @@ class GatedToolbox:
             refusal = self.__quarantine_refusal(action) or refusal
         # A tool that works on what this run found (open ports, HTTP(S) services): the
         # plan says which, since they are known only when it runs.
-        inputs = _inputs_from_run(tool)
+        inputs = _inputs_from_run(tool, action.parameters) if tool is not None else ""
         approved_by_engagement = self.__pre_approval(tool)
         pre = approved_by_engagement["text"] if approved_by_engagement else ""
         if not refusal and tool is not None and tool.name in self.__egress_tools:
@@ -1118,17 +1135,22 @@ class GatedToolbox:
                           f"{where} in this run, so {tool.name} had nothing to work on there")
         return kept, ""
 
-    def __run_inputs_at(self, tool: Tool, target: str, address: str,
+    def __run_inputs_at(self, tool: Tool, params: Mapping[str, Any], target: str, address: str,
                         hostname: str | None) -> tuple[dict[str, Any] | None, str]:
         """The ``run`` keywords a tool that works on this run's results gets for
         ``address`` (``open_ports``, or ``http_services`` confirmed for
-        ``hostname``), ``{}`` for any other tool, or ``(None, refusal)`` when there is nothing to work on."""
+        ``hostname``), ``{}`` for any other tool and for one that works without
+        services when there are none, or ``(None, refusal)`` when there is
+        nothing to work on."""
         if _ports_from_run(tool):
             ports, why = self.__open_ports_at(tool, target, address)
             return ({"open_ports": ports}, "") if ports is not None else (None, why)
         if _services_from_run(tool):
             services, why = self.__http_services_at(tool, target, address, hostname)
             return ({"http_services": services}, "") if services is not None else (None, why)
+        if _optional_services_from_run(tool, params):
+            services, _ = self.__http_services_at(tool, target, address, hostname)
+            return ({"http_services": services} if services is not None else {}), ""
         return {}, ""
 
     def __run_inputs_refusal(self, action: ToolAction, tool: Tool, not_after: datetime | None) -> str | None:
@@ -1141,7 +1163,7 @@ class GatedToolbox:
         if not decision.allowed:
             return None
         address = decision.resolved_ips[0] if decision.resolved_ips else action.target
-        inputs, why = self.__run_inputs_at(tool, action.target, address,
+        inputs, why = self.__run_inputs_at(tool, action.parameters, action.target, address,
                                            action.target if decision.resolved_ips else None)
         if inputs is None:
             return f"deny: {why}"
@@ -1182,7 +1204,7 @@ class GatedToolbox:
         refusal, tool, risk, needs = self.__before_gate(action, not_after)
         if tool is not None:  # a quarantined address: before the run inputs and the egress check
             refusal = self.__quarantine_refusal(action) or refusal
-        if not refusal and tool is not None and _inputs_from_run(tool):
+        if not refusal and tool is not None and _inputs_from_run(tool, action.parameters):
             refusal = self.__run_inputs_refusal(action, tool, not_after)
         if not refusal and tool is not None and tool.name in self.__egress_tools:
             refusal = self.__egress_refusal(action, live=True)
@@ -1227,7 +1249,11 @@ class GatedToolbox:
                 decision = dataclasses.replace(
                     decision, reason=f"{decision.reason}; operator approved ({why})")
                 # The wait for the operator used some of the time: check the fit again.
-                late = self.__window_refusal(tool, action.parameters, not_after)
+                pinned_ip = decision.resolved_ips[0] if decision.resolved_ips else None
+                again, _ = self.__run_inputs_at(tool, action.parameters, action.target,
+                                                pinned_ip or action.target, action.target if pinned_ip else None)
+                late = self.__window_refusal(tool, action.parameters, not_after,
+                                             (again or {}).get("open_ports"), (again or {}).get("http_services"))
                 if late:
                     reason = f"deny: {late} (after operator approval)"
                     try:
@@ -1249,7 +1275,7 @@ class GatedToolbox:
             scan_target = decision.resolved_ips[0] if decision.resolved_ips else action.target
             hostname = action.target if decision.resolved_ips else None
             # The same pin as the check before the gate, so the same ports or services.
-            run_kwargs, why = self.__run_inputs_at(tool, action.target, scan_target, hostname)
+            run_kwargs, why = self.__run_inputs_at(tool, action.parameters, action.target, scan_target, hostname)
             if run_kwargs is None:
                 return self.__deny_after_gate(action, sink, decision, f"deny: {why}", risk)
             open_ports = run_kwargs.get("open_ports")
