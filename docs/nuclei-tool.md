@@ -445,6 +445,27 @@ the result's `type` is `http` or `headless` (without a type, when `matched_at` i
 `http` or `https` URL). Findings of the other types are about the address: the same
 one seen through two names is one finding.
 
+What identifies the check in the `finding_id` is the template id and, when a named
+matcher matched, the matcher name. So a template that matches several matchers on one
+service gives one finding per matcher, each naming its matcher in the title:
+`Wappalyzer Technology Detection: php`, `Wappalyzer Technology Detection: apache`. A
+matcher name in a title is one line of at most 80 characters; the evidence keeps it in
+`matcher_name`.
+
+The matched path and the extracted values are not part of the ID, because some
+templates request random paths and versions change. Results of one action that differ
+only in those are one finding:
+
+- `matched_at` is the first of the matched URLs in sorted order, and `also_matched_at`
+  lists the others (the field is there only when there are others);
+- `extracted` holds every distinct extracted value;
+- the severity is the highest of the results.
+
+None of this depends on the order of nuclei's output. `summary.findings` counts
+nuclei's results, so it can be higher than the number of findings in the action's
+`done` line, which is the number stored for the action. Results marked as known false
+positives are left out first ([Known false positives](#known-false-positives)).
+
 In the report, `php-detect` and `tech-detect`'s `php` match merge with OpenVAS's
 PHP findings on the same host and port into one `PHP <version> detected` finding; `apache-detect`,
 `nginx-version`, `openssh-detect` and `tech-detect`'s `apache` and `nginx` matches
@@ -640,7 +661,7 @@ The rules:
    without a port counts as port 80 (`http`) or 443 (`https`). When several
    results qualify, for example `apache-detect` and `php-detect` on the same
    web server, the one whose template comes first in the rule's
-   `template_ids` is raised and the others stay as nuclei rated them. Each
+   `template_ids`, then the lowest `finding_id`, is raised and the others stay as nuclei rated them. Each
    action is normalized on its own, so two actions in one run that both find
    the same banner each raise one.
 3. These rules map only nuclei findings. nmap's open-port and service

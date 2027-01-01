@@ -20,7 +20,10 @@ Design rules, each load-bearing:
   scanned. The ID depends on the finding only, never on the rest of the scope,
   a timestamp or anything else that varies run to run, so re-running a scan or
   deduplicating across runs is possible (the lab repeatability check and
-  the evidence store both depend on this).
+  the evidence store both depend on this). For nuclei the key is the template
+  id, with the matcher name when the result has one (``nuclei_key``). Results
+  of one action with the same ID are one finding that keeps every matched URL
+  and extracted value, so none replaces another in the store.
 * **No cross-tool reconciliation here.** nmap and nuclei disagreeing about a
   service's identity (PLANTED_VULNS correction C-1: nmap calls port 3000
   `ppp`, nuclei says `http`) is real and stored as-is, as two findings;
@@ -55,6 +58,7 @@ Design rules, each load-bearing:
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from enum import Enum
 from typing import Any, Callable, Mapping, Sequence
@@ -648,6 +652,26 @@ def _nuclei_web(result_type: object, matched_at: object) -> bool:
     return (_nuclei_scheme_port(matched_at)[0] or "").lower() in ("http", "https")
 
 
+_MATCHER_TITLE_CHARS = 80
+
+
+def nuclei_key(template_id: object, matcher_name: object, name: str = "") -> str:
+    """What identifies a nuclei finding on its asset: the template id (``name``
+    for a result without one) and, when a named matcher matched, its name. The
+    matched path and the extracted values are not part of it: some templates
+    request random paths, and versions change between runs."""
+    base = str(template_id or "") or name
+    return f"{base}:{matcher_name}" if matcher_name else base
+
+
+def _nuclei_title(name: str, matcher_name: object) -> str:
+    """``name``, and which matcher matched: one line of printable text, cut when long."""
+    matcher = " ".join("".join(c if c.isprintable() else " " for c in str(matcher_name or "")).split())
+    if len(matcher) > _MATCHER_TITLE_CHARS:
+        matcher = matcher[:_MATCHER_TITLE_CHARS - 3] + "..."
+    return f"{name}: {matcher}" if matcher else name
+
+
 def _nuclei_finding(
     f: dict[str, Any], hostname: str | None, provenance: Provenance, issues: list[NormalizationIssue],
     tag_categories: dict[str, Category] | None = None,
@@ -659,22 +683,68 @@ def _nuclei_finding(
     asset = Asset(hostname=hostname, ip=f.get("ip") or None, port=port,
                   protocol="tcp" if port else None, scheme=scheme)
     template_id = f.get("template_id") or ""
-    title = f.get("name") or template_id or "nuclei finding"
+    name = f.get("name") or template_id or "nuclei finding"
+    matcher = f.get("matcher_name") or None
     evidence = {
         "matched_at": f.get("matched_at"),
-        "matcher_name": f.get("matcher_name") or None,
+        "matcher_name": matcher,
         "extracted": list(f.get("extracted") or []),
         "template_id": template_id,
     }
     return _finding(
-        "nuclei", category, title, severity, asset, f.get("description"), evidence,
+        "nuclei", category, _nuclei_title(name, matcher), severity, asset, f.get("description"), evidence,
         list(f.get("references") or []), _cve_list(f.get("cve")), f.get("cvss_score"),
-        sorted(tags), provenance, key=template_id or title,
+        sorted(tags), provenance, key=nuclei_key(template_id, matcher, name),
         web=_nuclei_web(f.get("type"), f.get("matched_at")),
     )
 
 
 _SEVERITY_RANK = {s: i for i, s in enumerate(Severity)}
+
+
+def _union(lists: Sequence[list[Any]]) -> list[Any]:
+    """Every distinct value, in the order first seen."""
+    out: list[Any] = []
+    for values in lists:
+        out += [v for v in values if v not in out]
+    return out
+
+
+def _combine_same_id(findings: Sequence[Finding]) -> list[Finding]:
+    """One finding per ``finding_id``. Results that share one (the same
+    template, matcher, port and, for web results, host name) become one
+    finding: ``matched_at`` is the first URL in sorted order and
+    ``also_matched_at`` lists the others, ``extracted`` holds every distinct
+    value, and severity and CVSS score are the highest. The content does not
+    depend on the order of the results. A finding of its own is unchanged."""
+    groups: dict[str, list[Finding]] = {}
+    for f in findings:
+        groups.setdefault(f.finding_id, []).append(f)
+    out = []
+    for group in groups.values():
+        if len(group) == 1:
+            out.append(group[0])
+            continue
+        group.sort(key=lambda f: (str(f.evidence["matched_at"] or ""),
+                                  json.dumps(f.model_dump(mode="json"), sort_keys=True, default=repr)))
+        first = group[0]
+        urls = _union([[f.evidence["matched_at"]] for f in group if f.evidence["matched_at"]])
+        evidence = {**first.evidence, "matched_at": urls[0] if urls else first.evidence["matched_at"],
+                    "extracted": _union([f.evidence["extracted"] for f in group])}
+        if len(urls) > 1:
+            evidence["also_matched_at"] = urls[1:]
+        scores = [f.cvss_score for f in group if f.cvss_score is not None]
+        out.append(first.model_copy(update={
+            "severity": max((f.severity for f in group), key=_SEVERITY_RANK.__getitem__),
+            "evidence": evidence,
+            "references": _union([f.references for f in group]),
+            "cve": _union([f.cve for f in group]),
+            "cvss_score": max(scores) if scores else None,
+            "tags": sorted(_union([f.tags for f in group])),
+        }))
+    return out
+
+
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _SSH_PROTOCOL_PREFIX_RE = re.compile(r"^\s*SSH-\d+(?:\.\d+)*-", re.IGNORECASE)
 _VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
@@ -730,7 +800,7 @@ def apply_severity_mapping(findings: list[Finding], mapping: SeverityMapping) ->
         category = rule.category or f.category
         evidence = {**f.evidence, "source_severity": f.severity.value,
                     "severity_rule": {"id": rule.id, "reason": rule.reason}}
-        key = str(f.evidence.get("template_id") or "") or f.title
+        key = nuclei_key(f.evidence.get("template_id"), f.evidence.get("matcher_name"))
         # The new category changes the ID; whether it holds the host name does not change.
         web = f.finding_id == _finding_id(f.source_tool, f.asset, f.category, key, web=True)
         out[index] = f.model_copy(update={
@@ -959,7 +1029,8 @@ def normalize_nuclei(
     from ``findings``); their presence is reported as an issue instead.
     ``severity_mapping`` adds its tag table to the category mapping and
     applies its rules (``apply_severity_mapping``); without it, severity and
-    category are the tool's own."""
+    category are the tool's own. Every returned ``finding_id`` is unique
+    (``_combine_same_id``)."""
     issues: list[NormalizationIssue] = []
     if not isinstance(findings, dict):
         issues.append(_malformed("malformed_nuclei_output", "findings is not a dict", findings))
@@ -1000,6 +1071,7 @@ def normalize_nuclei(
         out.append(_nuclei_finding(f, hostname, provenance, issues,
                                    severity_mapping.tag_categories if severity_mapping else None))
 
+    out = _combine_same_id(out)
     if severity_mapping is not None:
         out = apply_severity_mapping(out, severity_mapping)
     return out, issues

@@ -123,7 +123,7 @@ def test_a_real_waf_matcher_is_reported_as_before(tmp_path):
     run = _run_through_store(tmp_path, ("cloudflare",))
     report = build_report(run)
     [view] = _report_findings(report)
-    assert view.title == "WAF Detection"
+    assert view.title == "WAF Detection: cloudflare"
     assert view.evidence["matcher_name"] == "cloudflare"
     assert _notes(report) == []
 
