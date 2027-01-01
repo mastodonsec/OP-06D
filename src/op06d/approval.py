@@ -440,7 +440,10 @@ class _Prompt:
         if found is not None:
             self.discarded = bool(self.discarded) or found
         if self._in_input:
-            line, how = self._src.read(shown, asked_at, self.deadline)
+            above, newline, last = shown.rpartition("\n")
+            if newline:  # libedit counts columns across a newline and wraps in the wrong place
+                self._write(above + newline)
+            line, how = self._src.read(last, asked_at, self.deadline)
         else:
             self._write(shown)
             line, how = self._src.read(None, asked_at, self.deadline)
@@ -459,7 +462,9 @@ def ask(text: str, *, accepted: Collection[str], again: str, timeout: float,
     not accepted is said back, followed by ``again``, and the prompt is asked
     again. ``write`` shows a prompt; with ``prompt_in_input`` the prompt is passed
     to the read instead (``input(prompt)``, so ``readline`` knows where the answer
-    starts). ``input_fn`` None reads stdin; ``source`` is a test's stand-in."""
+    starts); of a prompt with several lines only the last one is, and ``write``, which
+    must then write to stdout as ``input`` does and flush, shows the lines above it.
+    ``input_fn`` None reads stdin; ``source`` is a test's stand-in."""
     words = {a.lower() for a in accepted}
     prompt = _Prompt(timeout, write, input_fn, prompt_in_input, source)
     reasks = 0
@@ -515,7 +520,7 @@ def ask_code(text: Callable[[str], str], *, again: str, timeout: float, write: C
                 return CodeAsked("wrong_codes", attempts, prompt.discarded)
             if time.monotonic() >= prompt.deadline:
                 return CodeAsked("timeout", attempts, prompt.discarded)
-            shown = f"wrong code ({attempts} of {CODE_ATTEMPTS}); {again}"
+            shown = f"wrong code ({attempts} of {CODE_ATTEMPTS})\n{again}"
     except Exception:  # not raised on: an error could carry the prompt's text, and with it the code
         return CodeAsked("eof", attempts, prompt.discarded if prompt is not None else None)
 
@@ -584,7 +589,8 @@ class ConsoleApprover(ApprovalHook):
         return (self._describe(request)
                 + f"digest    : {request.request_digest[:DIGEST_SHOWN]}\n"
                 f"code      : {code}\n"
-                f"Approve? Type the code (n or Enter denies; times out after {self._timeout:.0f}s and denies): ")
+                f"No answer within {self._timeout:.0f}s denies.\n"
+                "Approve? Type the code (n or Enter denies): ")
 
     def _describe(self, request: ApprovalRequest) -> str:
         # request.parameters is already redacted by GatedToolbox before this

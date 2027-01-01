@@ -1379,7 +1379,8 @@ that code approves:
 ```
 digest    : <first 12 characters of request_digest>
 code      : <6 characters>
-Approve? Type the code (n or Enter denies; times out after <seconds>s and denies):
+No answer within <seconds>s denies.
+Approve? Type the code (n or Enter denies):
 ```
 
 A declined action is not run, and the run goes on with the next action: the fixed

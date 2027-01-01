@@ -407,8 +407,8 @@ def ask_brief_code(what: str, digest: str, *, timeout: float, input_fn: Callable
     what the brief covers."""
     asked = ask_code(
         lambda code: (f"brief : {what}\ndigest: {digest[:DIGEST_SHOWN]}\ncode  : {code}\n"
-                      "EXIT / RUN NOW? Type the code and press Enter to RUN NOW. exit, n, "
-                      f"Enter, or no answer within {timeout:.0f}s EXITs, and nothing is run. [EXIT]: "),
+                      f"EXIT / RUN NOW? No answer within {timeout:.0f}s EXITs. After EXIT nothing is run.\n"
+                      "Type the code to RUN NOW (Enter, n or exit: EXIT) [EXIT]: "),
         again="type the code shown above to RUN NOW or exit (Enter EXITs). [EXIT]: ", timeout=timeout,
         write=prompt or (lambda message: print(message, end="", flush=True)), input_fn=input_fn,
         prompt_in_input=prompt_in_input)
