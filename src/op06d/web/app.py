@@ -163,7 +163,8 @@ def _templates() -> Environment:
                       trim_blocks=True, lstrip_blocks=True)
     env.filters.update(when=when, duration=duration, status_label=status_label, status_tone=status_tone,
                        severity=severity_of, type=type_of, target=target, web_link=is_web_link, pretty=pretty, visible=chat.visible,
-                       status_key=status_key, help_label=help_label)
+                       status_key=status_key, help_label=help_label,
+                       severity_totals=lambda run: _severity_total([run]))
     env.globals.update(help_text=help_texts.text, help_key=help_texts.key, help_values=help_texts.values,
                        version=__version__, severities=SEVERITIES, htmx=HTMX)
     return env
@@ -328,18 +329,17 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
             raise reader.NotFound("no such output folder")
         return folders[number]
 
-    running = run_pages.RunPages(WorkerClient(control), folders, page, _form) if control is not None else None
-
-    def known_active(run: reader.RunSummary, active: str | None) -> reader.RunSummary:
-        """The run as the worker knows it: in a container the lock alone cannot tell."""
-        return run.model_copy(update={"active": reader.ACTIVE}) if run.active and run.run_id == active else run
+    running = run_pages.RunPages(WorkerClient(control), folders, page, _form, duration) if control is not None else None
 
     def run_values(number: int, run_id: str) -> tuple[reader.RunDetail, dict[str, Any] | None]:
         """A run, and its live panel while the worker is running it."""
-        detail = reader.get_run(folder(number), run_id, check_active=True)
-        live = running.panel(run_id) if running is not None else None
-        if live is not None:
-            detail = detail.model_copy(update={"summary": known_active(detail.summary, run_id)})
+        out = folder(number)
+        live = running.panel(run_id, below=True) if running is not None else None  # first: a run that ends now is followed
+        detail = reader.get_run(out, run_id, check_active=True)
+        if running is not None and live is not None:
+            summary = run_pages.known_active(detail.summary, run_id)
+            detail = detail.model_copy(update={"summary": summary})
+            live["status_key"] = running.status_key(summary)
         return detail, live
 
     def panel(number: int, run_id: str, notice: str = "", draft: str = "",
@@ -401,7 +401,7 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
         found = reader.list_runs(folders, check_active=True)
         numbers = {out: n for n, out in enumerate(folders)}
         active = running.active_run() if running is not None else None
-        runs = sorted((known_active(r, active) for r in found.runs), key=lambda r: r.started_at, reverse=True)
+        runs = sorted((run_pages.known_active(r, active) for r in found.runs), key=lambda r: r.started_at, reverse=True)
         return page("runs.html", runs=runs, errors=found.errors, numbers=numbers, folders=folders,
                     active=sum(r.active == reader.ACTIVE for r in runs),
                     unconfirmed=sum(r.active == reader.UNCONFIRMED for r in runs), totals=_severity_total(runs))
@@ -424,7 +424,7 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
         decisions = {d.action_id: d for d in detail.gate_decisions}
         return page("actions.html", number=number, detail=detail, run=detail.summary, tab="actions",
                     actions=[(a, decisions[a.action_id]) for a in detail.actions],
-                    totals=_severity_total([detail.summary]), live=live,
+                    live=live,
                     chat=panel(number, run_id, refused=refuses(detail)))
 
     @app.get("/runs/{number}/{run_id}/report")

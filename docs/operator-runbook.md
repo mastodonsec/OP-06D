@@ -2095,9 +2095,11 @@ then lets you choose the planner for each run.
 2. **Start** reads the file again, and refuses it when it changed after it was listed. The
    page shows the [run brief](#the-run-brief). Nothing has been sent to the targets.
 3. **RUN NOW** starts the run. **Exit** ends it with status `exited`.
-4. The run's page shows its state, the current action, the counts and the latest activity,
-   refreshed every two seconds. The findings below are those stored when the page was opened:
-   use **Refresh**.
+4. The run's page shows its state, the current action, the latest activity, and the status,
+   duration and counts, refreshed every two seconds. The table of findings or actions does not
+   change during the run: use **Refresh** to load new ones. When the run ends, the page shows
+   its final status, duration and counts and loads the table again once, for the open tab and
+   severity filter.
 5. An action that needs your approval shows a card with the tool, target, parameters, risk
    and reasons. Every open page shows a banner until it is answered. Choose **Approve** or
    **Decline**.
@@ -2353,7 +2355,9 @@ ends every session. Anyone with the code can read all findings in those folders.
   the report merges duplicates, so its count can be lower.
 - **Open report** shows the run's HTML report, built from the evidence store.
 
-The pages do not update by themselves: use **Refresh**.
+The pages do not update by themselves: use **Refresh**. Only with `--control`, the page of a
+run that the worker is running updates its status and counts
+([Run from the browser](#run-from-the-browser)).
 
 A **?** button next to a label explains it: point at it, reach it with Tab, or click or tap it. Esc closes the text.
 

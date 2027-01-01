@@ -46,6 +46,7 @@ h1, h2, h3, p { margin: 0; }
 main { display: grid; gap: 20px; padding: 24px 28px 40px; }
 
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
+.run-status { display: grid; gap: 20px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; }
 .count { padding: 14px 18px; border-top: 5px solid var(--tile, var(--border)); }
 .count-label { color: var(--muted); font-size: 13px; }

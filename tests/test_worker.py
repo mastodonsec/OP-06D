@@ -494,7 +494,7 @@ def test_a_get_changes_nothing(tmp_path):
             return [p for p in site.control.rglob("*.json") if p.parent.name in ("requests", "results")]
         before, kept = contents(site.out), requests()
         for url in ("/", "/run", "/run/stage", f"/run/controls?run={run_id}", f"/run/now?run={run_id}", "/run/banner",
-                    f"/runs/0/{run_id}", f"/runs/0/{run_id}/actions", "/run/controls?run=../worker", "/run/now?run=x"):
+                    f"/run/status?run={run_id}", f"/runs/0/{run_id}", f"/runs/0/{run_id}/actions", "/run/controls?run=../worker", "/run/now?run=x"):
             assert site.browser.get(url).status in (200, 303), url
         for url in runs.POSTS:
             assert site.browser.get(f"{url}?run={run_id}&command=approve").status in (404, 405)
@@ -537,6 +537,77 @@ def test_a_part_is_drawn_again_only_when_it_changes(tmp_path):
         site.press("Decline")
         site.ended()
         assert "The run has ended" in site.page(f"/run/controls?run={run_id}&shown={card}")
+
+
+def polled(text: str, name: str) -> str | None:
+    """The address a part of the page fetches every two seconds; None when it does not."""
+    found = re.search(rf'hx-get="(/run/{name}\?[^"]*)" hx-trigger="every 2s"', text)
+    return html.unescape(found[1]) if found else None
+
+
+def fact(text: str, label: str) -> str:
+    """One value of the status card."""
+    value = re.search(rf"<dt>{label}.*?</dt><dd>(.*?)</dd>", text, re.S)[1]
+    return re.sub(r"<[^>]+>", "", value).strip()
+
+
+def count(text: str, label: str) -> int:
+    return int(re.search(rf'<div class="count-label">{label}.*?<div class="count-value">(\d+)</div>', text, re.S)[1])
+
+
+@pytest.mark.parametrize("tab", ["", "?severity=info", "/actions"])
+def test_the_status_follows_the_run_and_the_table_is_loaded_again_at_its_end(tmp_path, tab):
+    write(tmp_path / "engagements")
+    with Site(tmp_path, Tool(risky=True)) as site:
+        run_id = site.begin()
+        url = f"/runs/0/{run_id}{tab}"
+        site.wait(lambda: site._try("Approve"))
+        text = site.page(url)
+        part, panel = polled(text, "status"), polled(text, "controls")
+        assert part and panel and polled(text, "now") and fact(text, "Status") == "Running"
+        [again] = re.findall(r'hx-get="([^"]+)" hx-trigger="run-ended from:body" hx-target="#results"', text)
+        assert again == url
+
+        def seconds(answer):
+            assert answer.status == 200 and fact(answer.text, "Status") == "Running" and polled(answer.text, "status")
+            assert "hx-trigger-after-swap" not in answer.headers and count(answer.text, "Actions run") == 0
+            return int(fact(answer.text, "Duration")[:-1])
+        first = seconds(site.browser.get(f"/run/status?run={run_id}"))
+        site.wait(lambda: (a := site.browser.get(part)).status == 200 and seconds(a) > first)
+
+        site.press("Approve")
+        site.ended()
+        end = site.browser.get(part)
+        [run] = reader.runs_in(site.out / "evidence.db")
+        assert end.headers["hx-trigger-after-swap"] == runs.ENDED and "hx-get" not in end.text
+        assert fact(end.text, "Status") == "Completed" and fact(end.text, "Duration") == web.duration(run)
+        assert count(end.text, "Findings") == run.counts.findings > 0
+        assert count(end.text, "Actions run") == run.counts.executed > 0
+        said = site.page(panel)
+        assert "The run has ended." in said and "Show its results" not in said and "hx-get" not in said
+        assert "Show its results" in site.page(f"/run/controls?run={run_id}")  # as on /run
+
+        text = site.page(again)  # what the event loads
+        assert 'id="results"' in text and "run-ended" not in text and "every 2s" not in text
+        if tab == "?severity=info":
+            assert re.search(r'severity=info" aria-current="true"', text)
+        if tab == "/actions":
+            assert "Gate decision" in text
+
+
+def test_a_store_that_cannot_be_read_keeps_the_status_part(tmp_path, monkeypatch):
+    write(tmp_path / "engagements")
+    with Site(tmp_path) as site:
+        run_id = site.begin()
+        site.ended()
+        assert site.browser.get(f"/run/status?run={run_id}").status == 200
+
+        def busy(db):
+            raise reader.StoreBusy("busy")
+        with monkeypatch.context() as m:
+            m.setattr(reader, "runs_in", busy)
+            assert site.browser.get(f"/run/status?run={run_id}").status == 204
+        assert site.browser.get("/run/status?run=x").status == 204
 
 
 # --- what is shown is untrusted -----------------------------------------------------------------------------
@@ -587,6 +658,18 @@ def test_hostile_text_is_escaped_on_every_new_page(tmp_path):
         site.ended()
         look(site, "/run", "/", f"/runs/0/{run_id}", f"/runs/0/{run_id}/actions")
     assert tool.calls and "&lt;script&gt;" in seen[-2]
+
+
+def test_hostile_text_is_escaped_in_the_status_part(tmp_path, monkeypatch):
+    write(tmp_path / "engagements")
+    with Site(tmp_path) as site:
+        run_id = site.begin()
+        site.ended()
+        real = reader.runs_in
+        monkeypatch.setattr(reader, "runs_in", lambda db: [r.model_copy(update=dict.fromkeys(
+            ("status", "started_at", "provider", "model", "termination"), EVIL) | {"planner": "llm"}) for r in real(db)])
+        text = site.page(f"/run/status?run={run_id}")
+        assert "<script>" not in text and text.count("&lt;script&gt;") >= 4
 
 
 def test_a_log_line_is_escaped(tmp_path):
@@ -777,6 +860,7 @@ def test_without_control_the_web_ui_is_read_only(tmp_path):
     for url in ("/", f"/runs/0/{run_id}"):
         page = browser.get(url).text
         assert "/run/" not in page and 'href="/run"' not in page and "Read-only<br>" in page
+        assert "every 2s" not in page and "run-ended" not in page
     for url in runs.POSTS:
         assert browser.send("POST", url, headers=ORIGIN).status == 405
 

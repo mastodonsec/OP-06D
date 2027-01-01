@@ -1,8 +1,8 @@
 {# The card of an awaited approval, and Stop. Replaced only when its key changes, never under the pointer. #}
 {% import "macros.html" as ui %}
-<div class="controls" id="controls"{% if controls.phase != "ended" %} hx-get="/run/controls?run={{ controls.run_id|urlencode }}&amp;shown={{ controls.key }}" hx-trigger="every 2s" hx-target="this" hx-select="unset" hx-swap="outerHTML"{% endif %}>
+<div class="controls" id="controls"{% if controls.phase != "ended" %} hx-get="/run/controls?run={{ controls.run_id|urlencode }}{% if controls.below %}&amp;below=1{% endif %}&amp;shown={{ controls.key }}" hx-trigger="every 2s" hx-target="this" hx-select="unset" hx-swap="outerHTML"{% endif %}>
 {% if controls.phase == "ended" %}
-  <div class="notice plain" role="status">The run has ended. <a href="{{ controls.own or "/run" }}" {{ ui.whole_page() }}>Show its results</a></div>
+  <div class="notice plain" role="status">The run has ended.{% if not controls.below %} <a href="{{ controls.own or "/run" }}" {{ ui.whole_page() }}>Show its results</a>{% endif %}</div>
 {% elif controls.phase == "no_worker" %}
   <div class="notice" role="alert"><strong>The worker does not answer.</strong> The buttons are back when it does.</div>
 {% elif controls.phase == "brief" or controls.phase == "wait" %}

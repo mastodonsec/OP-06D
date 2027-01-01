@@ -41,8 +41,9 @@ TEXTS: dict[str, str] = {
     "start.start": "Start checks the file again and shows its run brief. Nothing is sent to a target before RUN NOW.",
     "start.brief": "Every action this run would take and what the gate would decide, as the run itself worked it out. "
                    "Each action is checked again when it runs.",
-    "live.now": "What the run is doing, from its control folder, its audit log and its evidence store, every two "
-                "seconds. The findings below are those stored when the page was opened: use Refresh.",
+    "live.now": "What the run is doing. This panel, the status and the counts are refreshed every two seconds. The "
+                "table of findings or actions is not: use Refresh for new ones. It is loaded again once when the run "
+                "ends.",
     "live.approval": "The gate allows this action, but its risk needs your decision. It runs only if you approve it.",
     # The findings tab.
     "findings.severity": "How serious the finding is: the tool's own rating, or a higher one when a rule of OP-06D's "

@@ -10,7 +10,9 @@ and the worker or its run decides. Every button is a POST (``POSTS``) that
 only reads. Each button carries a uuid of its own, so a double click is one request.
 
 The parts of a page that change are fetched again every two seconds. A part with a
-button in it is replaced only when what it asks changes (its ``shown`` key).
+button in it is replaced only when what it asks changes (its ``shown`` key). The
+status part says once that the run has ended (``ENDED``), and the page then loads its
+table again.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ START, ANSWER, STOP = "/run/start", "/run/answer", "/run/stop"
 POSTS = frozenset({START, ANSWER, STOP})
 FORM_BYTES = 8 * 1024
 WORKER_COMMAND = "op06d worker --engagements engagements --out out --control control"
+ENDED = "run-ended"  # the browser event that loads the results again
 _KEPT = 64  # answered requests and followed runs remembered
 
 # What the page shows of the worker and its run.
@@ -62,10 +65,17 @@ class Look:
         return self.pending is not None
 
 
+def known_active(run: reader.RunSummary, active: str | None) -> reader.RunSummary:
+    """The run as the worker knows it: in a container the lock alone cannot tell."""
+    return run.model_copy(update={"active": reader.ACTIVE}) if run.active and run.run_id == active else run
+
+
 class RunPages:
     def __init__(self, client: WorkerClient, folders: Sequence[str], page: Callable[..., HTMLResponse],
-                 form: Callable[[Request, int], Awaitable[dict[str, list[str]] | None]]) -> None:
+                 form: Callable[[Request, int], Awaitable[dict[str, list[str]] | None]],
+                 duration: Callable[[reader.RunSummary], str]) -> None:
         self._client, self._folders, self._page, self._form = client, folders, page, form
+        self._duration = duration
         self._lock = threading.Lock()
         self._answered: deque[str] = deque(maxlen=_KEPT)  # the request ids this server had accepted
         self._numbers: dict[str, int] = {}
@@ -144,8 +154,9 @@ class RunPages:
         return {"look": look, "worker": worker, "key": key, "click": self._click, "command": WORKER_COMMAND,
                 "last": last, "last_url": self.url(last["run_id"]) if last else None, "own": self.url(look.run_id)}
 
-    def controls(self, run_id: str, look: Look | None = None) -> dict[str, Any]:
-        """What controls.html needs: the card of an awaited approval, and Stop."""
+    def controls(self, run_id: str, look: Look | None = None, below: bool = False) -> dict[str, Any]:
+        """What controls.html needs: the card of an awaited approval, and Stop.
+        ``below``: the run's results are on the same page."""
         look = look or self.look()
         mine = look if look.run_id == run_id and look.state is not None else None
         if look.phase == NO_WORKER:
@@ -156,6 +167,7 @@ class RunPages:
             phase = mine.state["state"] if mine and mine.state else WAIT
         pending = mine.pending if mine and phase == STATE_WAITING else None
         return {"phase": phase, "run_id": run_id, "pending": pending, "click": self._click, "own": self.url(run_id),
+                "below": below,
                 "key": f"{phase}-{pending['request_id'] if pending else ''}".replace(" ", "-"),
                 "stopping": phase == STATE_STOPPING}
 
@@ -167,12 +179,28 @@ class RunPages:
         live = self._live(run_id, state["engagement"]) if state is not None else None
         return {"run_id": run_id, "state": state, "live": live, "waiting": look.asks if ours else False}
 
-    def panel(self, run_id: str) -> dict[str, Any] | None:
+    def status_key(self, run: reader.RunSummary) -> str:
+        """Says when the status part must be drawn again."""
+        return hashlib.sha256(f"{run.model_dump_json()} {self._duration(run)}".encode()).hexdigest()[:24]
+
+    def status(self, run_id: str) -> tuple[reader.RunSummary, bool] | None:
+        """The run for status.html, and whether it has ended; None when it cannot be read now."""
+        look = self.look()  # before the store: a run that has ended here is closed there
+        number = self._number(run_id)
+        if number is None:
+            return None
+        found = reader.list_runs([self._folders[number]], check_active=True).runs
+        run = next((r for r in found if r.run_id == run_id), None)
+        if run is None:
+            return None
+        return known_active(run, look.run_id), self.controls(run_id, look)["phase"] == "ended"
+
+    def panel(self, run_id: str, below: bool = False) -> dict[str, Any] | None:
         """The live panel of a run's own page; None unless the worker is running it."""
         look = self.look()
         if look.run_id != run_id or look.state is None:
             return None
-        return {"controls": self.controls(run_id, look), "now": self.now(run_id, look)}
+        return {"controls": self.controls(run_id, look, below), "now": self.now(run_id, look)}
 
     def run_page(self, notice: str = "", status: int = 200) -> Response:
         look = self.look()
@@ -238,13 +266,27 @@ def add_run_pages(app: FastAPI, pages: RunPages, page: Callable[..., HTMLRespons
         return same if found["key"] == shown else page("stage.html", stage=found)
 
     @app.get("/run/controls")
-    def controls(run: str, shown: str = "") -> Response:
-        found = pages.controls(run)
+    def controls(run: str, shown: str = "", below: bool = False) -> Response:
+        found = pages.controls(run, below=below)
         return same if found["key"] == shown else page("controls.html", controls=found)
 
     @app.get("/run/now")
     def now(run: str) -> Response:
         return page("now.html", now=pages.now(run))
+
+    @app.get("/run/status")
+    def status(run: str, shown: str = "") -> Response:
+        found = pages.status(run)
+        if found is None:
+            return same  # the part stays, and asks again
+        summary, ended = found
+        key = "" if ended else pages.status_key(summary)
+        if key and key == shown:
+            return same
+        answer = page("status.html", run=summary, status_key=key)
+        if ended:
+            answer.headers["HX-Trigger-After-Swap"] = ENDED  # not before: a swap may be put off
+        return answer
 
     @app.get("/run/banner")
     def banner() -> Response:

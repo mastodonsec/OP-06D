@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A finding's row opens and closes its details, and a "?" button shows its help. Listens on the document, so it
-// also covers what htmx swaps in.
+// also covers what htmx swaps in. A part that fetches itself again waits while one of its help texts is open.
 "use strict";
 const GAP = 8; // pixels between a help text, its button and the window's edges
 let helpTimer = 0;
@@ -63,6 +63,21 @@ document.addEventListener("focusout", function (event) {
 });
 document.addEventListener("scroll", placeOpenHelp, { capture: true, passive: true });
 window.addEventListener("resize", placeOpenHelp);
+
+function beingRead(part) {
+  return part.matches('[hx-trigger^="every"]') && part.querySelector(".help-text:popover-open") !== null;
+}
+
+document.addEventListener("htmx:beforeRequest", function (event) {
+  if (beingRead(event.target)) event.preventDefault(); // it asks again two seconds later
+});
+document.addEventListener("htmx:beforeSwap", function (event) {
+  if (beingRead(event.target)) event.detail.shouldSwap = false;
+  if (event.target.id === "results" && event.detail.xhr.status >= 400) { // keep the table, and try again
+    event.detail.shouldSwap = false;
+    setTimeout(function () { htmx.trigger(document.body, "run-ended"); }, 2000);
+  }
+});
 
 document.addEventListener("click", function (event) {
   const help = helpOf(event.target);
