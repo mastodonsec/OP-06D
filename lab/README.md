@@ -1453,9 +1453,10 @@ docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /ca
 
 - the plan line is `plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei`;
 - `status: completed`, four executed actions;
-- 54 findings from the tools: nmap 2 (80/tcp Low, 443/tcp Info), httpx 2, ffuf 34 (the
-  same 17 paths on each port) and nuclei 16 (8 on each port, one of them Low). The report
-  merges findings of the same product, so it can show fewer;
+- 54 findings from the tools: nmap 2 (80/tcp Medium, 443/tcp Info), httpx 2, ffuf 34
+  (the same 17 paths on each port) and nuclei 16 (8 on each port, one of them Low). The
+  report merges findings of the same product: they are reported as 52 (2 merged);
+- `findings by severity: info=49, low=2, medium=1`;
 - the report is in `lab/captures/mutillidae/`.
 
 The two containers stay up until step 15, which removes them with the rest of the lab.

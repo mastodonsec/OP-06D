@@ -176,13 +176,14 @@ signing key and others) need hand-crafted requests: **OUT** for unauthenticated 
 
 Only with `lab/engagement-mutillidae.yaml` ([lab/README.md](README.md), step 14), with
 Mutillidae started and its database created. The tools report 54 findings: nmap 2,
-httpx 2, ffuf 34 and nuclei 16. The baseline of section 5 does not include it. Most of
-its planted weaknesses (injection, XSS, file inclusion and others) need hand-crafted
+httpx 2, ffuf 34 and nuclei 16. They are reported as 52 (2 merged), by severity
+`info=49, low=2, medium=1`. The baseline of section 5 does not include it. Most of its
+planted weaknesses (injection, XSS, file inclusion and others) need hand-crafted
 requests: **OUT** for unauthenticated recon.
 
 | ID | Finding | Where | Expectation | Tool |
 |---|---|---|---|---|
-| U-1 | TCP 80 open, HTTP without TLS, rated **Low** | 80/tcp | **MUST** | nmap |
+| U-1 | TCP 80 open, HTTP without TLS, rated **Medium** (`cleartext-http-panel`), because nuclei matches a `Schneider Electric ClearSCADA - Panel` template on port 80. Mutillidae has no such panel: the match is a false positive | 80/tcp | **MUST** | nmap rules, nuclei result |
 | U-2 | TCP 443 open, rated **Info** | 443/tcp | **MUST** | nmap |
 | U-3 | an HTTP answer on each port | 80/tcp, 443/tcp | **MUST** | httpx |
 | U-4 | the same 17 paths on each port | 80/tcp, 443/tcp | **MUST** | ffuf |
