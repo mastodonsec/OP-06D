@@ -73,6 +73,7 @@ def test_every_lab_engagement_loads(name, tmp_path):
     for credential in (data.get("tool_credentials") or {}).values():
         secret = tmp_path / "secret"  # the template names a file that exists only in the scanner
         secret.write_text("not-a-real-password", encoding="utf-8")
+        secret.chmod(0o600)
         credential["source"] = f"file:{secret}"
     path = tmp_path / name
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
