@@ -75,6 +75,11 @@ lab/captures/vhost/
 # The several-names run of lab/README.md (engagement copy, report, evidence, audit log) - never committed
 lab/captures/engagement-names.now.yaml
 lab/captures/names/
+# The Juice Shop and Mutillidae runs of lab/README.md (engagement copy, report, evidence, audit log) - never committed
+lab/captures/engagement-juice-shop.now.yaml
+lab/captures/juice-shop/
+lab/captures/engagement-mutillidae.now.yaml
+lab/captures/mutillidae/
 
 # Unit test / coverage reports
 htmlcov/

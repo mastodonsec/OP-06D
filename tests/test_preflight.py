@@ -43,7 +43,7 @@ from op06d.tools import (
     ToolOutput,
 )
 
-LAB = Path(__file__).resolve().parents[1] / "lab" / "engagement.yaml"
+LAB = Path(__file__).resolve().parents[1] / "lab" / "engagement-juice-shop.yaml"
 FIXTURE = (Path(__file__).parent / "fixtures" / "nmap_service_scan.xml").read_bytes()
 PINS = {"juice-shop.lab": ["172.31.77.10"], "dvwa.lab": ["172.31.77.11"]}
 IP = "203.0.113.5"
@@ -407,7 +407,7 @@ def test_cli_plan_prints_the_preflight_and_exits_0_even_when_actions_are_denied(
     before = _files(tmp_path)
     assert main(["plan", "--engagement", str(path)]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and nothing is written"
+    assert out[0] == "preflight: rc-lab-juice-shop-2026-12, fixed planner; nothing is sent to the targets and nothing is written"
     assert out[1].startswith("window: closed")
     # without a template directory nuclei is not registered, so its actions are refused as the run would
     assert any(line.startswith("[4/16] nuclei juice-shop.lab (not resolved) defaults: refused: unknown tool")

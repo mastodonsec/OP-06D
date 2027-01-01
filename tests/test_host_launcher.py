@@ -1370,7 +1370,8 @@ def test_launch_info_reads_only(rig, monkeypatch, capsys):
     assert info["sha256"] == hashlib.sha256(rig.path.read_bytes()).hexdigest()
     assert info["window"]["open"] is True
     assert info["scope"] == {"in_scope": ["172.31.77.11"], "in_scope_names": 1,
-                             "out_of_scope": ["172.31.77.10", "172.31.77.20", "172.31.77.30"],
+                             "out_of_scope": ["172.31.77.10", "172.31.77.14", "172.31.77.15", "172.31.77.16",
+                                              "172.31.77.20", "172.31.77.30"],
                              "out_of_scope_names": 0}
     assert info["openvas"]["credential"] == {"ref": "gvmd-admin", "source": "file", "path": "/run/secrets/gmp",
                                              "state": "missing"}  # the file need not exist

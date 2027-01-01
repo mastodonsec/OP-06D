@@ -134,6 +134,9 @@ OP06D_LAB=1 uv run pytest -m lab --basetemp .pytest-tmp tests/integration/test_l
 |---|---|---|
 | OWASP Juice Shop | 20.3.0 | image digest `sha256:42843723a7bf4246aa5d63c324978b17ef296ac78434aeddd34c427bfb5853f4` |
 | DVWA | `vulnerables/web-dvwa` (unmaintained; no version number) | image digest `sha256:dae203fe11646a86937bf04db0079adef295f426da68a92b40e3b181f337daa7` |
+| VAmPI | `erev0s/vampi` | image digest `sha256:d3d562f8fc1660767228018cc9f48a26782321a3f142f319b13592061284bd71` |
+| OWASP Mutillidae II (optional, profile `mutillidae`) | `webpwnized/mutillidae:www-2.12.7` | image digest `sha256:71c1e63420311da0d4561a2592afdb1a12ac28c58d2307d3c0aa7844f9b30441` |
+| Mutillidae's database (optional, profile `mutillidae`) | `webpwnized/mutillidae:database-2.12.7` | image digest `sha256:bd79b51b9a29eb852b2f85bed2629407df6355d7f729b66913e0abe1b7a99ed6` |
 | Scanner base image | `debian:bookworm-slim` | digest `sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c` |
 | **nmap** | **7.93+dfsg1-1** (Debian bookworm package) | exact apt version in the repository `Dockerfile` |
 | **httpx** (ProjectDiscovery) | **v1.13.1** | release zip per architecture, sha256 amd64 `04c90929d8b20afec1ba859036beb86277cefa91e48adeff770137c9b37a9866`, arm64 `b31b6dab655705187cd739423125726f569286dbe11f320483e3352fa1a54e91` (from the release's `httpx_1.13.1_checksums.txt`) |
@@ -161,10 +164,15 @@ The `latest` tag is not used anywhere. Step 5 records what is actually installed
         |   (nmap, httpx, ffuf,    ----->  dvwa        172.31.77.11  :80            |
         |    nuclei, OP-06D code)  ----->  redirect    172.31.77.12  :80            |
         |                          ----->  vhost       172.31.77.13  :80            |
+        |                          ----->  vampi       172.31.77.14  :5000          |
         +---------------------------------------------------------------------------+
               |  no route out, no NAT, no published ports, no other network
               X  nothing reaches the internet, the host, or any other network
 ```
+
+Mutillidae (`mutillidae` 172.31.77.15, ports 80 and 443, and `mutillidae-db`
+172.31.77.16) joins the same network only when started with `--profile mutillidae`
+([lab/README.md, step 14](README.md#14-optional-mutillidae)).
 
 - **One network, declared `internal: true`.** Docker installs no NAT and gives
   the containers no default route for an internal network, so there is no way
@@ -229,10 +237,10 @@ Expected output: PowerShell prints `created lab\captures`, bash / zsh prints
 
 ## Step 1. Review before building
 
-Read `lab/docker-compose.yml`, the repository `Dockerfile` (its `lab` stage is the scanner) and `lab/engagement.yaml`.
+Read `lab/docker-compose.yml`, the repository `Dockerfile` (its `lab` stage is the scanner) and `lab/engagement-juice-shop.yaml`.
 Confirm: one network with `internal: true`; no `ports:` anywhere; no service on a
 second network; the digests match the table above. Do **not** edit the `window`
-in `lab/engagement.yaml`: it is a template; this session's copy is generated in
+in `lab/engagement-juice-shop.yaml`: it is a template; this session's copy is generated in
 Step 4b.
 
 Validate the file syntax without starting anything:
@@ -318,7 +326,7 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml ps
 ```
 
-Wait until all five (`juice-shop`, `dvwa`, `redirect`, `vhost`, `scanner`) are running (DVWA needs about a minute for its database).
+Wait until all six (`juice-shop`, `dvwa`, `redirect`, `vhost`, `vampi`, `scanner`) are running (DVWA needs about a minute for its database).
 From inside the scanner:
 
 PowerShell 7 or bash / zsh:
@@ -331,6 +339,12 @@ PowerShell 7 or bash / zsh:
 
 ```bash
 docker compose -f lab/docker-compose.yml exec -T scanner curl -sS -o /dev/null -w "dvwa HTTP %{http_code}\n" http://dvwa.lab/
+```
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner curl -sS -o /dev/null -w "vampi HTTP %{http_code}\n" http://vampi.lab:5000/
 ```
 
 **Step 3b (optional): initialise the DVWA database.** Only needed for the
@@ -402,7 +416,7 @@ RESULT: PASS - lab isolation confirmed (host-side and from inside). You may proc
 | Result | Exit | What to do |
 |---|---|---|
 | `PASS` | 0 | continue |
-| `FAIL ... REACHABLE` | 1 | **STOP.** `docker compose -f lab/docker-compose.yml down`. Fix the compose file (network must be `internal: true` with `inhibit_ipv4`; one network only). Do not scan. If only the labnet-gateway lines FAIL, this Docker Engine ignored `inhibit_ipv4`: do not scan, report the engine version. |
+| `FAIL ... REACHABLE` | 1 | **STOP.** `docker compose -f lab/docker-compose.yml --profile mutillidae down`. Fix the compose file (network must be `internal: true` with `inhibit_ipv4`; one network only). Do not scan. If only the labnet-gateway lines FAIL, this Docker Engine ignored `inhibit_ipv4`: do not scan, report the engine version. |
 | `INCONCLUSIVE` | 2 | a control failed (stack still starting, or a tool is missing). Wait and rerun; it is not a pass. |
 | `NOT RUN` | 3 | Docker is unreachable, the compose file cannot be read, or the stack is not up. Nothing was checked. |
 
@@ -421,7 +435,7 @@ uv run python lab/check_isolation.py --with-internet-control 2>&1 | tee lab/capt
 ```
 
 (Optional, extra paranoia: `docker network inspect rc-lab_labnet` and confirm
-`"Internal": true`, five entries under `Containers`, the option
+`"Internal": true`, six entries under `Containers` (eight with Mutillidae up), the option
 `"com.docker.network.bridge.inhibit_ipv4": "true"` and **no** `Gateway` under
 `IPAM.Config`. What matters is that **plus** the inside-scanner result: no
 default route, and every outbound attempt blocked.)
@@ -431,7 +445,8 @@ default route, and every outbound attempt blocked.)
 This step writes the engagement file for this session: the file that tells
 OP-06D which targets it may scan, and during which time window.
 
-Only after Step 4 printed PASS. `lab/engagement.yaml` is a template; this writes
+Only after Step 4 printed PASS. `lab/engagement-juice-shop.yaml` (Juice Shop and DVWA, the scope of this
+runbook's baseline) is a template; this writes
 a copy whose `window` is now - 5 min .. now + 4 h (everything else as in the template),
 validates it through the normal engagement schema, and prints a confirmation.
 The gate still refuses to act outside that window. It runs inside the scanner;
@@ -441,13 +456,13 @@ the length; `--minutes M`, at most 1440, sets it in minutes):
 PowerShell 7 or bash / zsh:
 
 ```bash
-docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement.now.yaml
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-juice-shop.now.yaml --template /lab/engagement-juice-shop.yaml
 ```
 
 Expected output (your times):
 
 ```
-wrote /captures/engagement.now.yaml (window 2026-11-10T09:55:00Z .. 2026-11-10T14:00:00Z; validated)
+wrote /captures/engagement-juice-shop.now.yaml (window 2026-11-10T09:55:00Z .. 2026-11-10T14:00:00Z; validated)
 ```
 
 Check that now is inside the generated window:
@@ -455,7 +470,7 @@ Check that now is inside the generated window:
 PowerShell 7 or bash / zsh:
 
 ```bash
-docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/engagement_window.py /captures/engagement.now.yaml
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/steps/engagement_window.py /captures/engagement-juice-shop.now.yaml
 ```
 
 Expected output, for example:
@@ -467,7 +482,7 @@ now    2026-11-21T05:06:48.770266+00:00 (inside the window)
 
 The times are your session's; the second line must say `inside the window`.
 
-Steps 8 and 13 use `/captures/engagement.now.yaml`.
+Steps 8 and 13 use `/captures/engagement-juice-shop.now.yaml`.
 
 ## Step 5. Record the installed versions
 
@@ -640,7 +655,7 @@ every run), so it never overwrites them.
 PowerShell 7 or bash / zsh:
 
 ```bash
-docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/scan_driver.py /captures --engagement /captures/engagement.now.yaml
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/scan_driver.py /captures --engagement /captures/engagement-juice-shop.now.yaml
 ```
 
 **Takes about ten minutes.** Before each of the eleven rows the driver prints
@@ -992,7 +1007,7 @@ or raw tool output reaching the planner).
 
 **Run** (it takes a minute or two and prints only at the end; the audit log
 goes to `lab/captures/e2e-audit/`, and the engagement is Step 4b's
-`/captures/engagement.now.yaml`):
+`/captures/engagement-juice-shop.now.yaml`):
 
 PowerShell 7 or bash / zsh:
 
@@ -1073,7 +1088,9 @@ to the lab network.
 PowerShell 7 or bash / zsh:
 
 ```bash
-docker compose -f lab/docker-compose.yml down
+docker compose -f lab/docker-compose.yml --profile mutillidae down
 ```
 
-(`down -v` is unnecessary; no volumes are used. Images stay cached.)
+(`--profile mutillidae` also removes Mutillidae's containers when they run. Their
+database image keeps its data in an anonymous volume, which `down` leaves: add `-v` to
+remove it too. No other service uses a volume. Images stay cached.)

@@ -427,7 +427,7 @@ def test_main_up_timeout_is_a_step4_fail_and_nothing_runs(harness_env, capsys):
     assert steps["4"]["status"] == vh.FAIL and "did not come up" in steps["4"]["detail"]
     assert all(st["status"] == vh.SKIP for k, st in steps.items() if k != "4")
     assert s["teardown_error"] is None
-    assert [c[0] for c in compose.calls] == ["down", "up", "down"]
+    assert [c[-1] if "down" in c else c[0] for c in compose.calls] == ["down", "up", "down"]
 
 
 def test_main_final_down_timeout_keeps_results_and_fails_with_teardown_line(harness_env, capsys):
@@ -441,7 +441,7 @@ def test_main_final_down_timeout_keeps_results_and_fails_with_teardown_line(harn
     assert steps["10"]["status"] == vh.NEEDS_REVIEW
     assert s["result"] == vh.TEARDOWN_FAILED_LINE
     assert s["result"] == ("RESULT: FAIL - teardown failed; the lab may still be running: "
-                           "docker compose -f lab/docker-compose.yml down")
+                           "docker compose -f lab/docker-compose.yml --profile mutillidae down")
     assert "timed out" in s["teardown_error"]
     stack_txt = (bundle / "stack.txt").read_text(encoding="utf-8")
     assert stack_txt.count("$ docker compose") == 3 and "TIMEOUT" in stack_txt

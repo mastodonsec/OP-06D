@@ -3,10 +3,12 @@
 (tests/integration/test_lab_rc*.py) and lab/validation_harness.py, plus the
 call that generates a run-specific engagement file inside the scanner.
 
-``lab_stack`` runs ``docker compose down`` first (clearing a stack left
+``lab_stack`` runs ``docker compose --profile mutillidae down`` first (clearing a stack left
 running by a killed earlier run), then ``up -d``, and ``down`` again when the
 ``with`` block ends - including when ``up`` fails or times out, or the body
-raises. ``keep=True`` skips only that final ``down``.
+raises. ``keep=True`` skips only that final ``down``. ``down`` names the optional
+profile because without it compose leaves that profile's containers running; ``up``
+does not, so it never starts them.
 
 Errors are kept apart so callers can report them differently:
 
@@ -37,7 +39,8 @@ Recorder = Callable[[subprocess.CompletedProcess], None]
 
 DOWN_TIMEOUT = 300.0
 UP_TIMEOUT = 900.0
-ENGAGEMENT_TEMPLATE = "/lab/engagement.yaml"
+# The scan set (lab/scan_driver.py) and its baseline cover Juice Shop and DVWA.
+ENGAGEMENT_TEMPLATE = "/lab/engagement-juice-shop.yaml"
 GENERATOR = "/lab/make_lab_engagement.py"
 
 
@@ -50,7 +53,8 @@ class TeardownError(RuntimeError):
     still be running."""
 
 
-TEARDOWN_HINT = "docker compose -f lab/docker-compose.yml down"
+DOWN = ("--profile", "mutillidae", "down")
+TEARDOWN_HINT = "docker compose -f lab/docker-compose.yml --profile mutillidae down"
 
 
 @contextlib.contextmanager
@@ -83,13 +87,13 @@ def lab_stack(
 
     def final_down() -> None:
         try:
-            cp = run("down", timeout=down_timeout)
+            cp = run(*DOWN, timeout=down_timeout)
         except subprocess.TimeoutExpired as exc:
             raise TeardownError(f"docker compose down timed out after {down_timeout:.0f}s") from exc
         if cp.returncode != 0:
             raise TeardownError(f"docker compose down failed (exit {cp.returncode}):\n{cp.stdout}\n{cp.stderr}")
 
-    run("down", timeout=down_timeout)
+    run(*DOWN, timeout=down_timeout)
     try:
         up = run("up", "-d", timeout=up_timeout)
         if up.returncode != 0:

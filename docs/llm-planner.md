@@ -41,7 +41,7 @@ time left: 3h57m (14260s from now); every action must finish before the window e
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint 127.0.0.1:11434, format ollama), context 8192 tokens
 limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
-scope: in scope juice-shop.lab, dvwa.lab, 172.31.77.10, 172.31.77.11; out of scope 172.31.77.20
+scope: in scope dvwa.lab, vampi.lab, 172.31.77.11, 172.31.77.14; out of scope 172.31.77.20
 tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); httpx (risk ACTIVE_RECON; parameters: none); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
 dns: not resolved: the model chooses its targets at run time
 actions: chosen by the model at run time; each goes through the same checks (refusal, gate, approval) when it is proposed
@@ -62,7 +62,7 @@ time left: 3h57m (14260s from now); every action must finish before the window e
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
 planner: local/llama3.1:8b-instruct-q5_K_M (local endpoint 127.0.0.1:11434, format ollama), context 8192 tokens
 limits: max_iterations=25 max_actions=20 max_wall_clock_seconds=3600.0 max_tokens=1000000
-scope: in scope juice-shop.lab, dvwa.lab, 172.31.77.10, 172.31.77.11; out of scope 172.31.77.20
+scope: in scope dvwa.lab, vampi.lab, 172.31.77.11, 172.31.77.14; out of scope 172.31.77.20
 tools offered to the model: nmap (risk ACTIVE_RECON; parameters: ports, profile, scripts); httpx (risk ACTIVE_RECON; parameters: none); nuclei (risk ACTIVE_RECON; parameters: port, scheme, severity, tags)
 dns: not resolved: the model chooses its targets at run time
 actions: chosen by the model at run time; each goes through the same checks (refusal, gate, approval) when it is proposed
@@ -80,10 +80,10 @@ audit log:      /captures/brief-llm/audit/rc-lab-2026-11.audit.jsonl
 On the console, each step shows as it happens: a `propose` line with the action and
 the model's stated reason (stripped of control characters and escape sequences, and
 cut short when long), then the gate's decision, the action's start and its end. A
-lab run through the local relay:
+lab run through the local relay, which uses `lab/engagement-juice-shop.yaml`:
 
 ```
-04:14:12Z  run      bc7bcc78-9813-4b52-bc00-1ca159316a56 engagement=rc-lab-2026-11 planner=llm model=local/llama3.1:8b-instruct-q5_K_M window-end=2026-12-01T08:14:11+00:00 max_iterations=12 max_actions=6 max_wall_clock_seconds=1800.0 max_tokens=300000
+04:14:12Z  run      bc7bcc78-9813-4b52-bc00-1ca159316a56 engagement=rc-lab-juice-shop-2026-12 planner=llm model=local/llama3.1:8b-instruct-q5_K_M window-end=2026-12-01T08:14:11+00:00 max_iterations=12 max_actions=6 max_wall_clock_seconds=1800.0 max_tokens=300000
 04:14:17Z  propose  step 1 nmap 172.31.77.10 profile=default - Initial reconnaissance of 172.31.77.10 to identify open ports and services
 04:14:17Z  gate     step 1 allowed nmap 172.31.77.10
 04:14:17Z  start    step 1 nmap 172.31.77.10 profile=default risk=ACTIVE_RECON

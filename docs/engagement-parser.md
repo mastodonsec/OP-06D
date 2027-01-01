@@ -251,7 +251,7 @@ each action without running anything. Before any action, `op06d run` shows one
 line per group and the action totals in its activity stream, for example:
 
 ```
-04:08:39Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+04:08:39Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
 04:08:39Z  plan     1 nmap + 1 httpx + 1 ffuf + 1 nuclei
 ```
 

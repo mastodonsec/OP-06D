@@ -1,8 +1,8 @@
-# OP-06D lab engagement for the degraded-target check: the lab engagement with
-# dvwa.lab listed first, so the fixed plan scans DVWA before Juice Shop and
+# OP-06D lab engagement for the degraded-target check: the scope of
+# lab/engagement-juice-shop.yaml with dvwa.lab listed first, so the fixed plan scans DVWA before Juice Shop and
 # lab/stop_target_after.py can stop DVWA between its nmap scan and its later
 # actions (lab/README.md, "Optional: a target that degrades during a run").
-# Scoped ONLY to the two lab targets.
+# Scoped ONLY to those two targets.
 # This is a self-owned lab, not a client: the "authorization" below is the
 # operator authorizing testing of their own isolated containers.
 #

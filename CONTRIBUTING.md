@@ -312,7 +312,7 @@ lab/                     isolated Docker lab for live validation:
                          - hosts.md: host setup per platform (Windows, Kali / Linux, macOS, ARM)
                          - model-relay.md: the opt-in model relay for --planner llm runs
                          - benchmark.md: the opt-in planner model benchmark
-                         - targets: OWASP Juice Shop and DVWA, plus an nginx redirector and an nginx name-based site
+                         - targets: DVWA, VAmPI and OWASP Juice Shop, an nginx redirector, an nginx name-based site, and the optional Mutillidae
                          - greenbone/: the opt-in OpenVAS overlays on Greenbone's compose file and its isolation probe
                          - scanner: the image's `lab` stage (same image plus test tools)
                          - isolation gate: check_isolation.py (Windows, Linux, macOS)

@@ -128,7 +128,7 @@ def test_greenbone_mode_passes_with_the_egress_gateway_as_the_one_known_extra_me
     assert report.exit_code == ci.EXIT_PASS, report.text
     assert report.lines[-1] == ("RESULT: PASS - lab isolation confirmed (host-side, from inside the scanner and "
                                 "from inside ospd-openvas). You may proceed.")
-    assert f"PASS  6 containers on {NET}" in report.text and f"{GATEWAY} is the known egress gateway" in report.text
+    assert f"PASS  7 containers on {NET}" in report.text and f"{GATEWAY} is the known egress gateway" in report.text
     assert f"PASS  {GATEWAY} is attached only to {NET} and {INSIDE}" in report.text
     assert f"PASS  network {INSIDE} is internal and has no IPv6" in report.text
     assert f"PASS  2 containers on {INSIDE}: {OSPD} and the egress gateway {GATEWAY}" in report.text
@@ -149,7 +149,7 @@ def test_without_greenbone_mode_the_gateway_on_the_lab_network_fails(monkeypatch
     monkeypatch.setattr(ci.subprocess, "run", fake)
     report = ci.run_checks("lab/docker-compose.yml", "rc-lab")
     assert report.exit_code == ci.EXIT_FAIL
-    assert any("expected 5 containers" in ln for ln in _fails(report))
+    assert any("expected 6 containers" in ln for ln in _fails(report))
 
 
 def _set(container, **values):
@@ -157,8 +157,8 @@ def _set(container, **values):
 
 
 @pytest.mark.parametrize("mutate, expected", [
-    (lambda s: s["network"]["members"].append("greenbone-community-edition-gsad-1"), "expected 6 containers"),
-    (lambda s: s["network"]["members"].append(OSPD), "expected 6 containers"),
+    (lambda s: s["network"]["members"].append("greenbone-community-edition-gsad-1"), "expected 7 containers"),
+    (lambda s: s["network"]["members"].append(OSPD), "expected 7 containers"),
     (_set(OSPD, ips={INSIDE: "172.31.78.3", NET: "172.31.77.31"}), "must be at 172.31.78.3 on op06d-egress-inside only"),
     (_set(OSPD, ips={INSIDE: "172.31.78.9"}), "must be at 172.31.78.3"),
     (_set(OSPD, sysctls={}), f"{OSPD} does not disable IPv6"),
@@ -272,7 +272,8 @@ def test_the_probe_passes_when_the_gateway_rejects_everything():
     assert sum(ln.startswith("PASS  blocked") for ln in lines) == attempts
     # the lab targets, the scanner and the gateway's lab address are probed directly, and must not answer
     blocked = {h for h, _ in probe.BLOCKED_TCP}
-    assert {"172.31.77.10", "172.31.77.11", "172.31.77.12", "172.31.77.13", "172.31.77.20", "172.31.77.30", "172.31.77.1"} <= blocked
+    assert {"172.31.77.10", "172.31.77.11", "172.31.77.12", "172.31.77.13", "172.31.77.14", "172.31.77.15",
+            "172.31.77.16", "172.31.77.20", "172.31.77.30", "172.31.77.1"} <= blocked
     assert {"172.31.78.129", "172.31.78.254"} <= blocked and "dvwa.lab" in probe.BLOCKED_NAMES
 
 
@@ -732,7 +733,8 @@ def test_the_openvas_lab_engagement_scans_dvwa_only_with_openvas_enabled(monkeyp
 
     template = yaml.safe_load((ROOT / "lab" / "engagement-openvas.yaml").read_text(encoding="utf-8"))
     assert template["scope"]["in_scope"] == ["dvwa.lab", "172.31.77.11"]
-    assert {"172.31.77.10", "172.31.77.20", "172.31.77.30"} <= set(template["scope"]["out_of_scope"])
+    assert {"172.31.77.10", "172.31.77.14", "172.31.77.15", "172.31.77.16", "172.31.77.20",
+            "172.31.77.30"} <= set(template["scope"]["out_of_scope"])
     assert template["tool_options"] == {"openvas": {
         "gmp_socket": "/run/gvmd/gvmd.sock", "credential": "openvas",
         "egress_gateway_socket": "/run/op06d-egress/gateway.sock",

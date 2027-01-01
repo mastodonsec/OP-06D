@@ -29,7 +29,7 @@ Safety behaviour:
   ``lab/lab_stack.py``.
 * **The engagement window is generated per run.** After the isolation gate,
   ``lab/make_lab_engagement.py`` writes ``<bundle>/engagement.yaml`` from the
-  committed ``lab/engagement.yaml`` template with a window around now; Steps
+  committed ``lab/engagement-juice-shop.yaml`` template with a window around now; Steps
   1w, 8 and 13 use that file. The template is never modified.
 * **Nothing frozen is overwritten.** Every output lands under
   ``lab/captures/validation-<UTC-timestamp>/``; the committed
@@ -577,7 +577,7 @@ class Harness:
         self.capture("step01-window.txt", gen)
         if gen.returncode != 0:
             return StepResult("1w", "engagement window", FAIL,
-                              "could not generate the run's engagement from lab/engagement.yaml - see step01-window.txt")
+                              f"could not generate the run's engagement from {stack.ENGAGEMENT_TEMPLATE} - see step01-window.txt")
         cp = _step("engagement_window", self.engagement_ctr, timeout=60)
         self.capture("step01-window.txt", cp)
         w = _last_json(cp)
@@ -762,7 +762,7 @@ def main(argv: list[str] | None = None) -> int:
                            *skipped("the targets never came up")]
             else:
                 results = run_steps(h)
-            _say("-> --keep-stack: leaving the lab running (tear down: docker compose -f lab/docker-compose.yml down)"
+            _say(f"-> --keep-stack: leaving the lab running (tear down: {stack.TEARDOWN_HINT})"
                  if args.keep_stack else "-> tearing the lab down")
     except stack.TeardownError as exc:
         # Raised only after the with-body finished: the step results stand.
