@@ -62,7 +62,7 @@ PLUGIN_PACKAGE = "plugins"
 # The web UI: ordinary modules, under every rule below, that reach OP-06D only through
 # WEB_MAY_IMPORT: the read API, the report (built in another process), the chat and the version.
 WEB_PACKAGE = "web"
-# The Run page adds the control folder's client side and the live view of a run.
+# The Engagements page adds the control folder's client side and the live view of a run.
 WEB_MAY_IMPORT = frozenset({"op06d.reader", "op06d.report_process", "op06d.console", "op06d.__version__",
                             "op06d.control", "op06d.live"})
 CONCRETE_WRAPPER_MODULES = ("nmap_tool", "nuclei_tool")

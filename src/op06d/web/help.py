@@ -34,7 +34,7 @@ TEXTS: dict[str, str] = {
                     "answering normally). The report merges duplicates, so its count can be lower.",
     "run.actions": "Actions whose tool ran and finished without an error. \"Refused\" means OP-06D did not allow the "
                    "action, \"declined\" that it needed the operator's approval and did not get it.",
-    # The Run page (op06d web --control).
+    # The Engagements page (op06d web --control).
     "start.targets": "What the engagement file puts in scope. \"not\" marks what it excludes, which always wins.",
     "start.window": "The authorized time window, from and to. A file can only be started inside it, and nothing runs "
                     "after its end.",

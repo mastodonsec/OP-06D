@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Runs from the browser: ``op06d worker``, the answers it accepts through the
-control folder, and the Run page of ``op06d web --control``. Fake tools; the
+control folder, and the Engagements page of ``op06d web --control``. Fake tools; the
 requests go through real files, and the clicks through the real web app."""
 
 from __future__ import annotations
@@ -869,6 +869,8 @@ def test_the_run_pages_keep_the_strict_policy(tmp_path):
     write(tmp_path / "engagements")
     with Site(tmp_path) as site:
         answer = site.browser.get("/run")
+        assert "<title>Engagements - OP-06D</title>" in answer.text and "<h1>Engagements</h1>" in answer.text
+        assert re.search(r'<a href="/run" aria-current="page">.*?</svg>Engagements</a>', answer.text, re.S)
         assert answer.headers["content-security-policy"] == web.PAGE_CSP
         assert not re.search(r"<script(?![^>]*\ssrc=\"/static/)|<style|\sstyle=|\son[a-z]+=", answer.text)
 

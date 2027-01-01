@@ -283,7 +283,7 @@ src/op06d/
   toolchain.py           the image's baked toolchain (tool versions and template directory)
   toolplugin.py          what a tool plugin declares (ToolPlugin) and the frozen Registry
   tools.py               GatedToolbox (tools reachable only through the gate) and default_tools
-  web/                   the web UI (op06d web): its pages, the Run page (runs.py, with --control), templates and static files, with a vendored htmx
+  web/                   the web UI (op06d web): its pages, the Engagements page (runs.py, with --control), templates and static files, with a vendored htmx
   web_command.py         op06d web's options, and starting the web UI with or without the chat
   watchdog.py            the target health watchdog: when its rounds during a long action stop the tool
   worker.py              op06d worker: lists the engagement files and runs what the web UI starts, one at a time

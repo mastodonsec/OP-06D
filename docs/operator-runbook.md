@@ -2087,7 +2087,7 @@ The three folders must be apart from each other. Both commands must run as the s
 For an LLM planner, give the worker `--model-profiles FILE --planner-profile NAME`; the page
 then lets you choose the planner for each run.
 
-1. Open the address `op06d web` prints, enter the access code and choose **Run**. The page
+1. Open the address `op06d web` prints, enter the access code and choose **Engagements**. The page
    lists the `.yaml` files directly in the engagements folder, with client, targets and
    window. A file that cannot start now shows why: it is not valid, its window is not open,
    or it enables OpenVAS, which needs the

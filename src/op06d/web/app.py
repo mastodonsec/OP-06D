@@ -5,7 +5,7 @@
   code; only the login page and the static files do not.
 * Every request must name this server in its Host header (DNS rebinding), and
   the only requests that are not a GET are the login, a chat question and, with a
-  control folder, the buttons of the Run page (``op06d.web.runs``). All but the
+  control folder, the buttons of the Engagements page (``op06d.web.runs``). All but the
   login need the session and this server's own Origin.
 * What a run stored is untrusted text: the templates escape all of it, and a
   strict Content-Security-Policy allows no inline script or style. The report
@@ -308,7 +308,7 @@ def create_app(out_dirs: Sequence[str | Path], *, access_code: str, host: str = 
                console: chat.Console | None = None, control: str | Path | None = None) -> FastAPI:
     """The web UI over ``out_dirs``. ``host`` is the address it is served on;
     ``console`` adds the chat to a run's page, and ``control``, the control folder of
-    ``op06d worker``, the Run page. Without it the pages only read."""
+    ``op06d worker``, the Engagements page. Without it the pages only read."""
     folders = list(dict.fromkeys(str(out) for out in out_dirs))
     env = _templates()
     env.globals["can_run"] = control is not None

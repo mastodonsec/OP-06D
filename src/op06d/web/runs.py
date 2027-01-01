@@ -1,7 +1,7 @@
 # OP-06D — AI-driven security validation
 # Copyright (c) 2026 Thomas Pavan / Mastodon Security
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The Run page: start, answer, follow and stop a run of ``op06d worker``.
+"""The Engagements page: start, answer, follow and stop a run of ``op06d worker``.
 
 There only with ``op06d web --control``. This process starts nothing itself: each
 button leaves one request in the control folder (``op06d.control.WorkerClient``),

@@ -270,7 +270,7 @@ docker compose -f op06d-web.yaml up -d
 docker compose -f op06d-web.yaml logs web
 ```
 
-**3. Run.** Open `http://127.0.0.1:8706/`, enter the code and choose **Run**. Start an
+**3. Run.** Open `http://127.0.0.1:8706/`, enter the code and choose **Engagements**. Start an
 engagement file, read the brief, and click **RUN NOW**. Nothing is sent to a target before
 that click.
 

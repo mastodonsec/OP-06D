@@ -35,8 +35,8 @@ def add_arguments(parser: argparse.ArgumentParser, *, tools_loaded: bool = False
                              "container whose port is published on 127.0.0.1")
     parser.add_argument("--port", type=_port, default=8706, help="port to listen on (default 8706)")
     parser.add_argument("--control", default=None, metavar="DIR",
-                        help="the control folder of op06d worker: adds the Run page, which starts, approves and stops "
-                             "its runs")
+                        help="the control folder of op06d worker: adds the Engagements page, which starts, approves and "
+                             "stops its runs")
     chat = parser.add_argument_group("chat", "All three together add the chat to a run's page.")
     chat.add_argument("--model-profiles", default=None, metavar="FILE", help="the model profiles file")
     chat.add_argument("--console-profile", default=None, metavar="NAME",

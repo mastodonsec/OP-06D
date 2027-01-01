@@ -6,7 +6,7 @@
 {% elif controls.phase == "no_worker" %}
   <div class="notice" role="alert"><strong>The worker does not answer.</strong> The buttons are back when it does.</div>
 {% elif controls.phase == "brief" or controls.phase == "wait" %}
-  <p>The run is at its brief. <a href="/run" {{ ui.whole_page() }}>Open the Run page</a></p>
+  <p>The run is at its brief. <a href="/run" {{ ui.whole_page() }}>Open the Engagements page</a></p>
 {% else %}
   {% if controls.pending %}
   {% set p = controls.pending %}
