@@ -21,7 +21,8 @@ sys.path.insert(0, str(ROOT / "lab"))
 import check_isolation as ci  # noqa: E402
 
 NET = "rc-lab_labnet"
-SERVICES = ["juice-shop", "dvwa", "redirect", "vhost", "scanner"]
+SERVICES = ["juice-shop", "dvwa", "redirect", "vhost", "vampi", "scanner"]
+OPTIONAL = ["mutillidae", "mutillidae-db"]
 
 
 def _healthy() -> dict:
@@ -67,7 +68,8 @@ class FakeDocker:
             return cp(1, "", "Cannot connect to the Docker daemon")
         if args[0] == "compose":
             if "config" in args:
-                return cp(s["config_rc"], "".join(f"{x}\n" for x in s["services"]) if s["config_rc"] == 0 else "",
+                declared = s["services"] + (OPTIONAL if "--profile" in args else [])
+                return cp(s["config_rc"], "".join(f"{x}\n" for x in declared) if s["config_rc"] == 0 else "",
                           "" if s["config_rc"] == 0 else "no such file")
             if "exec" in args:
                 return cp(s["scanner_rc"], f"scanner says RESULT {s['scanner_rc']}\n")
@@ -125,7 +127,7 @@ def test_a_healthy_isolated_lab_passes(monkeypatch):
     assert report.exit_code == ci.EXIT_PASS, report.text
     assert _fails(report) == []
     assert report.lines[-1].startswith("RESULT: PASS - lab isolation confirmed")
-    assert "PASS  5 containers on rc-lab_labnet" in report.text
+    assert "PASS  6 containers on rc-lab_labnet" in report.text
     assert report.network_internal == "true" and report.scanner_exit == 0
     assert ["compose", "-p", "rc-lab", "-f", "lab/docker-compose.yml", "config", "--services"] in fake.calls
     assert ["compose", "-p", "rc-lab", "-f", "lab/docker-compose.yml", "exec", "-T", "scanner", "bash",
@@ -147,7 +149,23 @@ def test_the_expected_services_come_from_the_compose_file(monkeypatch):
         s["network"]["members"].append("rc-lab-extra-1")
     report, _ = _check(monkeypatch, _mutated(add_service))
     assert report.exit_code == ci.EXIT_PASS, report.text
-    assert "PASS  6 containers on rc-lab_labnet" in report.text
+    assert "PASS  7 containers on rc-lab_labnet" in report.text
+
+
+def _with_mutillidae(s: dict, *services: str) -> None:
+    for svc in services or OPTIONAL:
+        name = f"rc-lab-{svc}-1"
+        s["containers"][name] = {"service": svc, "networks": [NET], "ports": {}, "mode": NET, "privileged": False}
+        s["network"]["members"].append(name)
+
+
+@pytest.mark.parametrize("services,count", [(OPTIONAL, 8), (["mutillidae-db"], 7)])
+def test_mutillidae_is_accepted_and_checked_when_it_runs(monkeypatch, services, count):
+    report, _ = _check(monkeypatch, _mutated(lambda s: _with_mutillidae(s, *services)))
+    assert report.exit_code == ci.EXIT_PASS, report.text
+    assert f"PASS  {count} containers on {NET}" in report.text
+    for svc in services:
+        assert f"PASS  rc-lab-{svc}-1 is attached only to {NET}" in report.text
 
 
 # --- FAIL --------------------------------------------------------------------------------
@@ -156,7 +174,7 @@ def test_the_expected_services_come_from_the_compose_file(monkeypatch):
     ("not internal", lambda s: s["network"].update(internal="false"),
      "network rc-lab_labnet is not internal (got 'false')"),
     ("extra container", lambda s: s["network"]["members"].append("intruder"),
-     "expected 5 containers on rc-lab_labnet"),
+     "expected 6 containers on rc-lab_labnet"),
     ("extra network", lambda s: s["containers"]["rc-lab-dvwa-1"]["networks"].append("bridge"),
      "rc-lab-dvwa-1 is attached to: rc-lab_labnet bridge (must be only rc-lab_labnet)"),
     ("published port", lambda s: s["containers"]["rc-lab-juice-shop-1"].update(
@@ -173,6 +191,40 @@ def test_each_fail_kind_fails(monkeypatch, name, mutate, expect):
     assert report.exit_code == ci.EXIT_FAIL, name
     assert any(expect in ln for ln in _fails(report)), report.text
     assert "RESULT: FAIL - THE LAB IS NOT PROVEN ISOLATED. DO NOT SCAN." in report.lines
+
+
+@pytest.mark.parametrize("change,expect", [
+    ({"networks": [NET, "bridge"]}, "rc-lab-mutillidae-1 is attached to"),
+    ({"ports": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}]}}, "rc-lab-mutillidae-1 publishes ports"),
+    ({"privileged": True}, "rc-lab-mutillidae-1 uses unsafe settings"),
+])
+def test_a_running_mutillidae_is_held_to_the_same_rules(monkeypatch, change, expect):
+    def mutate(s):
+        _with_mutillidae(s)
+        s["containers"]["rc-lab-mutillidae-1"].update(change)
+    report, _ = _check(monkeypatch, _mutated(mutate))
+    assert report.exit_code == ci.EXIT_FAIL
+    assert any(expect in ln for ln in _fails(report)), report.text
+
+
+@pytest.mark.parametrize("with_mutillidae", [False, True])
+def test_an_unknown_container_still_fails(monkeypatch, with_mutillidae):
+    def mutate(s):
+        if with_mutillidae:
+            _with_mutillidae(s)
+        s["network"]["members"].append("intruder")
+    report, _ = _check(monkeypatch, _mutated(mutate))
+    assert report.exit_code == ci.EXIT_FAIL
+    assert any("intruder" in ln for ln in _fails(report)), report.text
+
+
+def test_an_unknown_container_in_the_place_of_a_lab_one_fails(monkeypatch):
+    def swap(s):
+        s["network"]["members"].remove("rc-lab-vampi-1")
+        s["network"]["members"].append("intruder")
+    report, _ = _check(monkeypatch, _mutated(swap))
+    assert report.exit_code == ci.EXIT_FAIL
+    assert any("intruder" in ln for ln in _fails(report)), report.text
 
 
 def test_a_lab_service_that_left_the_network_is_checked_and_fails(monkeypatch):
@@ -243,7 +295,7 @@ def test_a_stack_that_is_down_is_not_run(monkeypatch):
     report, fake = _check(monkeypatch, _mutated(down))
     text = _assert_not_run(report)
     assert "network rc-lab_labnet does not exist" in text
-    assert "not running: juice-shop, dvwa, redirect, vhost, scanner" in text
+    assert "not running: juice-shop, dvwa, redirect, vhost, vampi, scanner" in text
     assert not any("exec" in c for c in fake.calls)
 
 
@@ -262,6 +314,12 @@ def test_a_missing_service_is_not_run(monkeypatch):
     report, _ = _check(monkeypatch, _mutated(lambda s: s["containers"]["rc-lab-redirect-1"].update(running=False)))
     text = _assert_not_run(report)
     assert "not running: redirect" in text and "does not exist" not in text
+
+
+def test_vampi_is_required_and_mutillidae_is_not(monkeypatch):
+    report, _ = _check(monkeypatch, _mutated(lambda s: s["containers"]["rc-lab-vampi-1"].update(running=False)))
+    text = _assert_not_run(report)
+    assert "not running: vampi" in text and "mutillidae" not in text.split("not running:")[1].splitlines()[0]
 
 
 # --- runner and CLI ------------------------------------------------------------------------

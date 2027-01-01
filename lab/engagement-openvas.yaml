@@ -3,7 +3,8 @@
 # Target (see lab/docker-compose.yml):
 #   dvwa.lab / 172.31.77.11   (HTTP on 80)
 # Juice Shop (172.31.77.10) is OUT of scope: OpenVAS exhausts its memory and
-# crashes it. The OP-06D scanner (172.31.77.20) and the OP-06D egress gateway
+# crashes it. VAmPI (172.31.77.14), Mutillidae (172.31.77.15) and its database
+# (172.31.77.16), the OP-06D scanner (172.31.77.20) and the OP-06D egress gateway
 # (172.31.77.30, the only way out of ospd-openvas's network) are OUT of scope.
 #
 # tool_options.openvas enables the openvas plugin: without it the plan is the
@@ -28,6 +29,9 @@ scope:
     - 172.31.77.11
   out_of_scope:
     - 172.31.77.10
+    - 172.31.77.14
+    - 172.31.77.15
+    - 172.31.77.16
     - 172.31.77.20
     - 172.31.77.30
 intensity:

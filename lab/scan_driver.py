@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", dest="json_path", default=None)
     parser.add_argument("--engagement", required=True,
                         help="the run's generated engagement (lab/make_lab_engagement.py), "
-                             "not the lab/engagement.yaml template")
+                             "not the lab/engagement-juice-shop.yaml template")
     parser.add_argument("--template-dir", default="/opt/nuclei-templates")
     parser.add_argument("--templates-pin", default="v10.5.1")
     args = parser.parse_args(argv)

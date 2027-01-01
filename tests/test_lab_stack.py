@@ -41,7 +41,7 @@ class FakeCompose:
 
     @property
     def verbs(self) -> list[str]:
-        return [c[0] for c in self.calls]
+        return [c[-1] if "down" in c else c[0] for c in self.calls]
 
 
 def _timeout(*args: str) -> subprocess.TimeoutExpired:
@@ -55,6 +55,8 @@ def test_down_before_up_and_down_after():
         assert up.returncode == 0
     assert c.verbs == ["down", "up", "down"]
     assert c.calls[1] == ("up", "-d")
+    # Mutillidae runs under a profile: a plain `down` would leave it up.
+    assert c.calls[0] == c.calls[2] == ("--profile", "mutillidae", "down")
 
 
 def test_down_still_runs_when_up_raises():
@@ -100,7 +102,7 @@ def test_recorder_sees_every_compose_call():
     c, seen = FakeCompose(), []
     with stack.lab_stack(c, record=seen.append):
         pass
-    assert [cp.args[2] for cp in seen] == ["down", "up", "down"]
+    assert ["down" if "down" in cp.args else cp.args[2] for cp in seen] == ["down", "up", "down"]
 
 
 def test_generate_engagement_runs_the_generator_in_the_scanner():
@@ -112,7 +114,7 @@ def test_generate_engagement_runs_the_generator_in_the_scanner():
 
     stack.generate_engagement(scanner_exec, "/captures/x/engagement.yaml", hours=2)
     assert calls == [("python3", "/lab/make_lab_engagement.py", "/captures/x/engagement.yaml",
-                      "--template", "/lab/engagement.yaml", "--hours", "2")]
+                      "--template", "/lab/engagement-juice-shop.yaml", "--hours", "2")]
 
 
 def test_initial_down_timeout_propagates_and_up_never_runs():

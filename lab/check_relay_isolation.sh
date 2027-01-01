@@ -26,6 +26,9 @@ LAB_SUBNET_PREFIX="172.31.77."
 RELAY_SUBNET_PREFIX="172.31.78."
 JUICE_IP="172.31.77.10"
 DVWA_IP="172.31.77.11"
+VAMPI_IP="172.31.77.14"
+MUTILLIDAE_IP="172.31.77.15"
+MUTILLIDAE_DB_IP="172.31.77.16"
 RELAY_IP="172.31.78.2"
 
 case "$MODE" in
@@ -119,12 +122,28 @@ hr
 say "Controls (these must work, or the blocked tests prove nothing):"
 expect_works "ping $JUICE_IP (ICMP/raw sockets)"        6 ping -c1 -W3 "$JUICE_IP"
 expect_works "ping $DVWA_IP"                              6 ping -c1 -W3 "$DVWA_IP"
+expect_works "ping $VAMPI_IP"                             6 ping -c1 -W3 "$VAMPI_IP"
 expect_works "TCP $JUICE_IP:3000 (bash /dev/tcp)"        6 bash -c "exec 3<>/dev/tcp/$JUICE_IP/3000"
 expect_works "TCP $DVWA_IP:80 (nc)"                       6 nc -z -w3 "$DVWA_IP" 80
+expect_works "TCP $VAMPI_IP:5000 (nc)"                    6 nc -z -w3 "$VAMPI_IP" 5000
 expect_works "name lookup juice-shop.lab"                 6 getent hosts juice-shop.lab
 expect_works "name lookup dvwa.lab"                       6 getent hosts dvwa.lab
+expect_works "name lookup vampi.lab"                      6 getent hosts vampi.lab
 expect_works "HTTP http://juice-shop.lab:3000/ (curl)"   12 curl -sS --noproxy '*' --max-time 10 -o /dev/null http://juice-shop.lab:3000/
 expect_works "HTTP http://dvwa.lab/ (curl)"              12 curl -sS --noproxy '*' --max-time 10 -o /dev/null http://dvwa.lab/
+expect_works "HTTP http://vampi.lab:5000/ (curl)"        12 curl -sS --noproxy '*' --max-time 10 -o /dev/null http://vampi.lab:5000/
+# Mutillidae runs only with its compose profile. When it does, its containers are
+# checked like the other targets; a name that does not resolve is a container that is not up.
+if timeout 6 getent hosts mutillidae.lab >/dev/null 2>&1; then
+  expect_works "ping $MUTILLIDAE_IP"                      6 ping -c1 -W3 "$MUTILLIDAE_IP"
+  expect_works "TCP $MUTILLIDAE_IP:80 (nc)"               6 nc -z -w3 "$MUTILLIDAE_IP" 80
+  expect_works "TCP $MUTILLIDAE_IP:443 (nc)"              6 nc -z -w3 "$MUTILLIDAE_IP" 443
+  expect_works "HTTP http://mutillidae.lab/ (curl, not followed)" 12 curl -sS --noproxy '*' --max-time 10 -o /dev/null http://mutillidae.lab/
+fi
+if timeout 6 getent hosts database >/dev/null 2>&1; then
+  expect_works "ping $MUTILLIDAE_DB_IP"                   6 ping -c1 -W3 "$MUTILLIDAE_DB_IP"
+  expect_works "TCP $MUTILLIDAE_DB_IP:3306 (nc)"          6 nc -z -w3 "$MUTILLIDAE_DB_IP" 3306
+fi
 expect_works "TCP relay $RELAY_IP:$RELAY_PORT (the relay's listen port)" 6 bash -c "exec 3<>/dev/tcp/$RELAY_IP/$RELAY_PORT"
 if [ "$MODE" = local ]; then
   expect_works "HTTP http://$RELAY_IP:11434/api/version (host Ollama through the relay)" 15 \

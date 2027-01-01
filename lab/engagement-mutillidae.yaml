@@ -1,0 +1,27 @@
+# OP-06D lab engagement for Mutillidae. Scoped ONLY to that target.
+#
+# Target (see lab/docker-compose.yml), started only with `--profile mutillidae`:
+#   mutillidae.lab / 172.31.77.15   (HTTP on 80, HTTPS on 443)
+# Its database (172.31.77.16) and the scanner (172.31.77.20) are OUT of scope.
+# The database must be created once before the run (lab/README.md, step 14).
+#
+# This file is a TEMPLATE, like lab/engagement.yaml: generate a run copy with a
+# window around "now" with
+#   python3 /lab/make_lab_engagement.py <out.yaml> --template /lab/engagement-mutillidae.yaml
+engagement: rc-lab-mutillidae-2026-12
+authorization:
+  client: "OP-06D lab (self-owned, isolated)"
+  signed_scope_ref: "LAB-INTERNAL-NOT-A-CLIENT"
+  authorized_by: "thomas@mastodonsec.com"
+  window: ["2026-11-05T00:00Z", "2026-11-10T00:00Z"]
+scope:
+  in_scope:
+    - mutillidae.lab
+    - 172.31.77.15
+  out_of_scope:
+    - 172.31.77.16
+    - 172.31.77.20
+intensity:
+  max_rps: 50
+  destructive: false
+objective: "Lab validation: recon of Mutillidae"

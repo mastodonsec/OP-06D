@@ -79,7 +79,7 @@ DESCRIPTION = "Planner model benchmark: score candidate models on lab runs"
 CAPTURE_SUBDIR = "_benchmark"
 DEFAULT_RESULTS_DIR = ROOT / "benchmark-results"
 PROVIDER_ORDER = ("local", "anthropic")
-DEFAULT_ENGAGEMENTS = {"local": "lab/engagement.yaml", "anthropic": "lab/engagement-llm-hosted.yaml"}
+DEFAULT_ENGAGEMENTS = {"local": "lab/engagement-juice-shop.yaml", "anthropic": "lab/engagement-llm-hosted.yaml"}
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 MAX_RUNS = 50
 # Below this many tokens left, a hosted run could not finish a useful loop: stop the group.

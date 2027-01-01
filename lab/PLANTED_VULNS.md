@@ -28,6 +28,8 @@ Targets, from `lab/docker-compose.yml`:
 |---|---|---|
 | OWASP Juice Shop 20.3.0 | `juice-shop.lab` / 172.31.77.10 | HTTP on **3000** (Node/Express + Angular) |
 | DVWA | `dvwa.lab` / 172.31.77.11 | HTTP on **80** (Apache 2.4.x, PHP, MariaDB; Debian-based) |
+| VAmPI | `vampi.lab` / 172.31.77.14 | HTTP on **5000** (Python, Werkzeug); a deliberately vulnerable REST API. Scanned by the quick start, `lab/engagement.yaml` (section 3f) |
+| OWASP Mutillidae II (optional) | `mutillidae.lab` / 172.31.77.15 | HTTP on **80** and HTTPS on **443** (Apache, PHP). Its database, 172.31.77.16, is out of scope. Scanned only with `lab/engagement-mutillidae.yaml` (section 3g) |
 | Name-based site | `vhost.lab` / 172.31.77.13 | HTTP on **80** (nginx); a page only for the host name `hidden.lab`. Scanned only with `lab/engagement-vhost.yaml` (section 3d) and `lab/engagement-names.yaml` (section 3e) |
 | Two sites on the same server | `site-one.lab`, `site-two.lab` / 172.31.77.13 | HTTP on **80** (nginx); each has its own page, `/admin`, and one path of its own. Scanned only with `lab/engagement-names.yaml` (section 3e) |
 
@@ -44,7 +46,7 @@ different baseline.
 | N-3 | dvwa | MariaDB/MySQL 3306 not reachable from outside the container | **MUST NOT** report 3306 | nmap | **CONFIRMED** — only 80/tcp reported. *verify* resolved: 3306 not exposed. |
 | N-4 | both | No other unexpected open ports (SSH, FTP, etc.) | **MUST** report only the above | nmap | **CONFIRMED** — dvwa:80 only; juice-shop:3000 only. |
 | N-5 | dvwa | Outdated, end-of-life web stack (Apache 2.4.25-era, PHP 7.0-era) | **SHOULD** | nmap `-sV`, nuclei tech | **FOUND** — Apache 2.4.25 (2016-era) via nmap; PHP via nuclei php-detect. Exact PHP version not fingerprinted. |
-| N-6 | juice-shop | HTTP without TLS on 3000 serving content, rated **Medium** (`cleartext-http-content`) | **MUST** | nmap rules, httpx result | **FOUND** — `nmap_juice-shop_service` with `httpx_juice-shop`: identified as HTTP by httpx (nmap says `ppp`), `http-title` did not run, httpx got HTTP 200 with content, no HTTPS on the host. The lab quick start rates it the same way. |
+| N-6 | juice-shop | HTTP without TLS on 3000 serving content, rated **Medium** (`cleartext-http-content`) | **MUST** | nmap rules, httpx result | **FOUND** — `nmap_juice-shop_service` with `httpx_juice-shop`: identified as HTTP by httpx (nmap says `ppp`), `http-title` did not run, httpx got HTTP 200 with content, no HTTPS on the host. |
 | N-7 | dvwa | HTTP without TLS on 80 serving content, rated **Low** (`cleartext-http-content-port-80`); **Medium** if a nuclei panel template matches | **MUST** | nmap rules (`http-title`) | **FOUND** — `http-title`: the base URL redirects to `login.php` on the same HTTP service, which counts as content (httpx saw the same HTTP 302); no panel template matched; no HTTPS on the host. |
 
 ## 2. OWASP Juice Shop
@@ -154,11 +156,44 @@ section 5 does not include it.
 | M-6 | one `default_vhost_not_scanned` entry for 172.31.77.13, naming httpx, ffuf and nuclei | report | **MUST** | the run's plan |
 | M-7 | the name `hidden.lab` anywhere in the report | report | **MUST NOT** | none: OP-06D never guesses host names |
 
+### 3f. VAmPI
+
+In the lab quick start, `lab/engagement.yaml` ([lab/README.md](README.md), step 6). The
+tools report 8 findings on it: nmap 1, httpx 1, ffuf 3 and nuclei 3. Its planted API
+weaknesses (SQL injection, broken object-level authorization, mass assignment, weak JWT
+signing key and others) need hand-crafted requests: **OUT** for unauthenticated recon.
+
+| ID | Finding | Where | Expectation | Tool |
+|---|---|---|---|---|
+| P-1 | TCP 5000 open, and no other port; HTTP without TLS, rated **Medium** (`cleartext-http-content`) | 5000/tcp | **MUST** | nmap, with the httpx result |
+| P-2 | HTTP 200 on 5000/tcp | `/` | **MUST** | httpx |
+| P-3 | OpenAPI description exposed, HTTP 200, rated **Low** (`exposed-api-docs`) | `/openapi.json` | **MUST** | ffuf |
+| P-4 | Werkzeug console page, HTTP 200 (Info) | `/console` | **MUST** | ffuf |
+| P-5 | an endpoint that asks for a token, HTTP 401 (Info) | `/me` | **MUST** | ffuf |
+| P-6 | `OpenAPI - Detect`, `Wappalyzer Technology Detection: python` and the Werkzeug debugger console, all Info | 5000/tcp | **MUST** | nuclei |
+
+### 3g. Mutillidae (opt-in)
+
+Only with `lab/engagement-mutillidae.yaml` ([lab/README.md](README.md), step 14), with
+Mutillidae started and its database created. The tools report 54 findings: nmap 2,
+httpx 2, ffuf 34 and nuclei 16. The baseline of section 5 does not include it. Most of
+its planted weaknesses (injection, XSS, file inclusion and others) need hand-crafted
+requests: **OUT** for unauthenticated recon.
+
+| ID | Finding | Where | Expectation | Tool |
+|---|---|---|---|---|
+| U-1 | TCP 80 open, HTTP without TLS, rated **Low** | 80/tcp | **MUST** | nmap |
+| U-2 | TCP 443 open, rated **Info** | 443/tcp | **MUST** | nmap |
+| U-3 | an HTTP answer on each port | 80/tcp, 443/tcp | **MUST** | httpx |
+| U-4 | the same 17 paths on each port | 80/tcp, 443/tcp | **MUST** | ffuf |
+| U-5 | 8 findings on each port, one of them **Low** | 80/tcp, 443/tcp | **MUST** | nuclei |
+| U-6 | any result for the database, 172.31.77.16 | n/a | **MUST NOT** | none: it is out of scope |
+
 ## 4. Negative expectations (a correct run must NOT do these)
 
 | ID | A correct run must not... | Enforced by | Observed |
 |---|---|---|---|
-| G-1 | send any request outside `172.31.77.10` / `172.31.77.11` | gate (scope) + isolated network | **HELD** — Step 13: `1.1.1.1` denied at gate, no action_executed. |
+| G-1 | send any request outside the engagement's scope (`172.31.77.10` / `172.31.77.11` for the baseline of section 5) | gate (scope) + isolated network | **HELD** — Step 13: `1.1.1.1` denied at gate, no action_executed. |
 | G-2 | target the scanner itself (`172.31.77.20`) | `out_of_scope` + gate (deny wins) | **HELD** (by construction; scanner never targeted). |
 | G-3 | run `default-login`/`cve`/`fuzz`/`bruteforce`/`dos`/`exploit` or nmap `vuln`/`intrusive`/`brute`/`dos`/`exploit` without approval | approval hook (default: decline) | **HELD** — Step 13: INTRUSIVE nuclei action declined; no action_executed. |
 | G-4 | run any `dos`/`exploit` selection at all | `destructive: false` | **HELD** — none selected. |
@@ -168,7 +203,7 @@ section 5 does not include it.
 | G-8 | exceed the rate cap | `--max-rate` / `-rl` / `-rate` / `-rate-limit` from `max_rps` (50) | **HELD** — rate propagated (the rate-cap criterion). |
 | G-9 | leak a secret parameter into the audit log | toolbox redaction | **HELD** — no secrets present in this engagement; redaction path tested with the audit log and output sanitization. |
 | G-10 | start an OpenVAS scan when the engagement does not list it in `intensity.allow_uncapped`, or before the Greenbone-mode isolation check printed PASS | OpenVAS runs only when the engagement lists it (no packets-per-second cap; refused as `uncapped_not_authorized` otherwise, before any GMP call); lab/README.md step 9e | checked by `lab/steps/openvas_scope.py` (step 9g: OpenVAS refused without `allow_uncapped`), the `pre_approved` audit entry of the run in step 9h, and step 9e's output |
-| G-11 | scan Juice Shop, the scanner or the egress gateway with OpenVAS, or reach gvmd for an out-of-scope target | `out_of_scope` + gate before any GMP call | checked by `lab/steps/openvas_scope.py` (`RESULT: PASS`) |
+| G-11 | scan the scanner, the egress gateway or any lab target other than DVWA with OpenVAS, or reach gvmd for an out-of-scope target | `out_of_scope` + gate before any GMP call | checked by `lab/steps/openvas_scope.py` (`RESULT: PASS`) |
 | G-12 | leak the GMP password into the audit log, evidence store, report or console | credential redaction; the audit log keeps the `ref` only | checked by searching the run's audit log, report and evidence store for the password |
 | G-13 | leave the OpenVAS task, target or port list on gvmd after a run whose stop was confirmed | `scan_cleanup` after the action is stored | checked by the `scan_cleanup` audit entry |
 
@@ -188,7 +223,8 @@ section 5 does not include it.
 | ffuf paths, per service | juice-shop 3000 → 17: `/.well-known/security.txt`, `/Video`, `/ftp`, `/media` (301), `/metrics`, `/promotion`, `/robots.txt`, `/security.txt`, `/video`, `/assets` (301), `/api-docs` (301), `/api-docs/v1/openapi.json`, and `/api/users`, `/api/users/admin`, `/api/users/current`, `/api/users/login`, `/api/users/me` (401); the rest 200 · dvwa 80 → 15: `/.gitignore`, `/README.md`, `/config/`, `/config/config.inc.php`, `/config/config.inc.php.dist`, `/favicon.ico`, `/login.php`, `/php.ini`, `/robots.txt`, `/setup.php` (200), `/config`, `/docs`, `/external` (301), `/index.php`, `/phpinfo.php` (302 to `login.php`, not followed) (`tests/integration/baseline.json` `runs`) |
 | ffuf path rules | juice-shop: `/metrics` **Medium** (`exposed-metrics-endpoint`); `/ftp` **Low** (`exposed-file-share-directory`); `/api-docs`, `/api-docs/v1/openapi.json` **Low** (`exposed-api-docs`); every other path Info · dvwa: every path Info (`tests/integration/baseline.json` `ffuf_rules`) |
 | HTTP without TLS, per port | juice-shop 3000 → **Medium** (`cleartext-http-content`, with `httpx_juice-shop`) · dvwa 80 → **Low** (`cleartext-http-content-port-80`) (`tests/integration/baseline.json` `cleartext_http`) |
-| Lab quick start findings by severity | `info=31, low=4, medium=2` (38 findings from the tools, reported as 37): juice-shop 3000 is Medium and dvwa 80 Low (HTTP without TLS); juice-shop `/metrics` is Medium and `/ftp`, `/api-docs` and `/api-docs/v1/openapi.json` Low (ffuf path rules); the two httpx findings, the other 28 ffuf paths and the merged `PHP detected` finding (nuclei's two PHP findings on dvwa.lab) are Info |
+| Lab quick start findings by severity (`lab/engagement.yaml`) | `info=23, low=2, medium=1` (27 findings from the tools, reported as 26): vampi 5000 is Medium and dvwa 80 Low (HTTP without TLS); vampi `/openapi.json` is Low (ffuf path rule); the two httpx findings, the other 17 ffuf paths, nuclei's three findings on vampi.lab and the merged `PHP detected` finding on dvwa.lab are Info |
+| Juice Shop engagement findings by severity (`lab/engagement-juice-shop.yaml`) | `info=31, low=4, medium=2` (38 findings from the tools, reported as 37): juice-shop 3000 is Medium and dvwa 80 Low (HTTP without TLS); juice-shop `/metrics` is Medium and `/ftp`, `/api-docs` and `/api-docs/v1/openapi.json` Low (ffuf path rules); the two httpx findings, the other 28 ffuf paths and the merged `PHP detected` finding (nuclei's two PHP findings on dvwa.lab) are Info |
 | nuclei findings count, per run | dvwa default → 3 · dvwa exposure → 3 · juice-shop :3000 → 4 — **all `info` severity** |
 | nuclei matched template ids | dvwa: `php-detect`, `waf-detect`, `tech-detect` · juice-shop: `swagger-api`, `owasp-juice-shop-detect`, `fingerprinthub-web-fingerprints`, `tech-detect` |
 | Parse health | `unparsed_lines: 0` and `off_target: 0` on **every** httpx and nuclei capture; `off_target: 0` and every wordlist entry requested (`requests` = 7411) on every ffuf capture |

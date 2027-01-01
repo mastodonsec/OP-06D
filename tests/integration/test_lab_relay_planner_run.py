@@ -38,7 +38,7 @@ import model_relay as relay  # noqa: E402
 
 MODE = os.environ.get("OP06D_LLM_PROVIDER", "")
 MODEL = os.environ.get("OP06D_LLM_MODEL") or None
-ENGAGEMENT = {"local": "lab/engagement.yaml", "anthropic": "lab/engagement-llm-hosted.yaml"}
+ENGAGEMENT = {"local": "lab/engagement-juice-shop.yaml", "anthropic": "lab/engagement-llm-hosted.yaml"}
 
 
 def _require_prerequisites() -> None:
@@ -61,7 +61,7 @@ def _require_prerequisites() -> None:
 
 
 def _compose(*args: str, timeout: float) -> subprocess.CompletedProcess:
-    extra = ("--remove-orphans",) if args and args[0] == "down" else ()
+    extra = ("--remove-orphans",) if "down" in args else ()
     return relay.default_runner(relay.compose_argv(MODE, *args, *extra), timeout)
 
 

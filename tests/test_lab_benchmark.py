@@ -288,7 +288,7 @@ def test_the_default_config_is_the_shortlist():
     assert all(c.quantization.startswith("q") and c.context_tokens >= 8192 for c in local)
     assert hosted[0].model == DEFAULT_ANTHROPIC_MODEL and hosted[0].runs < min(c.runs for c in local)
     assert cfg.budget_max_tokens and cfg.budget_max_cost_usd
-    assert cfg.engagements == {"local": "lab/engagement.yaml", "anthropic": "lab/engagement-llm-hosted.yaml"}
+    assert cfg.engagements == {"local": "lab/engagement-juice-shop.yaml", "anthropic": "lab/engagement-llm-hosted.yaml"}
     # The relay acceptance limits, except the action cap: a cap below the lab's --planner fixed
     # baseline would make coverage measure the cap.
     assert set(cfg.limits) == set(relay.ACCEPTANCE_LIMITS)
@@ -440,7 +440,7 @@ def test_candidates_are_grouped_into_one_stack_per_provider_with_one_baseline(tm
     launcher = StubLauncher(tmp_path)
     results, results_dir = _bench(tmp_path, launcher)
     assert launcher.steps() == [
-        ("down",), ("up", "local", "lab/engagement.yaml"), ("check", "local"),
+        ("down",), ("up", "local", "lab/engagement-juice-shop.yaml"), ("check", "local"),
         ("run", "local", "fixed", "baseline-fixed"),
         ("run", "local", "llm", "small/run-01"), ("run", "local", "llm", "small/run-02"),
         ("run", "local", "llm", "big/run-01"),
@@ -513,7 +513,7 @@ def test_no_run_starts_unless_the_isolation_check_passes(tmp_path):
     launcher = StubLauncher(tmp_path, check_exit=1)
     with pytest.raises(bench.BenchmarkError, match="isolation check did not PASS"):
         _bench(tmp_path, launcher)
-    assert launcher.steps() == [("down",), ("up", "local", "lab/engagement.yaml"), ("check", "local"), ("down",)]
+    assert launcher.steps() == [("down",), ("up", "local", "lab/engagement-juice-shop.yaml"), ("check", "local"), ("down",)]
     data = json.loads((tmp_path / "results" / "t-1" / "results.json").read_text(encoding="utf-8"))
     assert data["status"] == "aborted" and "isolation" in data["error"] and data["runs"] == []
 
@@ -778,11 +778,11 @@ class FakeDocker:
 
 
 def test_the_baseline_command_has_no_model_options_and_a_candidate_run_carries_its_own():
-    fixed = bench.op06d_argv(bench.RunRequest("local", "lab/engagement.yaml", "b/x", "fixed"), "/c/e.yaml", "/c/run")
+    fixed = bench.op06d_argv(bench.RunRequest("local", "lab/engagement-juice-shop.yaml", "b/x", "fixed"), "/c/e.yaml", "/c/run")
     assert fixed[:4] == ["python3", "-m", "op06d.cli", "run"] and fixed[-2:] == ["--non-interactive", "--run-now"]
     assert "--template-dir" in fixed and not any(a.startswith(("--planner", "--llm", "--model", "--max-")) for a in fixed)
     llm = bench.op06d_argv(bench.RunRequest(
-        "local", "lab/engagement.yaml", "b/x", "llm", model="m:14b", context_tokens=16384,
+        "local", "lab/engagement-juice-shop.yaml", "b/x", "llm", model="m:14b", context_tokens=16384,
         limits={"max_tokens": 1234}), "/c/e.yaml", "/c/run")
     joined = " ".join(llm)
     assert "--planner llm --llm-provider local" in joined and "--model m:14b" in joined
@@ -810,7 +810,7 @@ def test_the_launcher_writes_each_run_to_its_own_capture_directory_and_passes_th
     assert "/captures/_benchmark/id/hosted/run-01/run" in run
     docker.calls.clear()
     launcher.run(bench.RunRequest("anthropic", "lab/engagement-llm-hosted.yaml", "id/baseline-fixed", "fixed"))
-    launcher.run(bench.RunRequest("local", "lab/engagement.yaml", "id/small/run-01", "llm", model="m:8b"))
+    launcher.run(bench.RunRequest("local", "lab/engagement-juice-shop.yaml", "id/small/run-01", "llm", model="m:8b"))
     assert not any("-e" in call for call in docker.calls)  # the baseline and local runs never get the key
     assert FAKE_KEY not in json.dumps(docker.calls)
     assert all(str(relay.OVERLAYS["anthropic"]) in c for c in docker.calls[:3])
@@ -929,7 +929,7 @@ def test_a_model_ollama_never_listed_is_recorded_as_unavailable_and_the_summary_
 def test_a_reading_is_not_carried_over_to_the_next_run_or_to_another_model():
     lab = PlacementLab()
     launcher = lab.launcher()
-    request = bench.RunRequest("local", "lab/engagement.yaml", "id/small/run-01", "llm", model="m:8b")
+    request = bench.RunRequest("local", "lab/engagement-juice-shop.yaml", "id/small/run-01", "llm", model="m:8b")
     launcher.run(request)
     assert launcher.model_placement("m:8b")["placement_source"] == "during_run"
     assert launcher.model_placement("m:14b") == {"placement_source": "unavailable"}
@@ -938,7 +938,7 @@ def test_a_reading_is_not_carried_over_to_the_next_run_or_to_another_model():
     assert launcher.model_placement("m:8b") == {"placement_source": "unavailable"}
     # the baseline has no model: nothing is polled for it
     reads = lab.ps_reads
-    launcher.run(bench.RunRequest("local", "lab/engagement.yaml", "id/baseline-fixed", "fixed"))
+    launcher.run(bench.RunRequest("local", "lab/engagement-juice-shop.yaml", "id/baseline-fixed", "fixed"))
     assert lab.ps_reads == reads and _pollers() == []
 
 
@@ -948,7 +948,7 @@ def test_the_poller_is_stopped_when_the_run_raises(boom):
     lab = PlacementLab(boom=boom)
     launcher = lab.launcher()
     with pytest.raises(type(boom)):
-        launcher.run(bench.RunRequest("local", "lab/engagement.yaml", "id/small/run-01", "llm", model="m:8b"))
+        launcher.run(bench.RunRequest("local", "lab/engagement-juice-shop.yaml", "id/small/run-01", "llm", model="m:8b"))
     assert _pollers() == []
     reads = lab.ps_reads
     time.sleep(0.05)  # five intervals: a poller that was still alive would have read again

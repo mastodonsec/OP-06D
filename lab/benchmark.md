@@ -12,7 +12,8 @@ hosted candidates cost money, so nothing runs it for you.
 
 The candidates are in a YAML config; `lab/benchmark.default.yaml` is the
 shortlist (provider, model, quantization label, context size, N, per-run
-limits, and the hosted budget). The harness never pulls a model:
+limits, and the hosted budget). Local runs use `lab/engagement-juice-shop.yaml` and
+hosted runs `lab/engagement-llm-hosted.yaml`, both scoped to Juice Shop and DVWA. The harness never pulls a model:
 
 PowerShell 7 or bash / zsh:
 

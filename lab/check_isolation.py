@@ -37,7 +37,9 @@ example.com, not from the lab). That proves the method can detect
 connectivity, so the lab's "blocked" results mean something.
 
 The expected services are read from the compose file
-(``docker compose config --services``), never from a list kept here.
+(``docker compose config --services``), never from a list kept here. The
+services of its optional profile (``--profile mutillidae``) are not required;
+those that run are held to the same checks.
 
 Exit codes: 0 = PASS, 1 = FAIL (not isolated: stop), 2 = INCONCLUSIVE,
             3 = NOT RUN (Docker is unreachable, the compose file cannot be read
@@ -80,6 +82,7 @@ DEFAULT_PROJECT = "rc-lab"
 CONTROL_IMAGE = "op06d-lab-scanner:nmap-7.93-httpx-1.13.1-ffuf-2.3.0-nuclei-3.11.1-templates-10.5.1"
 CONTROL_URL = "https://example.com"
 SCANNER_SERVICE = "scanner"
+OPTIONAL_PROFILE = "mutillidae"
 IN_SCANNER_SCRIPT = "/lab/check_isolation.sh"
 EGRESS_GATEWAY_LAB_IP = "172.31.77.30"
 GREENBONE_PROBE = pathlib.Path(__file__).resolve().parent / "greenbone" / "isolation_probe.py"
@@ -153,7 +156,7 @@ def _finish(report: Report, compose: str) -> Report:
         report.say("RESULT: FAIL - THE LAB IS NOT PROVEN ISOLATED. DO NOT SCAN.")
         if report.greenbone:
             report.say(f"Tear down Greenbone first:  docker compose -p {GREENBONE_PROJECT} down")
-        report.say(f"Tear down:  docker compose -f {compose} down")
+        report.say(f"Tear down:  docker compose -f {compose} --profile {OPTIONAL_PROFILE} down")
         report.exit_code = EXIT_FAIL
     elif report.inconclusive:
         report.say("RESULT: INCONCLUSIVE - not a pass. Fix the cause and run the check again.")
@@ -166,9 +169,11 @@ def _finish(report: Report, compose: str) -> Report:
     return report
 
 
-def expected_services(compose: str, project: str, run: Runner) -> tuple[list[str] | None, str]:
-    """The services the compose file declares, in its order, or (None, reason)."""
-    cp = run(_compose(compose, project, "config", "--services"), 60)
+def expected_services(compose: str, project: str, run: Runner,
+                      profile: str | None = None) -> tuple[list[str] | None, str]:
+    """The services the compose file declares, in its order, or (None, reason);
+    with ``profile``, those of that profile too."""
+    cp = run(_compose(compose, project, *(["--profile", profile] if profile else []), "config", "--services"), 60)
     services = out_lines(cp)
     if cp.returncode != 0:
         return None, f"docker compose config --services failed (exit {cp.returncode}): {(cp.stderr or '').strip()[:300]}"
@@ -213,7 +218,8 @@ def host_checks(report: Report, network: str, expected: list[str], running: dict
               "{{range $id, $c := .Containers}}{{$c.Name}} {{end}}"], 60)
     members = (cp.stdout or "").split() if cp.returncode == 0 else []
     wanted = [*expected, *extra]
-    if len(members) != len(wanted) or any(name not in members for name in extra.values()):
+    known = {*(running[svc] for svc in expected), *extra.values()}
+    if len(members) != len(wanted) or set(members) != known:
         report.fail(f"expected {len(wanted)} containers on {network} ({', '.join(wanted)}), "
                     f"found {len(members)}: {', '.join(members)}")
     else:
@@ -320,6 +326,10 @@ def run_checks(compose: str = DEFAULT_COMPOSE, project: str = DEFAULT_PROJECT, *
     if expected is None:
         return _not_run(report, f"cannot read the expected services from {compose} ({why}).",
                         "Run this from the repository root, or pass --compose <path to lab/docker-compose.yml>.")
+    with_optional, why = expected_services(compose, project, run, OPTIONAL_PROFILE)
+    if with_optional is None:
+        return _not_run(report, f"cannot read the optional services from {compose} ({why}).",
+                        "Run this from the repository root, or pass --compose <path to lab/docker-compose.yml>.")
     cp = run(["docker", "network", "inspect", network], 60)
     network_exists = cp.returncode == 0
     running = running_services(project, run)
@@ -331,6 +341,7 @@ def run_checks(compose: str = DEFAULT_COMPOSE, project: str = DEFAULT_PROJECT, *
         if missing:
             what.append(f"not running: {', '.join(missing)}")
         return _not_run(report, f"the {project} stack is not up ({'; '.join(what)}).", up_hint)
+    expected += [s for s in with_optional if s not in expected and s in running]
     extra: dict[str, str] = {}
     also_on: dict[str, str] = {}
     stack: dict[str, str] = {}

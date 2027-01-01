@@ -10,7 +10,7 @@ relay container and one more internal network:
 ```
 scanner 172.31.77.20 (labnet) + 172.31.78.20 (relaynet)
    └─ relaynet (internal) ─> model-relay 172.31.78.2  ─ relay_egress ─> ONE upstream
-juice-shop, dvwa, redirect, vhost: labnet only (never on relaynet)
+juice-shop, dvwa, redirect, vhost, vampi: labnet only (never on relaynet)
 ```
 
 | Mode | Overlay | Relay listens | Upstream | Scanner points op06d at |
@@ -38,9 +38,10 @@ juice-shop, dvwa, redirect, vhost: labnet only (never on relaynet)
 - **The API key** is never in a compose file, image, `.env` or the container's
   configuration. `run anthropic` passes it to one `docker compose exec` by
   name (`-e ANTHROPIC_API_KEY`), and Docker reads the value from your shell.
-- **Engagement policy:** `lab/engagement.yaml` has no `planner:` block, so only
-  `local` is allowed. `anthropic` needs `lab/engagement-llm-hosted.yaml` (the
-  same engagement plus `planner.allowed_providers: [local, anthropic]`), named
+- **Engagement policy:** `local` runs use `lab/engagement-juice-shop.yaml` (Juice
+  Shop and DVWA) unless `--engagement` names another. It has no `planner:` block, so
+  only `local` is allowed. `anthropic` needs `lab/engagement-llm-hosted.yaml` (the
+  same scope plus `planner.allowed_providers: [local, anthropic]`), named
   explicitly; the launcher refuses otherwise, and op06d refuses again inside.
 
 ## Ollama on the host (Docker Desktop, Windows)
@@ -136,7 +137,7 @@ what is running first, and starts nothing over a running stack. Over the base
 lab it prints:
 
 ```
-refused: the base lab is already running (dvwa, juice-shop, redirect, scanner, vhost). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
+refused: the base lab is already running (dvwa, juice-shop, redirect, scanner, vampi, vhost). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml --profile mutillidae down`, then run `up` again
 ```
 
 Over a relay stack (here a local one) it prints:
@@ -266,8 +267,8 @@ material: the audit log's loop-end entry carries `cause` (error class, HTTP
 status, API error type), and the report's Planner section shows a "Failure
 cause" row, for example `authentication_error (HTTP 401)`.
 
-`up` returns only once both lab targets answer HTTP from the scanner (it polls
-for up to 180 s), so `check` can follow it directly. If a target never answers,
+`up` returns only once Juice Shop, DVWA and VAmPI answer HTTP from the scanner (it
+polls for up to 180 s), so `check` can follow it directly. If a target never answers,
 or its container has exited, `up` prints `failed: ...` naming the target and
 exits 1, leaving the stack up for inspection; run `down` afterwards.
 
@@ -283,7 +284,8 @@ any file there.
 
 1. host side (`docker inspect`): labnet and relaynet internal, relay_egress the
    only routable network with only the relay on it; exact network membership
-   of every container; no published ports, privileges or host networking; the
+   of every container (Mutillidae's two are accepted when they run, and checked like the
+   others); no published ports, privileges or host networking; the
    relay's command is the one mode; the scanner's name override is exactly
    `api.anthropic.com -> 172.31.78.2` (anthropic) or none (local); the relay's
    is exactly `host.docker.internal:host-gateway` (local) or none (anthropic);
@@ -357,5 +359,5 @@ docker compose -f lab/docker-compose.yml -f lab/model-relay.anthropic.yml exec -
 
 The integration test brings the stack down at the end; for manual runs,
 always finish with `uv run python lab/model_relay.py down` (it also removes the
-relay and its networks; a plain `docker compose -f lab/docker-compose.yml down`
-would leave the relay running as an orphan).
+relay, its networks and Mutillidae's containers; a plain
+`docker compose -f lab/docker-compose.yml down` would leave the relay running as an orphan).

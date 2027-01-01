@@ -28,10 +28,10 @@ ffuf and nuclei:
 
 ```
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
-[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[1/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 ```
 
 The HTTP(S) services httpx confirms are what ffuf works on
@@ -48,7 +48,7 @@ The plan, `op06d plan` and the run brief say where the ports come from
 ports: those are known only once nmap has run. So the plan and its
 `plan_sha256` are the same whatever nmap finds. The ports httpx was given are
 recorded when it runs: in the `action_executed` audit entry
-(`open_tcp_ports=3000`) and on the activity stream's `start` line.
+(`open_tcp_ports=80`) and on the activity stream's `start` line.
 
 The LLM planner can propose httpx too. It cannot choose the ports: httpx
 takes no parameters, and the toolbox refuses any.
@@ -241,8 +241,8 @@ in two ways, through the plugin's `http_observation`:
 An HTTPS answer from httpx on another port of the same host makes the
 description say "Also served over HTTPS". The rule stays raise-only and
 data-driven: httpx findings themselves stay informational. In the lab this
-rates Juice Shop 3000 Medium (`cleartext-http-content`, content on a port
-other than 80) and DVWA 80 Low (`cleartext-http-content-port-80`).
+rates Juice Shop 3000 and VAmPI 5000 Medium (`cleartext-http-content`, content on a
+port other than 80) and DVWA 80 Low (`cleartext-http-content-port-80`).
 
 ## Usage
 

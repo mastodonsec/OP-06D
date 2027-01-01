@@ -31,7 +31,7 @@ from op06d.toolchain import TOOLCHAIN_ENV
 from op06d.tools import Risk, ToolOutput
 
 ROOT = Path(__file__).resolve().parents[1]
-LAB = ROOT / "lab" / "engagement.yaml"
+LAB = ROOT / "lab" / "engagement-juice-shop.yaml"
 LAB_OPENVAS = ROOT / "lab" / "engagement-openvas.yaml"
 PINS = {"juice-shop.lab": ["172.31.77.10"], "dvwa.lab": ["172.31.77.11"]}
 
@@ -293,7 +293,7 @@ def test_preflight_passes_with_every_action_runnable_and_records_it(tmp_path):
         assert expected in text
     assert "approvals the run will ask for: none" in events.text("plan")
     assert events.text("plan").splitlines()[0] == (
-        "preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets, and the only file written is "
+        "preflight: rc-lab-juice-shop-2026-12, fixed planner; nothing is sent to the targets, and the only file written is "
         "preflight's own record in the output folder's launch/")
     record = json.loads(outcome.record_path.read_text(encoding="utf-8"))
     assert outcome.record_path.parent == tmp_path / "out" / "launch"
@@ -327,7 +327,7 @@ def test_preflight_fails_when_the_output_folder_is_locked(tmp_path):
     path = _lab(tmp_path)
     out = tmp_path / "out"
     out.mkdir()
-    with writer_lock.acquire(out, command="op06d run", engagement="rc-lab-2026-11", run_id="run-x"):
+    with writer_lock.acquire(out, command="op06d run", engagement="rc-lab-juice-shop-2026-12", run_id="run-x"):
         outcome, events = _preflight(tmp_path, path)
     assert outcome.exit_code == 1 and outcome.result.stopped_at == "output"
     assert "another op06d process is writing" in events.text("output") and "run run-x" in events.text("output")
@@ -348,7 +348,7 @@ def test_preflight_fails_on_a_damaged_audit_log_with_the_recover_command(tmp_pat
         f.write(b'{"torn":')
     outcome, events = _preflight(tmp_path, path)
     assert outcome.exit_code == 1 and outcome.result.stopped_at == "output"
-    assert f"op06d audit recover --out {out} --engagement rc-lab-2026-11" in events.text("output")
+    assert f"op06d audit recover --out {out} --engagement rc-lab-juice-shop-2026-12" in events.text("output")
     writer_lock.acquire(out, command="test").release()
 
 
@@ -498,7 +498,7 @@ def test_postflight_passes_on_a_closed_run_and_writes_the_manifest(tmp_path):
     assert manifest["engagement_file"]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert listed["evidence.db"]["sha256"] == hashlib.sha256((out / "evidence.db").read_bytes()).hexdigest()
     assert _tree(out) == before  # audit log, evidence store and report never changed
-    assert outcome.record_path.name.startswith("rc-lab-2026-11.postflight.")
+    assert outcome.record_path.name.startswith("rc-lab-juice-shop-2026-12.postflight.")
     writer_lock.acquire(out, command="test").release()
 
 

@@ -41,7 +41,8 @@ def _overlay(mode: str) -> dict:
 
 def test_base_compose_has_no_relay_and_scanner_stays_on_labnet_only():
     base = _yaml(LAB / "docker-compose.yml")
-    assert set(base["services"]) == {"juice-shop", "dvwa", "redirect", "vhost", "scanner"}
+    assert set(base["services"]) == {"juice-shop", "dvwa", "redirect", "vhost", "vampi", "mutillidae",
+                                     "mutillidae-db", "scanner"}
     assert set(base["networks"]) == {"labnet"} and base["networks"]["labnet"]["internal"] is True
     for svc in base["services"].values():
         assert set(svc["networks"]) == {"labnet"}
@@ -138,10 +139,11 @@ def test_relay_isolation_check_keeps_every_base_egress_attempt():
     assert [b for b in base if b not in relay_check] == []
 
 
-def test_hosted_engagement_template_differs_from_the_lab_template_only_by_the_planner_block():
-    base = _yaml(LAB / "engagement.yaml")
+def test_hosted_engagement_template_differs_from_the_juice_shop_one_only_by_its_id_and_the_planner_block():
+    base = _yaml(LAB / "engagement-juice-shop.yaml")
     hosted = _yaml(LAB / "engagement-llm-hosted.yaml")
     assert hosted.pop("planner") == {"allowed_providers": ["local", "anthropic"]}
+    assert hosted.pop("engagement") != base.pop("engagement")
     assert hosted == base
     assert "planner" not in base
 
@@ -190,9 +192,9 @@ def test_anthropic_with_the_hosted_template_is_allowed_and_uses_only_its_overlay
     assert [pathlib.Path(f).name for f in files] == ["docker-compose.yml", "model-relay.anthropic.yml"]
 
 
-def test_local_uses_the_lab_engagement_by_default():
+def test_local_uses_the_juice_shop_engagement_by_default():
     d = NoDocker()
-    assert relay.up("local", None, run=d).name == "engagement.yaml"
+    assert relay.up("local", None, run=d).name == "engagement-juice-shop.yaml"
 
 
 def test_engagement_outside_lab_is_refused(tmp_path):
@@ -225,7 +227,7 @@ class LabRunning(NoDocker):
         return any(c[-3:] == ["up", "-d", "--remove-orphans"] for c in self.calls)
 
 
-BASE_LAB = ["dvwa", "juice-shop", "redirect", "scanner", "vhost"]
+BASE_LAB = ["dvwa", "juice-shop", "redirect", "scanner", "vampi", "vhost"]
 
 
 def test_up_refuses_while_the_base_lab_is_running():
@@ -233,9 +235,9 @@ def test_up_refuses_while_the_base_lab_is_running():
     with pytest.raises(relay.RelayError) as exc:
         relay.up("local", None, run=d)
     assert str(exc.value) == (
-        "the base lab is already running (dvwa, juice-shop, redirect, scanner, vhost). The relay starts its own "
-        "copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, "
-        "then run `up` again"
+        "the base lab is already running (dvwa, juice-shop, redirect, scanner, vampi, vhost). The relay starts its own "
+        "copy of the lab: tear the base lab down first with "
+        "`docker compose -f lab/docker-compose.yml --profile mutillidae down`, then run `up` again"
     )
     assert not d.started()
     ps = next(c for c in d.calls if c[:2] == ["docker", "ps"])
@@ -289,7 +291,7 @@ def test_cli_up_over_a_running_lab_is_refused_with_exit_2_and_starts_nothing(mon
     assert relay.main(["up", "local"]) == 2
     err = capsys.readouterr().err
     assert err.startswith("refused: the base lab is already running")
-    assert "docker compose -f lab/docker-compose.yml down" in err
+    assert "docker compose -f lab/docker-compose.yml --profile mutillidae down" in err
     assert not d.started()
 
 
@@ -301,7 +303,7 @@ def test_down_check_and_status_work_over_a_running_stack_as_before(mode):
     relay.down(d)
     assert relay.running_relay_mode(d) is not None
     assert not any(c[:2] == ["docker", "ps"] for c in d.calls)
-    assert any(c[-2:] == ["down", "--remove-orphans"] for c in d.calls)
+    assert any(c[-4:] == ["--profile", "mutillidae", "down", "--remove-orphans"] for c in d.calls)
 
 
 # --- up waits for the lab targets ----------------------------------------------------------
@@ -347,8 +349,8 @@ class FakeClock:
 def test_wait_probes_each_target_from_the_scanner_until_it_answers():
     d, clock = SlowTargets({"juice-shop": 3}), FakeClock()
     relay.wait_for_targets("local", d, timeout=60, interval=2, clock=clock, sleep=clock.sleep)
-    juice, dvwa = relay.TARGET_READY["juice-shop"], relay.TARGET_READY["dvwa"]
-    assert d.probes() == [juice, dvwa, juice, juice, juice]  # a ready target is not probed again
+    juice, dvwa, vampi = (relay.TARGET_READY[s] for s in ("juice-shop", "dvwa", "vampi"))
+    assert d.probes() == [juice, dvwa, vampi, juice, juice, juice]  # a ready target is not probed again
     assert clock.now == 6
     probe = next(c for c in d.calls if "curl" in c)
     assert probe[probe.index("exec"):probe.index("curl")] == ["exec", "-T", "scanner"]
@@ -389,7 +391,7 @@ def test_up_waits_for_the_targets_after_compose_up_and_fails_when_they_never_com
     d = NoDocker()
     relay.up("local", None, run=d)
     verbs = ["up" if "up" in c else "probe" for c in d.calls if "up" in c or "curl" in c]
-    assert verbs == ["up", "probe", "probe"]
+    assert verbs == ["up", "probe", "probe", "probe"]
 
     monkeypatch.setattr(relay, "wait_for_targets",
                         lambda mode, run: (_ for _ in ()).throw(relay.NotReady("lab target(s) not ready")))
@@ -611,11 +613,12 @@ import json  # noqa: E402
 
 INHIBIT = "com.docker.network.bridge.inhibit_ipv4"
 NAMES = {"juice-shop": "rc-lab-juice-shop-1", "dvwa": "rc-lab-dvwa-1", "redirect": "rc-lab-redirect-1",
-         "vhost": "rc-lab-vhost-1",
+         "vhost": "rc-lab-vhost-1", "vampi": "rc-lab-vampi-1",
+         "mutillidae": "rc-lab-mutillidae-1", "mutillidae-db": "rc-lab-mutillidae-db-1",
          "scanner": "rc-lab-scanner-1", "model-relay": "rc-lab-model-relay-1"}
 
 
-def _topology(mode: str) -> dict:
+def _topology(mode: str, mutillidae: bool = False) -> dict:
     lab, rel, egr = relay.NET_LAB, relay.NET_RELAY, relay.NET_EGRESS
 
     def container(svc, nets, **extra):
@@ -634,6 +637,7 @@ def _topology(mode: str) -> dict:
         "dvwa": container("dvwa", {lab: "172.31.77.11"}),
         "redirect": container("redirect", {lab: "172.31.77.12"}),
         "vhost": container("vhost", {lab: "172.31.77.13"}),
+        "vampi": container("vampi", {lab: "172.31.77.14"}),
         "scanner": container("scanner", {lab: "172.31.77.20", rel: "172.31.78.20"}, cmd=["sleep", "infinity"],
                              extra_hosts=list(relay.EXPECTED_EXTRA_HOSTS[mode]) or None),
         "model-relay": container("model-relay", {rel: "172.31.78.2", egr: "172.18.0.2"}, cmd=[mode],
@@ -641,10 +645,14 @@ def _topology(mode: str) -> dict:
                                  extra_hosts=list(relay.EXPECTED_RELAY_EXTRA_HOSTS[mode]) or None),
     }
     networks = {
-        lab: {"Internal": True, "Options": {INHIBIT: "true"}, "Containers": {f"id-{s}": {"Name": NAMES[s]} for s in ("juice-shop", "dvwa", "redirect", "vhost", "scanner")}},
+        lab: {"Internal": True, "Options": {INHIBIT: "true"}, "Containers": {f"id-{s}": {"Name": NAMES[s]} for s in ("juice-shop", "dvwa", "redirect", "vhost", "vampi", "scanner")}},
         rel: {"Internal": True, "Options": {INHIBIT: "true"}, "Containers": {f"id-{s}": {"Name": NAMES[s]} for s in ("scanner", "model-relay")}},
         egr: {"Internal": False, "Containers": {"id-model-relay": {"Name": NAMES["model-relay"]}}},
     }
+    if mutillidae:
+        for svc, ip in (("mutillidae", "172.31.77.15"), ("mutillidae-db", "172.31.77.16")):
+            containers[svc] = container(svc, {lab: ip})
+            networks[lab]["Containers"][f"id-{svc}"] = {"Name": NAMES[svc]}
     return {"containers": containers, "networks": networks}
 
 
@@ -686,6 +694,34 @@ def test_check_passes_on_the_expected_topology(mode):
     joined = "\n".join(report.lines)
     assert "scanner-side isolation" in joined and "relay-side egress" in joined
     assert "target dvwa cannot reach the relay network" in joined
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_check_passes_with_mutillidae_running(mode):
+    report = relay.check(mode, run=FakeDocker(_topology(mode, mutillidae=True)))
+    assert report.exit_code == 0, "\n".join(report.lines)
+
+
+def test_check_holds_a_running_mutillidae_to_the_same_rules():
+    topo = _topology("local", mutillidae=True)
+    topo["containers"]["mutillidae"]["NetworkSettings"]["Networks"][relay.NET_RELAY] = {"IPAddress": "172.31.78.15"}
+    topo["networks"][relay.NET_RELAY]["Containers"]["id-mutillidae"] = {"Name": NAMES["mutillidae"]}
+    report = relay.check("local", run=FakeDocker(topo))
+    assert report.exit_code == 1
+    assert any("mutillidae is attached to" in line for line in report.lines)
+
+
+@pytest.mark.parametrize("mutillidae", [False, True])
+def test_check_fails_on_an_unknown_container(mutillidae):
+    topo = _topology("local", mutillidae=mutillidae)
+    topo["networks"][relay.NET_LAB]["Containers"]["id-intruder"] = {"Name": "intruder"}
+    assert relay.check("local", run=FakeDocker(topo)).exit_code == 1
+
+
+def test_check_does_not_pass_without_vampi():
+    topo = _topology("local")
+    del topo["containers"]["vampi"]
+    assert relay.check("local", run=FakeDocker(topo)).exit_code != 0
 
 
 def _broken(mode, mutate):
@@ -800,8 +836,9 @@ def test_internal_networks_hold_no_gateway_address_and_the_egress_network_keeps_
 
 def test_amd64_only_images_are_pinned_and_multi_arch_ones_are_not():
     base = _yaml(LAB / "docker-compose.yml")["services"]
-    assert base["dvwa"]["platform"] == "linux/amd64"
-    for name in ("juice-shop", "redirect", "vhost", "scanner"):
+    for name in ("dvwa", "mutillidae", "mutillidae-db"):
+        assert base[name]["platform"] == "linux/amd64", name
+    for name in ("juice-shop", "redirect", "vhost", "vampi", "scanner"):
         assert "platform" not in base[name], name
     for mode in MODES:
         svcs = _overlay(mode)["services"]

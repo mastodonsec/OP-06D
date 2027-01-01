@@ -9,7 +9,7 @@ finishes.
 Runs inside the scanner:
 
     python3 /lab/steps/end_to_end.py [--audit-dir /captures/e2e-audit]
-        [--engagement /captures/engagement.now.yaml] [--json]
+        [--engagement /captures/engagement-juice-shop.now.yaml] [--json]
 
 Prints the termination, each step, the audit log and what the planner saw
 after the first scan. ``--json`` prints the facts lab/validation_harness.py
@@ -109,7 +109,7 @@ def format_report(f: dict, entries) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scripted-planner end-to-end run in the lab.")
     parser.add_argument("--audit-dir", default="/captures/e2e-audit", help="where the audit log goes")
-    parser.add_argument("--engagement", default="/captures/engagement.now.yaml", help="the generated engagement")
+    parser.add_argument("--engagement", default="/captures/engagement-juice-shop.now.yaml", help="the generated engagement")
     parser.add_argument("--json", action="store_true", help="print JSON for the validation harness")
     args = parser.parse_args(argv)
 

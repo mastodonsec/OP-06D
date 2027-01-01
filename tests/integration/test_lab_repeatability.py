@@ -43,7 +43,7 @@ from scan_driver import isolation_failure_reason  # noqa: E402
 BASELINE = lab_asserts.load_baseline()
 EPHEMERAL_SUBDIR = "_repeatability_ephemeral"  # under the scanner's /captures mount; wiped before every run
 # The engagement with a window around "now", generated once per module run
-# from the lab/engagement.yaml template (lab/make_lab_engagement.py).
+# from the lab/engagement-juice-shop.yaml template (lab/make_lab_engagement.py).
 ENGAGEMENT = f"/captures/{EPHEMERAL_SUBDIR}/engagement.yaml"
 
 

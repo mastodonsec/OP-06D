@@ -7,8 +7,9 @@ and a real audit log without touching anything you aren't allowed to test.
 ## What the lab is for
 
 The lab is optional: OP-06D runs against any authorized target without it. It's a sealed
-Docker network with deliberately vulnerable targets (OWASP Juice Shop, DVWA and a small
-nginx redirect service and a small nginx name-based site) and a scanner built from the OP-06D image itself (the
+Docker network with deliberately vulnerable targets (DVWA, VAmPI, OWASP Juice Shop, a small nginx
+redirect service, a small nginx name-based site and, when you start it, OWASP
+Mutillidae II) and a scanner built from the OP-06D image itself (the
 `Dockerfile`'s `lab` stage: the same image plus test tools), so it runs the same pinned
 nmap, httpx, ffuf, nuclei and templates. Nothing in the lab can reach the internet, your network or
 your host, and an isolation check proves that before anything scans. The one exception
@@ -41,8 +42,12 @@ the procedure for a live engagement.
   |                               (nginx redirector)                |
   |                        ---->  vhost       172.31.77.13  :80     |
   |                               (nginx name-based sites)          |
+  |                        ---->  vampi       172.31.77.14  :5000   |
   +-----------------------------------------------------------------+
         X  no route out: not to the internet, your network or your host
+
+  Opt-in, Mutillidae (step 14): mutillidae 172.31.77.15 :80 and :443, and its
+  database mutillidae-db 172.31.77.16, on labnet like the other targets.
 
   Opt-in, for --planner llm only: a model relay adds one path to exactly
   one upstream (Anthropic's API, or Ollama on your host).
@@ -160,7 +165,7 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml up -d
 ```
 
-**Expected output:** each of the five containers reported as started.
+**Expected output:** each of the six containers reported as started.
 
 List the services and their state.
 
@@ -177,10 +182,12 @@ dvwa running
 juice-shop running
 redirect running
 scanner running
+vampi running
 vhost running
 ```
 
-DVWA needs about a minute for its database before it answers.
+DVWA needs about a minute for its database before it answers. Mutillidae is optional
+and does not start here (step 14).
 
 ## 4. Check the isolation
 
@@ -200,14 +207,14 @@ RESULT: PASS - lab isolation confirmed (host-side and from inside). You may proc
 
 If it prints anything else, stop. `INCONCLUSIVE` usually means the stack is still
 starting: wait and run it again. `FAIL ... REACHABLE` means the lab is not sealed: run
-step 13 and don't scan. The runbook's
+step 15 and don't scan. The runbook's
 [Step 4](RUNBOOK.md#step-4-isolation-gate-blocking) explains every result.
 
 ## 5. Generate this session's engagement
 
-`lab/engagement.yaml` scopes the run to the two lab targets. This writes a copy whose
-window runs from five minutes ago to four hours from now, so the gate lets the scans
-through.
+`lab/engagement.yaml` scopes the run to two lab targets, DVWA and VAmPI. This writes a
+copy whose window runs from five minutes ago to four hours from now, so the gate lets
+the scans through.
 
 PowerShell 7 or bash / zsh:
 
@@ -247,18 +254,18 @@ preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and not
 window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14394s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
-dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+dns: resolved as the run resolves them, once per name: dvwa.lab -> 172.31.77.11; vampi.lab -> 172.31.77.14
 scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+scope: vampi.lab and 172.31.77.14 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan vampi.lab (172.31.77.14 default vhost not scanned; set name_and_ip: both to include it)
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
-[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
-[5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[8/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[1/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[5/8] nmap vampi.lab (172.31.77.14) profile=service risk=ACTIVE_RECON: allowed
+[6/8] httpx vampi.lab (172.31.77.14) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[7/8] ffuf vampi.lab (172.31.77.14) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[8/8] nuclei vampi.lab (172.31.77.14) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
@@ -294,73 +301,74 @@ PowerShell 7 or bash / zsh:
 docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/quickstart
 ```
 
-**Expected output** (it takes about seven minutes after `run`, five of them ffuf's; your run id, times and
+**Expected output** (it takes about nine minutes after `run`, five of them ffuf's; your run id, times and
 durations differ). The run prints its activity stream, one line per event, with the
 brief and the prompt before the first action, then a summary:
 
 ```
 23:43:58Z  run      19e0b40c-6e47-405f-b007-997017c6a2d3 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-23T03:43:44+00:00 max_rps=50
-23:43:58Z  dns      juice-shop.lab pinned to 172.31.77.10
 23:43:58Z  dns      dvwa.lab pinned to 172.31.77.11
-23:43:58Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  dns      vampi.lab pinned to 172.31.77.14
 23:43:58Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  scope    vampi.lab and 172.31.77.14 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan vampi.lab (172.31.77.14 default vhost not scanned; set name_and_ip: both to include it)
 23:43:58Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
 window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14382s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
-dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+dns: resolved as the run resolves them, once per name: dvwa.lab -> 172.31.77.11; vampi.lab -> 172.31.77.14
 scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+scope: vampi.lab and 172.31.77.14 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan vampi.lab (172.31.77.14 default vhost not scanned; set name_and_ip: both to include it)
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
-[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
-[5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[8/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[1/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[5/8] nmap vampi.lab (172.31.77.14) profile=service risk=ACTIVE_RECON: allowed
+[6/8] httpx vampi.lab (172.31.77.14) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[7/8] ffuf vampi.lab (172.31.77.14) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[8/8] nuclei vampi.lab (172.31.77.14) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-23:44:01Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
-23:44:01Z  gate     [1/8] allowed nmap juice-shop.lab
-23:44:01Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-23:44:32Z  done     [1/8] nmap ok 32s findings: info=1
-23:44:33Z  gate     [2/8] allowed httpx juice-shop.lab
-23:44:33Z  start    [2/8] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
-23:44:33Z  done     [2/8] httpx ok 1s findings: info=1
-23:44:33Z  gate     [3/8] allowed ffuf juice-shop.lab
-23:44:33Z  start    [3/8] ffuf juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
-23:45:33Z  running  [3/8] ffuf still running (1m)
-23:46:33Z  running  [3/8] ffuf still running (2m)
-23:47:02Z  done     [3/8] ffuf ok 2m28s findings: medium=1, low=3, info=13
-23:47:02Z  gate     [4/8] allowed nuclei juice-shop.lab
-23:47:02Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
-23:47:08Z  done     [4/8] nuclei ok 6s findings: none
-23:47:08Z  gate     [5/8] allowed nmap dvwa.lab
-23:47:08Z  start    [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
-23:47:35Z  done     [5/8] nmap ok 27s findings: info=1
-23:47:35Z  gate     [6/8] allowed httpx dvwa.lab
-23:47:35Z  start    [6/8] httpx dvwa.lab (172.31.77.11) open_tcp_ports=80 risk=ACTIVE_RECON
-23:47:36Z  done     [6/8] httpx ok 1s findings: info=1
-23:47:36Z  gate     [7/8] allowed ffuf dvwa.lab
-23:47:36Z  start    [7/8] ffuf dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
-23:48:36Z  running  [7/8] ffuf still running (1m)
-23:49:36Z  running  [7/8] ffuf still running (2m)
-23:50:04Z  done     [7/8] ffuf ok 2m28s findings: info=15
-23:50:04Z  gate     [8/8] allowed nuclei dvwa.lab
-23:50:04Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
-23:50:54Z  done     [8/8] nuclei ok 49s findings: info=2
-23:50:54Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
-23:50:54Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
-23:50:54Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
-23:50:54Z  report   html /captures/quickstart/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
+23:44:01Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 13d6bd65b9b1
+23:44:01Z  gate     [1/8] allowed nmap dvwa.lab
+23:44:01Z  start    [1/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
+23:44:28Z  done     [1/8] nmap ok 27s findings: info=1
+23:44:28Z  gate     [2/8] allowed httpx dvwa.lab
+23:44:28Z  start    [2/8] httpx dvwa.lab (172.31.77.11) open_tcp_ports=80 risk=ACTIVE_RECON
+23:44:29Z  done     [2/8] httpx ok 1s findings: info=1
+23:44:29Z  gate     [3/8] allowed ffuf dvwa.lab
+23:44:29Z  start    [3/8] ffuf dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
+23:45:29Z  running  [3/8] ffuf still running (1m)
+23:46:29Z  running  [3/8] ffuf still running (2m)
+23:46:57Z  done     [3/8] ffuf ok 2m28s findings: info=15
+23:46:57Z  gate     [4/8] allowed nuclei dvwa.lab
+23:46:57Z  start    [4/8] nuclei dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
+23:47:46Z  done     [4/8] nuclei ok 49s findings: info=2
+23:47:46Z  gate     [5/8] allowed nmap vampi.lab
+23:47:46Z  start    [5/8] nmap vampi.lab (172.31.77.14) profile=service risk=ACTIVE_RECON
+23:48:46Z  running  [5/8] nmap still running (1m)
+23:49:38Z  done     [5/8] nmap ok 1m52s findings: info=1
+23:49:38Z  gate     [6/8] allowed httpx vampi.lab
+23:49:38Z  start    [6/8] httpx vampi.lab (172.31.77.14) open_tcp_ports=5000 risk=ACTIVE_RECON
+23:49:39Z  done     [6/8] httpx ok 1s findings: info=1
+23:49:39Z  gate     [7/8] allowed ffuf vampi.lab
+23:49:39Z  start    [7/8] ffuf vampi.lab (172.31.77.14) http_services=http://172.31.77.14:5000 risk=ACTIVE_RECON
+23:50:39Z  running  [7/8] ffuf still running (1m)
+23:51:39Z  running  [7/8] ffuf still running (2m)
+23:52:07Z  done     [7/8] ffuf ok 2m28s findings: low=1, info=2
+23:52:07Z  gate     [8/8] allowed nuclei vampi.lab
+23:52:07Z  start    [8/8] nuclei vampi.lab (172.31.77.14) http_services=http://172.31.77.14:5000 risk=ACTIVE_RECON
+23:52:57Z  done     [8/8] nuclei ok 50s findings: info=3
+23:52:57Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
+23:52:57Z  audit    finding_adjusted Open 5000/tcp (16eef62fc040a6c3): info -> medium, category open_port -> misconfiguration by cleartext-http-content
+23:52:57Z  merge    27 findings from the tools, reported as 26 (1 merged finding(s), finding_merge.json version 3)
+23:52:57Z  report   html /captures/quickstart/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
 run_id: 19e0b40c-6e47-405f-b007-997017c6a2d3
 status: completed
 actions: executed=8 denied=0 declined=0 tool_errors=0
-findings by severity: info=31, low=4, medium=2
+findings by severity: info=23, low=2, medium=1
 report (html): /captures/quickstart/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
 evidence store: /captures/quickstart/evidence.db
 audit log:      /captures/quickstart/audit/rc-lab-2026-11.audit.jsonl
@@ -428,28 +436,35 @@ PASS, the sequence stops there and nothing scans.
   1000 TCP ports with service detection, the open ports httpx probed, the web services
   ffuf searched with its wordlist's files, commits, SHA-256s and entry counts, and
   nuclei's default tags, for each target), Findings, Assessment Activity (every action
-  and the gate's decision) and Limitations & Notes. The tools report 38 findings and the
-  report shows 37, 31 Info, 4 Low and 2 Medium: an open-port finding for each target, with nmap's script output
-  (such as the HTTP title) as lines on it, an httpx finding for each web port (`HTTP 200
-  on 3000/tcp - OWASP Juice Shop`; `HTTP 302 on 80/tcp`, with `Server: Apache/2.4.25
-  (Debian)`, its technologies and the redirect to `login.php`, not followed), 32 ffuf
-  web paths (17 on `juice-shop.lab`, 15 on `dvwa.lab`), and one merged `PHP detected`
-  finding on `dvwa.lab` that lists nuclei's two PHP findings and cites httpx. Four Juice Shop paths are raised by ffuf's path rules: `Web path
-  /metrics (HTTP 200)` is Medium (`exposed-metrics-endpoint`), and `Web path /ftp (HTTP
-  200)`, `Web path /api-docs (HTTP 301)` and `Web path /api-docs/v1/openapi.json (HTTP
-  200)` are Low (`exposed-file-share-directory`, `exposed-api-docs`); the other paths
-  are Info. Assessment coverage's Not performed list does not name web content and
-  directory discovery, since ffuf ran. The two port findings are rated as web services served over HTTP
-  without TLS, and neither host offers HTTPS. The `juice-shop.lab` one is Medium,
-  `Served over HTTP without TLS: Open 3000/tcp`: nmap guessed `ppp` from the port
-  number (shown as a `Possible:` line), httpx got the Juice Shop page there (`HTTP:
-  identified as HTTP by httpx; nmap's service guess differs`), and a port other than
-  80 is Medium. The `dvwa.lab` one is Low,
-  `Served over HTTP without TLS: Open 80/tcp - HTTP (Apache httpd 2.4.25)`. The audit
-  log's `action_executed` entries for httpx record the ports it was given
-  (`open_tcp_ports=3000`, `open_tcp_ports=80`), and those for ffuf and nuclei the services they were
-  given (`http_services=http://172.31.77.10:3000`, `http_services=http://172.31.77.11:80`)
-  and, for ffuf, the wordlist (`wordlist_entries=7411 wordlist_files=...`). Limitations & Notes includes a
+  and the gate's decision) and Limitations & Notes. The tools report 27 findings and the
+  report shows 26, 23 Info, 2 Low and 1 Medium:
+  - an open-port finding for each target, with nmap's script output (such as the HTTP
+    title) as lines on it;
+  - an httpx finding for each web port: `HTTP 302 on 80/tcp`, with `Server:
+    Apache/2.4.25 (Debian)`, its technologies and the redirect to `login.php`, not
+    followed; and `HTTP 200 on 5000/tcp` for VAmPI;
+  - 18 ffuf web paths, 15 on `dvwa.lab` and 3 on `vampi.lab`. `Web path /openapi.json
+    (HTTP 200)` on VAmPI is Low (`exposed-api-docs`, one of ffuf's path rules); its
+    `/console` (200) and `/me` (401) and DVWA's paths are Info;
+  - one merged `PHP detected` finding on `dvwa.lab` that lists nuclei's two PHP findings
+    and cites httpx;
+  - three Info nuclei findings on `vampi.lab`: `OpenAPI - Detect`, `Wappalyzer Technology
+    Detection: python` and the Werkzeug debugger console.
+
+  Assessment coverage's Not performed list does not name web content and directory
+  discovery, since ffuf ran. The two port findings are rated as web services served over
+  HTTP without TLS, and neither host offers HTTPS. The `vampi.lab` one is Medium, `Served
+  over HTTP without TLS: Open 5000/tcp`: nmap guessed `upnp` from the port number (shown
+  as a `Possible:` line), httpx got an HTTP answer with content there (`HTTP: identified
+  as HTTP by httpx; nmap's service guess differs`), and a port other than 80 is Medium.
+  The `dvwa.lab` one is Low, `Served over HTTP without TLS: Open 80/tcp - HTTP (Apache
+  httpd 2.4.25)`. The audit log's `action_executed` entries for httpx record the ports it
+  was given (`open_tcp_ports=80`, `open_tcp_ports=5000`), and those for ffuf and nuclei
+  the services they were given (`http_services=http://172.31.77.11:80`,
+  `http_services=http://172.31.77.14:5000`) and, for ffuf, the wordlist
+  (`wordlist_entries=7411 wordlist_files=...`).
+
+  Limitations & Notes includes a
   `nuclei_known_false_positive` note for `waf-detect` matching `apachegeneric` on
   `dvwa.lab`: that match is a known false positive, so it is not a finding. It includes a
   `redirect_not_followed` note for `http://172.31.77.11:80/`, which answers with a
@@ -468,7 +483,7 @@ PASS, the sequence stops there and nothing scans.
   entry that follows each allowed one, the `dns_pinned` entries for the two
   hostnames, the `address_group` entry for each target listed by name and by IP, and,
   when the run is closed, a `finding_adjusted` entry for each of the two port findings
-  the HTTP-without-TLS rule rates (`Open 3000/tcp` to Medium, `Open 80/tcp` to Low) and
+  the HTTP-without-TLS rule rates (`Open 80/tcp` to Low, `Open 5000/tcp` to Medium) and
   the `findings_merged` entry (the rule file and the merged finding's member ids).
   Every entry from `run_started` on carries the run's id as `parameters.run_id`.
 - `evidence.db`: the evidence store the report is rendered from. Its
@@ -525,7 +540,7 @@ To let a model plan the actions, the model relay overlay opens one path to one u
 This uses Ollama running on your host; its setup per platform is in
 [model-relay.md](model-relay.md).
 
-Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 13 first.
+Start from a torn-down lab: if the lab from steps 3 to 7 is still up, run step 15 first.
 The relay brings up its own copy of the lab.
 
 Build the overlay images (internet needed).
@@ -548,15 +563,15 @@ uv run python lab/model_relay.py up local
 ```
 
 **Expected output:** it ends with `local relay up and lab targets ready`, followed by the
-engagement it allows and the next command. `up` waits up to three minutes for both
-targets to answer. If it prints `failed: ...` instead, run `down` (below) and start
+engagement it allows and the next command. `up` waits up to three minutes for
+Juice Shop, DVWA and VAmPI to answer. If it prints `failed: ...` instead, run `down` (below) and start
 again.
 
 `up` asks Docker what is running and starts nothing over a running lab. If the lab from
-steps 3 to 7 is still up, it prints this and exits; run step 13, then `up` again:
+steps 3 to 7 is still up, it prints this and exits; run step 15, then `up` again:
 
 ```
-refused: the base lab is already running (dvwa, juice-shop, redirect, scanner, vhost). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, then run `up` again
+refused: the base lab is already running (dvwa, juice-shop, redirect, scanner, vampi, vhost). The relay starts its own copy of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml --profile mutillidae down`, then run `up` again
 ```
 
 Check the isolation with the relay up. This can take several minutes.
@@ -580,7 +595,8 @@ uv run python lab/model_relay.py run local
 ```
 
 **Expected output:** it ends with `ACCEPTANCE: PASS - report <path to the report>`.
-`run` re-checks the isolation first, then runs OP-06D with `--planner llm` and verifies
+`run` re-checks the isolation first, then runs OP-06D with `--planner llm` against Juice
+Shop and DVWA (`lab/engagement-juice-shop.yaml`) and verifies
 the report; its files land in `lab/captures/_relay_ephemeral/local/run/`. On
 `ACCEPTANCE: FAIL` it lists what failed.
 
@@ -1038,7 +1054,7 @@ bash (Kali):
 docker compose -f lab/greenbone/compose.yaml -f lab/greenbone/feed-pin.local.yaml -f lab/greenbone/vt-metadata.yaml -f lab/greenbone/openvas-egress-lab.yaml down
 ```
 
-Then the lab (step 13). Greenbone's volumes, with the loaded feed data, stay for the next
+Then the lab (step 15). Greenbone's volumes, with the loaded feed data, stay for the next
 session; add `-v` to the command above to remove them too.
 
 ### 9k. Optional: a stand-in for an engagement
@@ -1116,9 +1132,9 @@ quarantines it, says so at once, carries on with the other target and leads the
 report with it ([A target degrades during the
 run](../docs/operator-runbook.md#a-target-degrades-during-the-run)). A host-side
 script stops DVWA right after the run's nmap scan of it; OP-06D itself has no
-Docker access. Start from the lab of steps 3 to 5, with DVWA running.
+Docker access. Start from the lab of steps 3 and 4, with DVWA running.
 
-`lab/engagement-degraded.yaml` is the lab engagement with `dvwa.lab` listed first,
+`lab/engagement-degraded.yaml` is the Juice Shop engagement with `dvwa.lab` listed first,
 so the plan scans DVWA (steps 1 to 4) before Juice Shop (steps 5 to 8). Generate
 this session's copy:
 
@@ -1156,7 +1172,7 @@ docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /ca
   client's stop contact now.`;
 - DVWA's remaining steps refused: `gate     [n/8] DENIED ... target_degraded: 172.31.77.11
   was found degraded at ...`;
-- Juice Shop's four steps (5 to 8) run as in the quick start;
+- Juice Shop's four steps (5 to 8) run as in step 13;
 - `status: completed`;
 - in the report (`lab/captures/degraded/`), the Executive Summary opens with
   **Target disruption** for 172.31.77.11 (dvwa.lab), naming the tool and DVWA's
@@ -1177,9 +1193,15 @@ This checks the watchdog: when a target stops answering while a long action runs
 OP-06D notices within about a minute, stops the tool, quarantines the target and
 carries on with the other one ([The
 watchdog](../docs/orchestrator.md#the-watchdog)). A host-side script stops Juice
-Shop 45 seconds after the run's ffuf of it starts. Start from the lab of steps 3 to
-5, with Juice Shop running. The engagement of step 5 scans Juice Shop first (steps
-1 to 4).
+Shop 45 seconds after the run's ffuf of it starts. Start from the lab of steps 3 and
+4, with Juice Shop running. `lab/engagement-juice-shop.yaml` scans Juice Shop first
+(steps 1 to 4). Generate this session's copy:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-juice-shop.now.yaml --template /lab/engagement-juice-shop.yaml
+```
 
 In a second terminal, from the repository root, start the script that stops Juice
 Shop once the run's ffuf of `juice-shop.lab` has started:
@@ -1197,7 +1219,7 @@ and answer `run`:
 PowerShell 7 or bash / zsh:
 
 ```bash
-docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement.now.yaml --out /captures/watchdog
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-juice-shop.now.yaml --out /captures/watchdog
 ```
 
 **Expected:**
@@ -1230,7 +1252,7 @@ docker compose -f lab/docker-compose.yml start juice-shop
 
 A healthy quick start (step 6) shows no `health` or `probe` line, the same eight
 actions and the same plan SHA-256 in its `brief` line as before this check, and
-`merge    38 findings from the tools, reported as 37`.
+`merge    27 findings from the tools, reported as 26`.
 
 ## 11. Optional: a site served only under its own host name
 
@@ -1303,16 +1325,153 @@ docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /ca
   ffuf and nuclei;
 - `hidden.lab` is nowhere in the report.
 
-## 13. Tear down
+## 13. Optional: Juice Shop
+
+OWASP Juice Shop has its own engagement, `lab/engagement-juice-shop.yaml`, which scopes
+Juice Shop and DVWA. It is not in the quick start because Juice Shop can fall behind
+under the load of a normal run. Start from the lab of steps 3 and 4.
 
 PowerShell 7 or bash / zsh:
 
 ```bash
-docker compose -f lab/docker-compose.yml down
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-juice-shop.now.yaml --template /lab/engagement-juice-shop.yaml
+```
+
+Then run it and answer `run`:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-juice-shop.now.yaml --out /captures/juice-shop
+```
+
+**Expected, when Juice Shop keeps up:**
+
+- `status: completed`, eight executed actions: Juice Shop's four (steps 1 to 4), then
+  DVWA's;
+- `merge    38 findings from the tools, reported as 37`, and `findings by severity:
+  info=31, low=4, medium=2`;
+- in the report (`lab/captures/juice-shop/`), Juice Shop's port finding is Medium,
+  `Served over HTTP without TLS: Open 3000/tcp`: nmap guesses `ppp` from the port number,
+  and httpx got the Juice Shop page there (`HTTP 200 on 3000/tcp - OWASP Juice Shop`);
+- ffuf reports 17 paths on `juice-shop.lab`. Its path rules raise four: `Web path
+  /metrics (HTTP 200)` is Medium (`exposed-metrics-endpoint`), and `Web path /ftp (HTTP
+  200)`, `Web path /api-docs (HTTP 301)` and `Web path /api-docs/v1/openapi.json (HTTP
+  200)` are Low (`exposed-file-share-directory`, `exposed-api-docs`);
+- DVWA's findings are those of the quick start.
+
+**When Juice Shop falls behind,** it answers late or not at all while ffuf or nuclei
+runs, and the run shows one or more of these:
+
+- a magenta `target suspect: ...` line: one soft signal, such as request errors or a low
+  request rate. The run goes on, and the report's Limitations has a `target_suspect`
+  entry, and `ffuf_request_errors` when ffuf's requests failed: those paths were not
+  assessed;
+- red `probe` lines, a watchdog round that Juice Shop did not answer;
+- a red `TARGET DEGRADED 172.31.77.10 (juice-shop.lab) ...` line, after a second soft
+  signal or when Juice Shop stops answering. OP-06D quarantines it: its remaining steps
+  are `DENIED ... target_degraded`, DVWA's steps still run, and the Executive Summary
+  opens with **Target disruption**.
+
+The findings on Juice Shop are then fewer than above. What counts as a signal is in
+[Target health](../docs/orchestrator.md#target-health). To try again, restart Juice Shop
+and run into a new `--out` folder:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml restart juice-shop
+```
+
+## 14. Optional: Mutillidae
+
+OWASP Mutillidae II serves the same site over HTTP and HTTPS, so this shows a run against
+a target with both. It is two containers, the web server (`mutillidae.lab`,
+172.31.77.15) and its database (172.31.77.16, out of scope). They belong to the compose
+profile `mutillidae`, so step 3 neither downloads nor starts them. Start from the lab of
+steps 3 and 4. The download needs the internet on your host.
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml --profile mutillidae up -d
+```
+
+**Expected output:** `mutillidae` and `mutillidae-db` reported as started, the other
+containers as running.
+
+Check the isolation again; the check covers the two new containers when they run:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+uv run python lab/check_isolation.py --with-internet-control
+```
+
+**Expected output:** it ends with `RESULT: PASS`, as in step 4.
+
+Create Mutillidae's database, once after the first start, and again after a tear-down,
+which discards it. The database server needs about ten seconds before it answers:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner curl -sS -o /dev/null -w "database setup HTTP %{http_code}\n" http://mutillidae.lab/set-up-database.php
+```
+
+**Expected output:** `database setup HTTP 200`.
+
+The page answers 200 even when the database server is not ready, so check the home page:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner curl -sS -o /dev/null -w "mutillidae HTTP %{http_code}\n" http://mutillidae.lab/
+```
+
+**Expected output:** `mutillidae HTTP 200`. A `302` means the database is not there yet:
+wait a few seconds and run both commands again.
+
+Generate this session's engagement:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec -T scanner python3 /lab/make_lab_engagement.py /captures/engagement-mutillidae.now.yaml --template /lab/engagement-mutillidae.yaml
+```
+
+Then run it and answer `run`. ffuf takes about five minutes and nuclei about two, because
+each scans both ports:
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml exec scanner op06d run --engagement /captures/engagement-mutillidae.now.yaml --out /captures/mutillidae
+```
+
+**Expected:**
+
+- the plan line is `plan: 1 nmap + 1 httpx + 1 ffuf + 1 nuclei`;
+- `status: completed`, four executed actions;
+- 54 findings from the tools: nmap 2 (80/tcp Low, 443/tcp Info), httpx 2, ffuf 34 (the
+  same 17 paths on each port) and nuclei 16 (8 on each port, one of them Low). The report
+  merges findings of the same product, so it can show fewer;
+- the report is in `lab/captures/mutillidae/`.
+
+The two containers stay up until step 15, which removes them with the rest of the lab.
+
+## 15. Tear down
+
+PowerShell 7 or bash / zsh:
+
+```bash
+docker compose -f lab/docker-compose.yml --profile mutillidae down
 ```
 
 **Expected output:** each container and the `rc-lab_labnet` network reported as
-removed. The images stay cached for the next session.
+removed. `--profile mutillidae` is what removes Mutillidae's two containers; without it
+they stay up. The command is the same when they were never started. The images stay
+cached for the next session.
 
 The full validation procedure is [RUNBOOK.md](RUNBOOK.md), including
 [Automated runs](RUNBOOK.md#automated-runs).

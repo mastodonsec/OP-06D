@@ -1,11 +1,15 @@
-# OP-06D lab: two intentionally vulnerable targets, a redirector, a name-based site
-# and a scanner,
+# OP-06D lab: three intentionally vulnerable targets, a redirector, a name-based site
+# and a scanner, plus one more vulnerable target and its database behind a profile,
 # all on ONE internal Docker network with no route to the internet.
 #
 #   scanner (172.31.77.20)  --->  juice-shop (172.31.77.10, port 3000)
 #                           --->  dvwa       (172.31.77.11, port 80)
 #                           --->  redirect   (172.31.77.12, port 80)
 #                           --->  vhost      (172.31.77.13, port 80)
+#                           --->  vampi      (172.31.77.14, port 5000)
+#   only with --profile mutillidae:
+#                           --->  mutillidae (172.31.77.15, ports 80 and 443)
+#                                 mutillidae-db (172.31.77.16), its database
 #
 # ISOLATION
 #   * `labnet` is declared `internal: true`: Docker installs no default route and
@@ -21,7 +25,7 @@
 #   * Nothing here is trusted on its own: lab/check_isolation.sh and the host-side
 #     checks in lab/RUNBOOK.md PROVE the property before any scan. Do not scan
 #     until that gate passes.
-#   * Both targets are deliberately vulnerable. Never attach them, or the
+#   * The targets are deliberately vulnerable. Never attach them, or the
 #     scanner, to any other network.
 #
 # BUILD vs RUN: building the scanner image needs internet (apt, GitHub, PyPI).
@@ -33,14 +37,22 @@
 #   dvwa        vulnerables/web-dvwa      image digest sha256:dae203fe...
 #   redirect    nginx 1.28.0-alpine       image digest sha256:30f1c0d7...
 #   vhost       the same nginx image as redirect
+#   vampi       VAmPI                     image digest sha256:d3d562f8...
+#   mutillidae     Mutillidae www 2.12.7       image digest sha256:71c1e634...
+#   mutillidae-db  Mutillidae database 2.12.7  image digest sha256:bd79b51b...
 #   scanner     the OP-06D image (repository Dockerfile, `lab` stage):
 #               debian:bookworm-slim @ sha256:8fc23199..., nmap 7.93+dfsg1-1,
 #               nuclei v3.11.1, nuclei-templates v10.5.1 (checksums in the Dockerfile)
 #
-# PLATFORM: dvwa is pinned to linux/amd64 (its image is amd64-only) and runs
-# under emulation on an ARM host (Apple Silicon, ARM Linux). The scanner image
-# is built for the host's own architecture (amd64 or arm64); juice-shop and
-# nginx are multi-arch. All three run natively.
+# PLATFORM: dvwa, mutillidae and mutillidae-db are pinned to linux/amd64 (their
+# images are amd64-only) and run under emulation on an ARM host (Apple Silicon,
+# ARM Linux). The scanner image is built for the host's own architecture (amd64
+# or arm64); juice-shop, vampi and nginx are multi-arch. These run natively.
+#
+# PROFILE: mutillidae and mutillidae-db start only with `--profile mutillidae`; a
+# plain `up -d` neither downloads nor starts them. A `down` without the profile
+# leaves them running, so every command that stops the lab names it:
+#   docker compose -f lab/docker-compose.yml --profile mutillidae down
 #
 # CODE: the scanner mounts the working tree read-only at /op06d and puts
 # /op06d/src first on PYTHONPATH, so the mounted code runs, not the copy
@@ -148,6 +160,65 @@ services:
           - site-one.lab
           - site-two.lab
     # Serves HTTP on port 80. No `ports:` on purpose.
+
+  vampi:
+    # VAmPI, a deliberately vulnerable REST API (Python, Flask). MIT license.
+    image: erev0s/vampi@sha256:d3d562f8fc1660767228018cc9f48a26782321a3f142f319b13592061284bd71
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    sysctls:                  # no IPv6 in the container: no link-local path to the host
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+    networks:
+      labnet:
+        ipv4_address: 172.31.77.14
+        aliases:
+          - vampi.lab
+    # Serves HTTP on port 5000. No `ports:` on purpose.
+
+  mutillidae:
+    # OWASP Mutillidae II (Apache + PHP), deliberately vulnerable. GPL-3.0 license.
+    # Started only with the profile `mutillidae`. Its database is created by one
+    # request to /set-up-database.php after the start (lab/README.md, step 14).
+    # Scoped by lab/engagement-mutillidae.yaml.
+    image: webpwnized/mutillidae:www-2.12.7@sha256:71c1e63420311da0d4561a2592afdb1a12ac28c58d2307d3c0aa7844f9b30441
+    platform: linux/amd64     # the image has an amd64 build only
+    profiles: ["mutillidae"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    sysctls:                  # no IPv6 in the container: no link-local path to the host
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+    networks:
+      labnet:
+        ipv4_address: 172.31.77.15
+        aliases:
+          - mutillidae.lab
+    # Serves HTTP on port 80 and HTTPS on port 443. No `ports:` on purpose.
+
+  mutillidae-db:
+    # Mutillidae's database (MariaDB). Started only with the profile `mutillidae`.
+    # Never a scan target. The alias `database` is the host name built into the web image.
+    image: webpwnized/mutillidae:database-2.12.7@sha256:bd79b51b9a29eb852b2f85bed2629407df6355d7f729b66913e0abe1b7a99ed6
+    platform: linux/amd64     # the image has an amd64 build only
+    profiles: ["mutillidae"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    sysctls:                  # no IPv6 in the container: no link-local path to the host
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+    networks:
+      labnet:
+        ipv4_address: 172.31.77.16
+        aliases:
+          - database
+    # Listens on port 3306 for the mutillidae service. No `ports:` on purpose.
 
   scanner:
     # The OP-06D product image plus the isolation-check tools and pytest.

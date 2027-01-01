@@ -3,7 +3,7 @@
 after the run's action_executed entry for the tool on the target (or, with
 --when started, its allowed gate_decision), written after it started, and
 after --delay; it gives up after its timeout without stopping anything.
-Also: lab/engagement-degraded.yaml is lab/engagement.yaml with dvwa.lab first."""
+Also: lab/engagement-degraded.yaml is lab/engagement-juice-shop.yaml with dvwa.lab first."""
 
 from __future__ import annotations
 
@@ -99,9 +99,10 @@ def test_wait_for_polls_until_its_timeout(tmp_path):
     assert sleeps and all(s == stopper.POLL_S for s in sleeps)
 
 
-def test_the_degraded_engagement_is_the_lab_engagement_with_dvwa_first():
-    base = yaml.safe_load((ROOT / "lab" / "engagement.yaml").read_text(encoding="utf-8"))
+def test_the_degraded_engagement_is_the_juice_shop_engagement_with_dvwa_first():
+    base = yaml.safe_load((ROOT / "lab" / "engagement-juice-shop.yaml").read_text(encoding="utf-8"))
     degraded = yaml.safe_load((ROOT / "lab" / "engagement-degraded.yaml").read_text(encoding="utf-8"))
+    assert base.pop("engagement") != degraded.pop("engagement")
     assert degraded["scope"]["in_scope"] == ["dvwa.lab", "juice-shop.lab", "172.31.77.11", "172.31.77.10"]
     assert sorted(degraded["scope"]["in_scope"]) == sorted(base["scope"]["in_scope"])
     assert {k: v for k, v in degraded.items() if k != "scope"} == {k: v for k, v in base.items() if k != "scope"}

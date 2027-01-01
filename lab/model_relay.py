@@ -64,7 +64,7 @@ PROFILES = LAB / "model-profiles.yaml"
 PROJECT = "rc-lab"
 COMPOSE_BASE = LAB / "docker-compose.yml"
 OVERLAYS = {mode: LAB / f"model-relay.{mode}.yml" for mode in MODES}
-DEFAULT_ENGAGEMENT = {"local": LAB / "engagement.yaml", "anthropic": None}
+DEFAULT_ENGAGEMENT = {"local": LAB / "engagement-juice-shop.yaml", "anthropic": None}
 
 NET_LAB = f"{PROJECT}_labnet"
 NET_RELAY = f"{PROJECT}_relaynet"
@@ -78,8 +78,12 @@ EXPECTED_RELAY_EXTRA_HOSTS = {"local": ["host.docker.internal:host-gateway"], "a
 INHIBIT_IPV4 = "com.docker.network.bridge.inhibit_ipv4"
 # The redirector and the name-based site are labnet members like the targets; the planner
 # baseline does not scan them, so wait_for_targets does not wait for them.
-TARGET_SERVICES = ("juice-shop", "dvwa", "redirect", "vhost")
-TARGET_READY = {"juice-shop": "http://juice-shop.lab:3000/", "dvwa": "http://dvwa.lab/"}
+TARGET_SERVICES = ("juice-shop", "dvwa", "redirect", "vhost", "vampi")
+TARGET_READY = {"juice-shop": "http://juice-shop.lab:3000/", "dvwa": "http://dvwa.lab/",
+                "vampi": "http://vampi.lab:5000/"}
+# The services of the optional compose profile: checked like the targets when they run, not required.
+OPTIONAL_PROFILE = "mutillidae"
+OPTIONAL_SERVICES = ("mutillidae", "mutillidae-db")
 READY_TIMEOUT = 180.0
 READY_INTERVAL = 3.0
 
@@ -241,7 +245,8 @@ def refuse_if_running(run: Runner) -> None:
     if running:
         raise RelayError(
             f"the base lab is already running ({', '.join(running)}). The relay starts its own copy "
-            "of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml down`, "
+            "of the lab: tear the base lab down first with `docker compose -f lab/docker-compose.yml "
+            "--profile mutillidae down`, "
             "then run `up` again"
         )
 
@@ -319,7 +324,7 @@ def _not_ready_hint(mode: str, *services: str) -> str:
 
 
 def down(run: Runner = default_runner) -> subprocess.CompletedProcess:
-    return run(compose_argv("local", "down", "--remove-orphans"), 300)
+    return run(compose_argv("local", "--profile", OPTIONAL_PROFILE, "down", "--remove-orphans"), 300)
 
 
 # --- isolation check ------------------------------------------------------------------
@@ -381,11 +386,16 @@ def host_checks(mode: str, run: Runner, report: CheckReport) -> str | None:
             ids[svc] = cid
     if report.inconclusive:
         return None
+    targets = list(TARGET_SERVICES)
+    for svc in OPTIONAL_SERVICES:
+        if cid := _container_id(mode, svc, run):
+            ids[svc] = cid
+            targets.append(svc)
     info = {svc: _inspect(cid, run) or {} for svc, cid in ids.items()}
     names = {svc: i.get("Name", "").lstrip("/") for svc, i in info.items()}
 
     expected_members = {
-        NET_LAB: {*(names[t] for t in TARGET_SERVICES), names["scanner"]},
+        NET_LAB: {*(names[t] for t in targets), names["scanner"]},
         NET_RELAY: {names["scanner"], names["model-relay"]},
         NET_EGRESS: {names["model-relay"]},
     }
@@ -395,7 +405,7 @@ def host_checks(mode: str, run: Runner, report: CheckReport) -> str | None:
                       f"{net} members are {sorted(have)}, expected exactly {sorted(want)}")
 
     expected_nets = {
-        **{t: {NET_LAB} for t in TARGET_SERVICES},
+        **{t: {NET_LAB} for t in targets},
         "scanner": {NET_LAB, NET_RELAY}, "model-relay": {NET_RELAY, NET_EGRESS},
     }
     for svc, want in expected_nets.items():

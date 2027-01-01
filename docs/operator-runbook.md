@@ -495,18 +495,18 @@ preflight: rc-lab-2026-11, fixed planner; nothing is sent to the targets and not
 window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14395s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
-dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+dns: resolved as the run resolves them, once per name: dvwa.lab -> 172.31.77.11; vampi.lab -> 172.31.77.14
 scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+scope: vampi.lab and 172.31.77.14 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan vampi.lab (172.31.77.14 default vhost not scanned; set name_and_ip: both to include it)
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
-[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
-[5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[8/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[1/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[5/8] nmap vampi.lab (172.31.77.14) profile=service risk=ACTIVE_RECON: allowed
+[6/8] httpx vampi.lab (172.31.77.14) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[7/8] ffuf vampi.lab (172.31.77.14) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[8/8] nuclei vampi.lab (172.31.77.14) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
 ```
@@ -688,7 +688,7 @@ preflight: 5 checks, in order; the first that is not PASS stops the sequence
   ...
   8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
   op06d run decides each action again when it runs it, and also applies the rate cap and asks for the approvals listed.
-  plan sha256: 163be2ea6e26300f78f49fc4453c48805166adfc575a244507f34eb3e11fa1d7 (the run brief shows the same value when the plan is the same)
+  plan sha256: 13d6bd65b9b1052025dc88eb6552577c4a3d83ea7a77bb33239bcc0628267666 (the run brief shows the same value when the plan is the same)
   approvals the run will ask for: none
 result: PASS (exit 0)
 record: /out/launch/rc-lab-2026-11.preflight.20261222T234348363058Z.json
@@ -1148,63 +1148,64 @@ printed as it is, without time or kind. A fixed-planner run in the lab, answered
 
 ```
 23:43:58Z  run      19e0b40c-6e47-405f-b007-997017c6a2d3 engagement=rc-lab-2026-11 planner=fixed window-end=2026-12-23T03:43:44+00:00 max_rps=50
-23:43:58Z  dns      juice-shop.lab pinned to 172.31.77.10
 23:43:58Z  dns      dvwa.lab pinned to 172.31.77.11
-23:43:58Z  scope    juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  dns      vampi.lab pinned to 172.31.77.14
 23:43:58Z  scope    dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+23:43:58Z  scope    vampi.lab and 172.31.77.14 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan vampi.lab (172.31.77.14 default vhost not scanned; set name_and_ip: both to include it)
 23:43:58Z  plan     2 nmap + 2 httpx + 2 ffuf + 2 nuclei
 brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet
 window: open, closes in 3h59m (at 2026-12-23T03:43:44+00:00)
 time left: 3h59m (14382s from now); every action must finish before the window end: one that would not fit when it starts is refused (window_too_short), and one still running at the end is stopped (deadline_reached)
 intensity: max_rps=50 approve_ports_over=1000 name_and_ip=once destructive=false
-dns: resolved as the run resolves them, once per name: juice-shop.lab -> 172.31.77.10; dvwa.lab -> 172.31.77.11
-scope: juice-shop.lab and 172.31.77.10 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan juice-shop.lab (172.31.77.10 default vhost not scanned; set name_and_ip: both to include it)
+dns: resolved as the run resolves them, once per name: dvwa.lab -> 172.31.77.11; vampi.lab -> 172.31.77.14
 scope: dvwa.lab and 172.31.77.11 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan dvwa.lab (172.31.77.11 default vhost not scanned; set name_and_ip: both to include it)
+scope: vampi.lab and 172.31.77.14 resolve to the same address; nmap scans it once; httpx, ffuf and nuclei each scan vampi.lab (172.31.77.14 default vhost not scanned; set name_and_ip: both to include it)
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
-[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
-[5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
-[6/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[7/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[8/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[1/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[5/8] nmap vampi.lab (172.31.77.14) profile=service risk=ACTIVE_RECON: allowed
+[6/8] httpx vampi.lab (172.31.77.14) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[7/8] ffuf vampi.lab (172.31.77.14) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[8/8] nuclei vampi.lab (172.31.77.14) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate
 RUN NOW runs these actions in this order; each is decided again when it runs, with the rate cap, and the approvals listed are asked for.
 EXIT / RUN NOW? Type run and press Enter to RUN NOW. exit, Enter, or no answer within 120s EXITs, and nothing is run. [EXIT]: run
-23:44:01Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 163be2ea6e26
-23:44:01Z  gate     [1/8] allowed nmap juice-shop.lab
-23:44:01Z  start    [1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON
-23:44:32Z  done     [1/8] nmap ok 32s findings: info=1
-23:44:33Z  gate     [2/8] allowed httpx juice-shop.lab
-23:44:33Z  start    [2/8] httpx juice-shop.lab (172.31.77.10) open_tcp_ports=3000 risk=ACTIVE_RECON
-23:44:33Z  done     [2/8] httpx ok 1s findings: info=1
-23:44:33Z  gate     [3/8] allowed ffuf juice-shop.lab
-23:44:33Z  start    [3/8] ffuf juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
-23:45:33Z  running  [3/8] ffuf still running (1m)
-23:46:33Z  running  [3/8] ffuf still running (2m)
-23:47:02Z  done     [3/8] ffuf ok 2m28s findings: medium=1, low=3, info=13
-23:47:02Z  gate     [4/8] allowed nuclei juice-shop.lab
-23:47:02Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
-23:47:08Z  done     [4/8] nuclei ok 6s findings: none
-23:47:08Z  gate     [5/8] allowed nmap dvwa.lab
-23:47:08Z  start    [5/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
-23:47:35Z  done     [5/8] nmap ok 27s findings: info=1
-23:47:35Z  gate     [6/8] allowed httpx dvwa.lab
-23:47:35Z  start    [6/8] httpx dvwa.lab (172.31.77.11) open_tcp_ports=80 risk=ACTIVE_RECON
-23:47:36Z  done     [6/8] httpx ok 1s findings: info=1
-23:47:36Z  gate     [7/8] allowed ffuf dvwa.lab
-23:47:36Z  start    [7/8] ffuf dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
-23:48:36Z  running  [7/8] ffuf still running (1m)
-23:49:36Z  running  [7/8] ffuf still running (2m)
-23:50:04Z  done     [7/8] ffuf ok 2m28s findings: info=15
-23:50:04Z  gate     [8/8] allowed nuclei dvwa.lab
-23:50:04Z  start    [8/8] nuclei dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
-23:50:54Z  done     [8/8] nuclei ok 49s findings: info=2
-23:50:54Z  audit    finding_adjusted Open 3000/tcp (8c168d5a827f6f28): info -> medium, category open_port -> misconfiguration by cleartext-http-content
-23:50:54Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
-23:50:54Z  merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)
-23:50:54Z  report   html /captures/quickstart/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
+23:44:01Z  brief    RUN NOW from prompt (answer: "run"): 8 action(s), plan sha256 13d6bd65b9b1
+23:44:01Z  gate     [1/8] allowed nmap dvwa.lab
+23:44:01Z  start    [1/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON
+23:44:28Z  done     [1/8] nmap ok 27s findings: info=1
+23:44:28Z  gate     [2/8] allowed httpx dvwa.lab
+23:44:28Z  start    [2/8] httpx dvwa.lab (172.31.77.11) open_tcp_ports=80 risk=ACTIVE_RECON
+23:44:29Z  done     [2/8] httpx ok 1s findings: info=1
+23:44:29Z  gate     [3/8] allowed ffuf dvwa.lab
+23:44:29Z  start    [3/8] ffuf dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
+23:45:29Z  running  [3/8] ffuf still running (1m)
+23:46:29Z  running  [3/8] ffuf still running (2m)
+23:46:57Z  done     [3/8] ffuf ok 2m28s findings: info=15
+23:46:57Z  gate     [4/8] allowed nuclei dvwa.lab
+23:46:57Z  start    [4/8] nuclei dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
+23:47:46Z  done     [4/8] nuclei ok 49s findings: info=2
+23:47:46Z  gate     [5/8] allowed nmap vampi.lab
+23:47:46Z  start    [5/8] nmap vampi.lab (172.31.77.14) profile=service risk=ACTIVE_RECON
+23:48:46Z  running  [5/8] nmap still running (1m)
+23:49:38Z  done     [5/8] nmap ok 1m52s findings: info=1
+23:49:38Z  gate     [6/8] allowed httpx vampi.lab
+23:49:38Z  start    [6/8] httpx vampi.lab (172.31.77.14) open_tcp_ports=5000 risk=ACTIVE_RECON
+23:49:39Z  done     [6/8] httpx ok 1s findings: info=1
+23:49:39Z  gate     [7/8] allowed ffuf vampi.lab
+23:49:39Z  start    [7/8] ffuf vampi.lab (172.31.77.14) http_services=http://172.31.77.14:5000 risk=ACTIVE_RECON
+23:50:39Z  running  [7/8] ffuf still running (1m)
+23:51:39Z  running  [7/8] ffuf still running (2m)
+23:52:07Z  done     [7/8] ffuf ok 2m28s findings: low=1, info=2
+23:52:07Z  gate     [8/8] allowed nuclei vampi.lab
+23:52:07Z  start    [8/8] nuclei vampi.lab (172.31.77.14) http_services=http://172.31.77.14:5000 risk=ACTIVE_RECON
+23:52:57Z  done     [8/8] nuclei ok 50s findings: info=3
+23:52:57Z  audit    finding_adjusted Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
+23:52:57Z  audit    finding_adjusted Open 5000/tcp (16eef62fc040a6c3): info -> medium, category open_port -> misconfiguration by cleartext-http-content
+23:52:57Z  merge    27 findings from the tools, reported as 26 (1 merged finding(s), finding_merge.json version 3)
+23:52:57Z  report   html /captures/quickstart/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
 ```
 
 The first line carries the `run_id`, before any action: note it, it names the run in the
@@ -1224,7 +1225,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `invalid`, `repeat` | LLM planner: a reply that was not a valid action; a refused action proposed again |
 | `gate` | the gate's decision: `allowed` (with `(needs approval: ...)` when the action waits for you), `DENIED` with the reason, or `rate limited` |
 | `approve` | an approval request (what, its risk, why it needs approval and the planner's reason), then your answer: `approved` or `declined`, with the answer as read |
-| `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none), what it takes from the run (httpx: `open_tcp_ports=3000`; ffuf: `http_services=http://172.31.77.10:3000`) and risk |
+| `start` | an action starts: tool, target, the pinned IP, its parameters (`defaults` if none), what it takes from the run (httpx: `open_tcp_ports=5000`; ffuf: `http_services=http://172.31.77.14:5000`) and risk |
 | `running` | every 60 seconds while a tool runs: how long it has been running |
 | `done` | an action finished: `ok`, how long it took and its findings by severity |
 | `error` | an action ran and failed: its error code (for example `timeout`, or `deadline_reached`) and how long it took |
@@ -1236,7 +1237,7 @@ evidence store and in the report's file name. The fixed planner labels its steps
 | `stop` | a stop: the signal received, the action stopped, and the run closed as `interrupted`; also an OpenVAS scan stopped before it finished (at the deadline the kind is `deadline`) |
 | `warning` | gvmd did not confirm that an OpenVAS scan stopped: it may still be running; stop it in Greenbone ([OpenVAS scans](#openvas-scans)) |
 | `end` | LLM planner: why the loop stopped, with its iteration, action and token counts |
-| `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    38 findings from the tools, reported as 37 (1 merged finding(s), finding_merge.json version 3)` ([Merged findings](#merged-findings)) |
+| `merge` | the run is being closed: how many findings the tools reported, how many the report shows after duplicates are merged, how many merged findings that makes, and the rule file's name and version, for example `merge    27 findings from the tools, reported as 26 (1 merged finding(s), finding_merge.json version 3)` ([Merged findings](#merged-findings)) |
 | `audit` | any other audit entry: its event and reason. At close, `finding_adjusted` for each finding the HTTP-without-TLS rule changes (old and new severity and category, and the rule); during the run, `finding_rerecorded` when a later action records a finding again with different content (the fields that differ). In JSONL, `finding_id` names the finding |
 | `report` | the report written (HTML, and PDF if asked for) |
 
@@ -1259,7 +1260,7 @@ The run ends with a summary like this one (lab quick start, Docker Desktop):
 run_id: 19e0b40c-6e47-405f-b007-997017c6a2d3
 status: completed
 actions: executed=8 denied=0 declined=0 tool_errors=0
-findings by severity: info=31, low=4, medium=2
+findings by severity: info=23, low=2, medium=1
 report (html): /out/rc-lab-2026-11-19e0b40c-6e47-405f-b007-997017c6a2d3.html
 evidence store: /out/evidence.db
 audit log:      /out/audit/rc-lab-2026-11.audit.jsonl
@@ -1364,20 +1365,20 @@ A declined nmap service scan in the lab, with the engagement's `approve_ports_ov
 to 100, and its prompt:
 
 ```
-05:14:48Z  gate     [1/8] allowed nmap juice-shop.lab (needs approval: 1000 ports > 100)
-05:14:48Z  approve  [1/8] nmap juice-shop.lab profile=service risk=ACTIVE_RECON (needs approval: 1000 ports > 100): recon: service scan - waiting for the operator
+05:14:48Z  gate     [1/8] allowed nmap dvwa.lab (needs approval: 1000 ports > 100)
+05:14:48Z  approve  [1/8] nmap dvwa.lab profile=service risk=ACTIVE_RECON (needs approval: 1000 ports > 100): recon: service scan - waiting for the operator
 
 --- OP-06D: operator approval required ---
 iteration : 1
 tool      : nmap
-target    : juice-shop.lab
+target    : dvwa.lab
 parameters: {'profile': 'service'}
 risk      : ACTIVE_RECON
 asked for : 1000 ports > 100
 reason    : recon: service scan
 Approve? [y/N] (y or n; times out after 120s and denies):
 n
-05:14:51Z  approve  [1/8] declined nmap juice-shop.lab (needs approval: 1000 ports > 100) (answer: "n")
+05:14:51Z  approve  [1/8] declined nmap dvwa.lab (needs approval: 1000 ports > 100) (answer: "n")
 ```
 
 The answer is typed on the line after the prompt. The `approve` line that follows says
@@ -1603,14 +1604,14 @@ they still verify.
 An allowed action and its result, from the lab quick start:
 
 ```
-{"v":1,"seq":8,"ts":"2026-12-22T23:44:01.175Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"19e0b40c-6e47-405f-b007-997017c6a2d3"},"allowed":true,"reason":"allow: host in scope; within authorized window; within rate cap of 50 rps","prev_hash":"26d4d4efc33e63e7ca478e93634d657810141ebc1e8a3c9462ec276201d22ff7","hash":"ade43bff6e21bbf7959c22d1ccd1241a4f09a2197cd50921df9ffe3233f55821"}
-{"v":1,"seq":9,"ts":"2026-12-22T23:44:32.892Z","engagement":"rc-lab-2026-11","event":"action_executed","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"19e0b40c-6e47-405f-b007-997017c6a2d3"},"allowed":null,"reason":"ok: risk=ACTIVE_RECON output=2245 chars sha256=af8fe31e1d70c039a6a04c9c41883c6c4bc157eb51bd5ac7275079cb23fdec12 raw_sha256=f72070d81eaae3434c7534b9b5ca639ed8219582844a606d300ccd59f4b8b96a scanned_ip=172.31.77.10 deadline=2026-12-23T03:43:44+00:00 seconds_left=14379","prev_hash":"ade43bff6e21bbf7959c22d1ccd1241a4f09a2197cd50921df9ffe3233f55821","hash":"53c5ee23157a0dcaeaa10cf94408174be5cdbddce4997fd1f8d723b2e7f40dbf"}
+{"v":1,"seq":8,"ts":"2026-12-22T23:44:01.175Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'dvwa.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"19e0b40c-6e47-405f-b007-997017c6a2d3"},"allowed":true,"reason":"allow: host in scope; within authorized window; within rate cap of 50 rps","prev_hash":"316b213fde76c62c3f1d3212d47c37ebe064679f7f44a6135857ca0095f446f9","hash":"eef6177419a6a64cef2fc75166ff0a9f9ba3dd9d1fe016b25ba424ac534a73e5"}
+{"v":1,"seq":9,"ts":"2026-12-22T23:44:28.175Z","engagement":"rc-lab-2026-11","event":"action_executed","target":"'dvwa.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"19e0b40c-6e47-405f-b007-997017c6a2d3"},"allowed":null,"reason":"ok: risk=ACTIVE_RECON output=553 chars sha256=4211dde9c1c79bec71b8af2dfdd5ca325ae80c0ad13e246456ea1c58d12c5784 raw_sha256=4fb52d8f6ae35aefeceba439d629e2f03a447279477ea03f47535e232172b33b scanned_ip=172.31.77.11 deadline=2026-12-23T03:43:44+00:00 seconds_left=14379","prev_hash":"eef6177419a6a64cef2fc75166ff0a9f9ba3dd9d1fe016b25ba424ac534a73e5","hash":"d6884a0bb1a1e2719b51a8a86322ac2a1d20eb747ff425fde38e49edb4ddea11"}
 ```
 
 An action refused because the window is closed, from a lab run after its window:
 
 ```
-{"v":1,"seq":4,"ts":"2026-12-22T23:43:58.170Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'juice-shop.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"5b8aa7ef-8348-4d8f-afe3-9c968f401c92"},"allowed":false,"reason":"deny: outside authorized window (at or after end 2026-11-10T00:00:00+00:00)","prev_hash":"390b551d1ec335c69255106daee5b5f91c5f6d1c9c675876b23be273a29eb80e","hash":"12431ac38e5550ac1f5b79468aac0a94ae99240afe315c509989765422e2ca7f"}
+{"v":1,"seq":4,"ts":"2026-12-22T23:43:58.170Z","engagement":"rc-lab-2026-11","event":"gate_decision","target":"'dvwa.lab'","tool":"nmap","parameters":{"iteration":1,"params":{"profile":"service"},"run_id":"5b8aa7ef-8348-4d8f-afe3-9c968f401c92"},"allowed":false,"reason":"deny: outside authorized window (at or after end 2026-11-10T00:00:00+00:00)","prev_hash":"c31f1611a6cb92f3dded0fe25b92c6e627b147e85aa25c6ce9c77f77080987da","hash":"ebc8220812b3726bb21fdfbc0b7191ce6e3c56234a3348f408f9c47ded4dfcae"}
 ```
 
 Other refusals are `gate_decision` entries with `"allowed":false` and a `reason`
@@ -1704,11 +1705,11 @@ In the activity stream a stop looks like this (lab, stopped while nuclei ran); t
 `stop` line is op06d's acknowledgement on stderr, the others are the audit entries:
 
 ```
-04:11:41Z  gate     [4/8] allowed nuclei juice-shop.lab
-04:11:41Z  start    [4/8] nuclei juice-shop.lab (172.31.77.10) http_services=http://172.31.77.10:3000 risk=ACTIVE_RECON
+04:11:41Z  gate     [4/8] allowed nuclei dvwa.lab
+04:11:41Z  start    [4/8] nuclei dvwa.lab (172.31.77.11) http_services=http://172.31.77.11:80 risk=ACTIVE_RECON
 04:11:41Z  stop     SIGINT received: stopping the run (press again to exit at once)
-04:11:41Z  stop     [4/8] nuclei juice-shop.lab: stopped by SIGINT while running; partial output discarded
-04:11:41Z  stop     run stopped by SIGINT; closing it as interrupted; stopped: nuclei juice-shop.lab; not run: 4 action(s)
+04:11:41Z  stop     [4/8] nuclei dvwa.lab: stopped by SIGINT while running; partial output discarded
+04:11:41Z  stop     run stopped by SIGINT; closing it as interrupted; stopped: nuclei dvwa.lab; not run: 4 action(s)
 04:11:42Z  report   html /out/rc-lab-2026-11-f75139f1-bcb0-44d9-b74f-e72f2517be54.html
 ```
 
@@ -2138,7 +2139,7 @@ segment is damaged later, recovery starts the next one the same way.
 
 Read the report's Executive Summary first: it gives the finding count, the highest
 severity rated, when duplicates were merged how many findings the tools reported (for
-example `38 findings from the tools, reported as 37`) and, when an action's results
+example `27 findings from the tools, reported as 26`) and, when an action's results
 are missing or cut, a "Coverage is incomplete" sentence. Then read Assessment coverage, for what was and was not
 assessed, and Limitations & Notes
 ([Read Limitations before calling a target clean](#read-limitations-before-calling-a-target-clean)).
@@ -2444,7 +2445,7 @@ postflight: 6 checks, in order; the first that is not PASS stops the sequence
   ...
   run: 19e0b40c-6e47-405f-b007-997017c6a2d3
   started: 2026-12-22T23:43:58.032567+00:00
-  ended: 2026-12-22T23:50:54.690491+00:00
+  ended: 2026-12-22T23:52:57.690491+00:00
   status: completed
 [2/6] audit_chain: every segment of the audit log verifies
   PASS
@@ -2462,11 +2463,11 @@ postflight: 6 checks, in order; the first that is not PASS stops the sequence
   PDF report: none (none was asked for, or no PDF backend was available)
 [6/6] record: the manifest of the engagement record
   PASS
-  manifest: /out/launch/rc-lab-2026-11.manifest.20261222T235107482993Z.json (4 files, each with its size and sha256; the engagement file by its hash only)
+  manifest: /out/launch/rc-lab-2026-11.manifest.20261222T235310482993Z.json (4 files, each with its size and sha256; the engagement file by its hash only)
   evidence store: evidence.db (no pending -wal)
   preflight record: rc-lab-2026-11.preflight.20261222T234348363058Z.json (PASS) checked the same engagement file
 result: PASS (exit 0)
-record: /out/launch/rc-lab-2026-11.postflight.20261222T235107404373Z.json
+record: /out/launch/rc-lab-2026-11.postflight.20261222T235310404373Z.json
 ```
 
 The two sections below are the same checks by hand.
@@ -2654,7 +2655,7 @@ docker run --rm --entrypoint python3 -v "$PWD/out:/out:ro" ghcr.io/mastodonsec/o
 `earlier version` line per change. For the lab quick start's `dvwa.lab` port finding:
 
 ```
-action 5 nmap dvwa.lab: gate_decision seq <n>, action_executed seq <n>
+action 1 nmap dvwa.lab: gate_decision seq <n>, action_executed seq <n>
 earlier version 1 (adjusted): finding_adjusted seq <n>: Open 80/tcp - HTTP (Apache httpd 2.4.25) (592f78c5fe8e31a4): info -> low, category service -> misconfiguration by cleartext-http-content-port-80
 ```
 
@@ -2988,7 +2989,7 @@ many tool findings it stands for, and an expandable list (open in the PDF) gives
 each one: finding id, tool, severity, host, port, version and title. Its affected asset
 names every host name the findings were seen on. The Executive Summary,
 its severity counts and the run's summary count a merged finding once; the Executive
-Summary says how many findings the tools reported (`Total findings: 37 (from 38 tool
+Summary says how many findings the tools reported (`Total findings: 26 (from 27 tool
 findings)`). Methodology names the rule file, its
 version and its SHA-256 under **Duplicate findings**.
 

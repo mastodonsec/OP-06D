@@ -21,7 +21,7 @@ limits:
   max_tokens: 300000
 
 engagements:
-  local: lab/engagement.yaml
+  local: lab/engagement-juice-shop.yaml
   anthropic: lab/engagement-llm-hosted.yaml
 
 # Required as soon as a hosted candidate is listed. One budget for the whole

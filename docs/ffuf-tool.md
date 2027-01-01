@@ -28,10 +28,10 @@ nuclei:
 
 ```
 plan: 2 nmap + 2 httpx + 2 ffuf + 2 nuclei
-[1/8] nmap juice-shop.lab (172.31.77.10) profile=service risk=ACTIVE_RECON: allowed
-[2/8] httpx juice-shop.lab (172.31.77.10) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
-[3/8] ffuf juice-shop.lab (172.31.77.10) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
-[4/8] nuclei juice-shop.lab (172.31.77.10) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
+[1/8] nmap dvwa.lab (172.31.77.11) profile=service risk=ACTIVE_RECON: allowed
+[2/8] httpx dvwa.lab (172.31.77.11) probe the open TCP ports nmap found for this address in this run risk=ACTIVE_RECON: allowed
+[3/8] ffuf dvwa.lab (172.31.77.11) discover GET paths on the HTTP(S) services httpx confirmed for this target in this run, wordlist SecLists web paths (7411 entries) risk=ACTIVE_RECON: allowed
+[4/8] nuclei dvwa.lab (172.31.77.11) template checks on the HTTP(S) services httpx confirmed for this target in this run, or on ports 80 and 443 when there are none risk=ACTIVE_RECON: allowed
 ```
 
 A host listed by name and by IP gets one ffuf action, like nmap and httpx. An
@@ -42,7 +42,7 @@ The plan, `op06d plan` and the run brief say where the services come from and
 which wordlist is used, not which services: those are known only once httpx
 has run. So the plan and its `plan_sha256` are the same whatever nmap and httpx
 find. The services ffuf was given are recorded when it runs: in the
-`action_executed` audit entry (`http_services=http://172.31.77.10:3000`) and on
+`action_executed` audit entry (`http_services=http://172.31.77.11:80`) and on
 the activity stream's `start` line.
 
 ffuf runs only in the fixed plan. Its plugin sets `fixed_plan_only`, so the LLM
@@ -233,7 +233,9 @@ rule matches stays Info. A raised finding keeps `source_severity` (`info`) and
 | `exposed-api-docs` | `*/api-docs`, `*/api-docs/*`, `*/swagger*`, `*/openapi*` | 200, 301, 302, 307, 308 | Low |
 | `exposed-file-share-directory` | `/ftp`, `/backup`, `/uploads` | 200, 301, 302, 307, 308 | Low |
 
-In the lab, Juice Shop's `/metrics` (200) is Medium (`exposed-metrics-endpoint`),
+In the lab, VAmPI's `/openapi.json` (200) is Low (`exposed-api-docs`), and its
+`/console` (200) and `/me` (401) stay Info.
+Juice Shop's `/metrics` (200) is Medium (`exposed-metrics-endpoint`),
 its `/ftp` (200) Low (`exposed-file-share-directory`), and its `/api-docs` (301 to
 `/api-docs/`) and `/api-docs/v1/openapi.json` (200) Low (`exposed-api-docs`); its
 other 13 paths and DVWA's 15 stay Info.

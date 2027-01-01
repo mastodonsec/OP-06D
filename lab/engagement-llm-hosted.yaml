@@ -1,11 +1,11 @@
 # Lab engagement for a hosted-model run through the model relay.
 #
-# The lab engagement (lab/engagement.yaml) plus the one change a hosted-model lab
+# The Juice Shop engagement (lab/engagement-juice-shop.yaml) plus the one change a hosted-model lab
 # run needs: planner.allowed_providers lists "anthropic". Without a planner block
 # only the local provider is allowed, and lab/model_relay.py refuses to
 # start the anthropic relay for an engagement that does not allow it.
 #
-# Everything else must stay identical to lab/engagement.yaml
+# Everything else but the engagement id must stay identical to lab/engagement-juice-shop.yaml
 # (tests/test_lab_model_relay.py checks it). Like that file, this is a TEMPLATE:
 # each run generates a copy with a window around "now" (lab/make_lab_engagement.py).
 engagement: rc-lab-2026-11

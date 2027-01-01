@@ -30,7 +30,7 @@ from op06d.report import build_report
 from op06d.toolchain import TOOLCHAIN_ENV
 from op06d.tools import Risk, ToolOutput
 
-LAB = Path(__file__).resolve().parents[1] / "lab" / "engagement.yaml"
+LAB = Path(__file__).resolve().parents[1] / "lab" / "engagement-juice-shop.yaml"
 PINS = {"juice-shop.lab": ["172.31.77.10"], "dvwa.lab": ["172.31.77.11"]}
 DONE = json.dumps({"type": "done", "summary": "finished"})
 
@@ -403,7 +403,7 @@ def test_run_now_option_prints_the_brief_and_runs_without_asking(tmp_path):
     summary = _run(tmp_path, tools=_recording(calls), tty=False,
                    answer=lambda: pytest.fail("asked despite --run-now"), lines=lines, run_now=True)
     assert summary.status == "completed" and summary.executed == 8
-    assert "brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet" in lines
+    assert "brief: rc-lab-juice-shop-2026-12, fixed planner; nothing has been sent to the targets yet" in lines
     assert lines[-1] == "brief: RUN NOW from --run-now"
     entry = _brief_entry(summary)
     assert entry.parameters["source"] == "--run-now" and entry.parameters["answer"] == "-"
@@ -443,7 +443,7 @@ def test_the_brief_is_the_plan_preview_with_its_own_first_and_last_lines(tmp_pat
     brief = lines[start:end + 1]
     plan = render_preflight(preflight_engagement(tmp_path / "engagement.yaml", tools=_never(),
                                                  resolver=_resolver))
-    assert plan[0].startswith("preflight: rc-lab-2026-11, fixed planner")
+    assert plan[0].startswith("preflight: rc-lab-juice-shop-2026-12, fixed planner")
     assert brief[1].startswith("window: open, closes in ") and plan[1].startswith("window: open, closes in ")
     assert brief[2:-1] == plan[2:-1]  # intensity, dns, scope, plan, the 8 actions, the totals
     assert brief[-1] == ("RUN NOW runs these actions in this order; each is decided again when it runs, "
@@ -492,7 +492,7 @@ def test_jsonl_keeps_stdout_json_and_sends_the_prompt_to_stderr(tmp_path, capsys
     assert summary.executed == 8
     events = [json.loads(ln) for ln in out.getvalue().splitlines()]  # every line is one JSON object
     brief = [e for e in events if e["kind"] == "brief" and e["source"] == "console"]
-    assert brief[0]["text"].startswith("brief: rc-lab-2026-11") and len(brief) >= 9
+    assert brief[0]["text"].startswith("brief: rc-lab-juice-shop-2026-12") and len(brief) >= 9
     [answer] = [e for e in events if e["kind"] == "brief" and e["source"] == "audit"]
     assert answer["audit_event"] == "run_brief" and answer["outcome"] == "run_now"
     assert answer["answered_by"] == "prompt" and answer["actions"] == 8
@@ -510,7 +510,7 @@ def test_cli_without_a_terminal_prints_the_brief_and_exits_3(tmp_path, monkeypat
     rc = _cli_lab(tmp_path, monkeypatch, "--quiet")
     out = capsys.readouterr().out.splitlines()
     assert rc == EXIT_CODE_EXITED == 3
-    assert "brief: rc-lab-2026-11, fixed planner; nothing has been sent to the targets yet" in out
+    assert "brief: rc-lab-juice-shop-2026-12, fixed planner; nothing has been sent to the targets yet" in out
     assert "8 actions: 8 allowed, 0 need approval, 0 refused, 0 denied at the gate" in out
     assert "status: exited (EXIT at the run brief; nothing was run)" in out
     assert "actions: executed=0 denied=0 declined=0 tool_errors=0" in out
